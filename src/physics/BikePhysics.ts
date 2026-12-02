@@ -76,6 +76,8 @@ export class BikePhysics {
   private airFromHop = false;
   private barspinDoneInAir = false;
   private whipAwardedInAir = false;
+  private fatWhipAwardedInAir = false;
+  private whipVel = 0;
   private tabletopTime = 0;
   private tabletopAwarded = false;
   private wobblePhase = 0;
@@ -192,6 +194,8 @@ export class BikePhysics {
     this.barspinDoneInAir = false;
     this.barspinBuffer = 0;
     this.whipAwardedInAir = false;
+    this.fatWhipAwardedInAir = false;
+    this.whipVel = 0;
     this.tabletopTime = 0;
     this.tabletopAwarded = false;
     this.stoppieGrace = 0;
@@ -223,9 +227,9 @@ export class BikePhysics {
     }
 
     // Rider body targets shared by ground and air.
-    s.leanAngle += (input.lean - s.leanAngle) * Math.min(1, dt * 10);
+    s.leanAngle += (input.lean - s.leanAngle) * Math.min(1, dt * 8.5);
     // How long the spin combination (steer + lean the same way) has been held, on the ground too.
-    const comboHeld = Math.abs(input.steer) > 0.6 && Math.abs(input.lean) > 0.6 && input.steer * input.lean > 0;
+    const comboHeld = Math.abs(input.steer) > 0.45 && Math.abs(input.lean) > 0.5 && input.steer * input.lean > 0;
     this.spinKeysTime = comboHeld ? this.spinKeysTime + dt : 0;
     const autoBack = s.grounded && input.pitch === 0 ? -0.35 * input.brake * smooth(3, 9, s.speed) : 0;
     s.weightShift += (clamp(-input.pitch + autoBack, -1, 1) - s.weightShift) * Math.min(1, dt * 9);
@@ -368,23 +372,26 @@ export class BikePhysics {
 
     // ---- steering ---------------------------------------------------------------------------
     const turnSign = v >= -0.1 ? 1 : -1;
-    const leanBoost = 1 + 0.22 * Math.abs(s.leanAngle);
+    const leanBoost = 1 + 0.24 * Math.abs(s.leanAngle);
     // Handlebars do nothing with the front wheel in the air: manuals are steered with the hips.
-    const bar = frontUp ? input.steer * 0.25 : input.steer;
-    const turn = clamp(bar * 0.82 + s.leanAngle * (frontUp ? 0.75 : 0.5), -1.2, 1.2);
-    const aFlat = 15.5 * grip * (gC.surface === 'mud' ? 0.75 : 1);
+    const bar = frontUp ? input.steer * 0.22 : input.steer;
+    // Progressive high-speed calm: the bike tracks straight down fast chutes instead of darting,
+    // while leaning with the bike unlocks full berm-carving authority.
+    const speedDamp = 1 / (1 + Math.max(0, absV - 5.5) * 0.03);
+    const turn = clamp(bar * 0.68 * speedDamp + s.leanAngle * (frontUp ? 0.72 : 0.44), -1.1, 1.1);
+    const aFlat = 12.8 * grip * (gC.surface === 'mud' ? 0.75 : 1);
     // A berm (or any camber) on the outside of the turn adds real cornering force.
-    const bankHelp = clamp(-bankDot * Math.sign(turn || 1), -0.3, 0.72);
-    const aLim = Math.max(2, aFlat * Math.max(0.15, loadNow) * leanBoost + GRAVITY * Math.tan(bankHelp) * 0.95);
-    const lowSpeedRate = 2.6 * spec.agility;
-    const yawMax = Math.min(lowSpeedRate * Math.min(1, absV / 2.2), (aLim * 1.12) / Math.max(1.5, absV));
-    const yawTarget = turn * yawMax * turnSign * (contact ? 1 : 0.15);
-    this.yawRate += (yawTarget - this.yawRate) * Math.min(1, dt * (9 + 4 * spec.agility));
+    const bankHelp = clamp(-bankDot * Math.sign(turn || 1), -0.3, 0.75);
+    const aLim = Math.max(2, aFlat * Math.max(0.15, loadNow) * leanBoost + GRAVITY * Math.tan(bankHelp) * 1.08);
+    const lowSpeedRate = 1.78 * spec.agility;
+    const yawMax = Math.min(lowSpeedRate * Math.min(1, absV / 2.6), (aLim * 1.04) / Math.max(1.8, absV));
+    const yawTarget = turn * yawMax * turnSign * (contact ? 1 : 0.12);
+    this.yawRate += (yawTarget - this.yawRate) * Math.min(1, dt * (4.8 + 1.9 * spec.agility));
     s.yaw += this.yawRate * dt;
     s.yawVel = this.yawRate;
 
-    const steerVis = (input.steer * 0.5) / (1 + absV * 0.07) + s.leanAngle * 0.08;
-    s.steerAngle += (steerVis - s.steerAngle) * Math.min(1, dt * 14);
+    const steerVis = (input.steer * 0.36) / (1 + absV * 0.11) + s.leanAngle * 0.05;
+    s.steerAngle += (steerVis - s.steerAngle) * Math.min(1, dt * 7.2);
 
     // ---- sideways grip ----------------------------------------------------------------------
     // Re-express the velocity in the new heading: turning creates slip, tyres work it off.
@@ -658,9 +665,10 @@ export class BikePhysics {
     s.rearCompression += (clamp(rTarget, 0, 1) - s.rearCompression) * Math.min(1, dt * 24);
 
     const aLat = this.yawRate * v;
-    const leanTarget = clamp(-Math.atan2(aLat, GRAVITY) * 0.92 + s.groundRoll * 0.55 - s.leanAngle * 0.2, -0.85, 0.85);
-    s.roll += (leanTarget - s.roll) * Math.min(1, dt * 10);
+    const leanTarget = clamp(-Math.atan2(aLat, GRAVITY) * 0.9 + s.groundRoll * 0.55 - s.leanAngle * 0.18, -0.82, 0.82);
+    s.roll += (leanTarget - s.roll) * Math.min(1, dt * 7.5);
     s.whipAngle *= Math.exp(-12 * dt);
+    this.whipVel = 0;
     s.tabletopAmount *= Math.exp(-12 * dt);
     s.noHandAmount *= Math.exp(-14 * dt);
 
@@ -733,6 +741,8 @@ export class BikePhysics {
     this.barspinDoneInAir = false;
     this.barspinBuffer = 0;
     this.whipAwardedInAir = false;
+    this.fatWhipAwardedInAir = false;
+    this.whipVel = 0;
     this.tabletopTime = 0;
     this.tabletopAwarded = false;
     this.mode = 'both';
@@ -813,18 +823,10 @@ export class BikePhysics {
     this.landSlope += (clamp(slopeAhead, -0.7, 0.5) - this.landSlope) * Math.min(1, dt * 9);
     if (s.y > this.airMaxY) this.airMaxY = s.y;
 
-    // ---- style ------------------------------------------------------------------------------------
-    s.whipAngle += (s.leanAngle * 1.0 - s.whipAngle) * Math.min(1, dt * 8.5);
-    if (!this.whipAwardedInAir && Math.abs(s.whipAngle) > 0.6 && s.airTime > 0.3 && above > 0.8) {
-      this.whipAwardedInAir = true;
-      this.cb.onTrick('WHIP', 300, '#38bdf8');
-    }
-    const rollTarget = -s.leanAngle * 0.5 - input.steer * 0.18;
-    s.roll += (rollTarget - s.roll) * Math.min(1, dt * 7);
-
+    // ---- style: 90-degree Jackson Goldstone whips & 360 spins ----------------------------------
     // Spins: steer and lean hard the same way and the whip keeps going, all the way round. Once
     // thrown, a spin always carries on to the full turn.
-    const spinKeys = Math.abs(input.steer) > 0.6 && Math.abs(input.lean) > 0.6 && input.steer * input.lean > 0;
+    const spinKeys = Math.abs(input.steer) > 0.45 && Math.abs(input.lean) > 0.5 && input.steer * input.lean > 0;
     const wantSpin = spinKeys && s.airTime > 0.04;
     this.spinHold = wantSpin ? this.spinHold + dt : 0;
     if (!spinKeys) this.spinNeedRelease = false;
@@ -859,11 +861,38 @@ export class BikePhysics {
       } else {
         s.spinAngle += this.spinDir * stepAngle;
       }
+      // The whole bike is turning: bleed out any separate whip on top of it.
+      this.whipVel = 0;
+      s.whipAngle += (0 - s.whipAngle) * Math.min(1, dt * 12);
+    } else {
+      // Proper 90° Jackson Goldstone whip: kick the rear end all the way perpendicular (~1.64 rad = 94°)
+      // with punchy snap-out, and pull it briskly back inline when released before touchdown.
+      const WHIP_MAX = 1.64;
+      const airRoom = smooth(0.02, 0.12, s.airTime) * smooth(0.24, 0.62, Math.max(above, s.airPeakHeight));
+      const whipIn = clamp(input.lean, -1, 1);
+      if (Math.abs(whipIn) > 0.12 && !wantSpin) {
+        const whipTarget = whipIn * WHIP_MAX * airRoom;
+        const counterSnap = whipIn * s.whipAngle < -0.08 ? 1.65 : 1.0;
+        this.whipVel += ((whipTarget - s.whipAngle) * 136 * counterSnap - this.whipVel * 14.5) * dt;
+      } else {
+        const landPull = s.vy < -0.8 && above < 1.8 ? 1.55 : 1.0;
+        this.whipVel += (-s.whipAngle * 146 * landPull - this.whipVel * 16.8) * dt;
+      }
+      s.whipAngle = clamp(s.whipAngle + this.whipVel * dt, -1.72, 1.72);
+
+      if (!this.whipAwardedInAir && Math.abs(s.whipAngle) > 0.72 && s.airTime > 0.18 && Math.max(above, s.airPeakHeight) > 0.65) {
+        this.whipAwardedInAir = true;
+        this.cb.onTrick('WHIP', 300, '#38bdf8');
+      }
+      if (!this.fatWhipAwardedInAir && Math.abs(s.whipAngle) > 1.42 && s.airTime > 0.22 && Math.max(above, s.airPeakHeight) > 0.75) {
+        this.fatWhipAwardedInAir = true;
+        this.cb.onTrick('90° WHIP', 260, '#fbbf24');
+      }
     }
-    if (this.spinDir !== 0) {
-      // The whole bike is turning: no separate whip on top of it.
-      s.whipAngle += (0 - s.whipAngle) * Math.min(1, dt * 10);
-    }
+
+    const whipNorm = clamp(s.whipAngle / 1.58, -1.06, 1.06);
+    const rollTarget = this.spinDir !== 0 ? -s.leanAngle * 0.42 : -whipNorm * 1.04 - input.steer * 0.14;
+    s.roll += (rollTarget - s.roll) * Math.min(1, dt * 12.5);
 
     // No-hander: let go of the bars for as long as you dare.
     const nhTarget = input.noHandHeld && above > 0.7 && s.airTime > 0.1 && !s.barspinActive ? 1 : 0;
@@ -1029,12 +1058,13 @@ export class BikePhysics {
     }
     // A spin that is not finished lands as sideways as it still is.
     const spinLeft = Math.abs(wrapPi(s.spinAngle));
-    s.whipAngle = clamp(s.whipAngle + wrapPi(s.spinAngle), -1.4, 1.4);
+    s.whipAngle = clamp(s.whipAngle + wrapPi(s.spinAngle), -1.65, 1.65);
     s.spinAngle = 0;
     this.spinDir = 0;
     this.spinVel = 0;
-    const sideways = Math.abs(s.whipAngle) + spinLeft * 0.4 + Math.abs(this.slip) / Math.max(4, along) + s.tabletopAmount * 0.9;
-    if (sideways > 0.78 && into > 2.5) {
+    this.whipVel = 0;
+    const sideways = Math.abs(s.whipAngle) * 0.86 + spinLeft * 0.4 + Math.abs(this.slip) / Math.max(4, along) + s.tabletopAmount * 0.9;
+    if (sideways > 0.85 && into > 2.5) {
       this.triggerCrash('Landed sideways');
       return;
     }

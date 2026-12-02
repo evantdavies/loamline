@@ -789,12 +789,13 @@ export class Rider {
     );
     _q1.setFromEuler(_eul);
     _q2.copy(inp.tilt).invert();
-    const tiltAngle = 2 * Math.acos(clamp(Math.abs(inp.tilt.w), 0, 1));
-    const level = 1 - smoothstep(0.95, 1.7, tiltAngle);
+    // Fade head world-levelling only when actually inverted (flips), never during a 90° whip!
+    const worldUpY = 1 - 2 * (inp.tilt.x * inp.tilt.x + inp.tilt.z * inp.tilt.z);
+    const level = smoothstep(-0.35, 0.35, worldUpY) * (1 - ftk * 0.85);
     _q3.identity().slerp(_q2, level).multiply(_q1);
-    // The neck can only do so much relative to the chest.
+    // The neck turns far enough to keep eyes locked on the landing through a full 90° whip.
     const hq = q[F.head];
-    hq.copy(q[F.chest]).rotateTowards(_q3, 1.2);
+    hq.copy(q[F.chest]).rotateTowards(_q3, 1.48);
     const headUp = _headUp.set(0, 1, 0).applyQuaternion(hq);
     const headFwd = _headFwd.set(0, 0, 1).applyQuaternion(hq);
     const hb = j[J.headBase];

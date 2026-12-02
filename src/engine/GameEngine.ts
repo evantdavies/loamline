@@ -1320,13 +1320,13 @@ export class GameEngine {
       if (flipping) dp = wrapPi(dp);
       this.fpPitch += dp * Math.min(1, dt * (flipping ? 18 : 9));
       if (!flipping) this.fpPitch = wrapPi(this.fpPitch);
-      const rollTarget = s.roll * 0.5 + s.whipAngle * 0.22 + s.tabletopAmount * 0.35;
-      this.fpRoll += (rollTarget - this.fpRoll) * Math.min(1, dt * 9);
-      // Eyes lead into the turn.
-      const lead = Math.max(-0.3, Math.min(0.3, s.yawVel * 0.16 + s.steerAngle * 0.25));
-      this.fpYawLead += (lead - this.fpYawLead) * Math.min(1, dt * 5);
+      const rollTarget = s.roll * 0.32 + s.tabletopAmount * 0.32;
+      this.fpRoll += (rollTarget - this.fpRoll) * Math.min(1, dt * 8);
+      // Calm, damped eye lead into turns (no snappy camera whip).
+      const lead = Math.max(-0.18, Math.min(0.18, s.yawVel * 0.085 + s.steerAngle * 0.14));
+      this.fpYawLead += (lead - this.fpYawLead) * Math.min(1, dt * 3.8);
 
-      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.3 + s.spinAngle;
+      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.14 + s.spinAngle;
       const cosP = Math.cos(this.fpPitch);
       const sinP = Math.sin(this.fpPitch);
       const lx = Math.sin(yaw) * cosP;

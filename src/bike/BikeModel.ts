@@ -391,14 +391,20 @@ export class BikeModel {
     this.root.rotation.set(0, num(s.yaw) + (crashed ? 0 : num(s.spinAngle)), 0);
 
     // ---- Pitch / whip / roll about the active pivot --------------------------------
+    const whipFrac = crashed || !!s.grounded ? 0 : clamp(Math.abs(whip) / 1.57, 0, 1.05) * this.air;
+    // Anchor airborne whips forward near the front triangle so the rear wheel swings out in a
+    // wide 90° arc while the bars stay planted under the rider's chest.
     let pivotY = this.pivotY;
-    let pivotZ = this.pivotZ;
-    _euler.set(-pitch, whip * 0.72, rollIn + tabletop * 0.92 + whip * 0.32, 'YXZ');
+    let pivotZ = this.pivotZ + 0.26 * whipFrac;
+    const whipPitchDip = 0.34 * whipFrac * (1 - this.flipTuck);
+    // Note: in airborne whips rollIn is already driven to ~-1.04 * sign(whip), laying the bike flat
+    // onto its inside flank while yaw swings a full 1.0x up to 90°+ (1.64 rad).
+    _euler.set(-pitch + whipPitchDip, whip, rollIn + tabletop * 0.95, 'YXZ');
     this.wheelPivot.quaternion.setFromEuler(_euler);
     let lift = 0;
-    // Style: the bars are turned into a tabletop (front wheel laid flat) and
-    // counter-steered against a whip, so the front wheel keeps pointing down the trail.
-    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-tabletop * 0.4 - whip * 0.25, -0.45, 0.45) * this.air;
+    // Style: the bars are turned into a tabletop (front wheel laid flat) and strongly
+    // counter-steered against a 90° Goldstone whip so the front wheel points down the landing.
+    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-tabletop * 0.42 - whip * 0.66, -1.08, 1.08) * this.air;
     let steer = steerIn + barspin + styleSteer;
     if (crashed) {
       // The bike lets go of whatever attitude it had and topples onto its side.
@@ -512,6 +518,13 @@ export class BikeModel {
       const flipFade = 1 - smoothstep(0.6, 1.0, Math.abs(wrapPi(pitch)));
       cam.addScaledVector(_v1, clamp(lead - cam.dot(_v1), 0, 0.14) * flipFade);
       this.poseRide.copy(this.poseLocal).transform(this.chassisMatrix, this.chassisQuat);
+      if (this.firstPerson && whipFrac > 0.01) {
+        // Keep the helmet lens slightly higher above the stem during a deep 90° whip so you spot
+        // the landing cleanly over the counter-steered bars and front tyre without a giant forearm in the lens.
+        this.poseRide.cam.x = lerp(this.poseRide.cam.x, 0, 0.72 * whipFrac);
+        this.poseRide.cam.y += 0.12 * whipFrac;
+        this.poseRide.cam.z += 0.08 * whipFrac;
+      }
       this.haveRidePose = true;
     }
     if (crashed) {
@@ -604,7 +617,7 @@ export class BikeModel {
     const flipDir = Math.abs(pv) > 0.5 ? Math.sign(pv) : Math.abs(this.flipRate) > 0.6 ? Math.sign(this.flipRate) : Math.sign(p0);
     // Spot the landing: strongest through the middle of the rotation.
     inp.flipLook = flipDir * this.flipTuck;
-    inp.style = clamp(tabletop + whip * 0.7, -1, 1) * air;
+    inp.style = clamp(tabletop - whip * 0.65, -1, 1) * air;
     inp.lean = clamp(num(s.leanAngle), -1, 1);
     inp.pedal = this.pedal * (1 - air);
     inp.crankAngle = this.crankShown;
@@ -622,9 +635,9 @@ export class BikeModel {
     const p = wrapPi(pitch);
     const pitchFade = 1 - smoothstep(0.9, 1.5, Math.abs(p));
     inp.pitchComp = clamp(p, -0.8, 0.8) * (p < 0 ? 0.7 : 0.5) * pitchFade;
-    const airRoll = tabletop * 0.92 + whip * 0.32;
-    inp.rollComp = -(airRoll * 0.62 + clamp(roll, -0.9, 0.9) * 0.12);
-    inp.yawComp = -(whip * 0.72) * 0.45;
+    const airRoll = roll + tabletop * 0.95;
+    inp.rollComp = -(airRoll * 0.58);
+    inp.yawComp = -(whip * 0.52);
     inp.tilt.copy(this.chassisQuat);
   }
 }

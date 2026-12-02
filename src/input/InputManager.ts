@@ -175,17 +175,26 @@ export class InputManager {
 
     let throttle = Math.max(keyThrottle, this.touch.throttle);
     let brake = Math.max(keyBrake, this.touch.brake);
-    // Keys are all-or-nothing, so ease them in: a tap is a nudge, a hold is full lock, and
-    // reversing direction is quicker than building up.
+    // Keys are all-or-nothing, so ease them in progressively: a quick tap is a subtle line trim,
+    // while holding into a berm builds smoothly into a full carve without snapping across center.
     const steerKeyTarget = keySteerLeft - keySteerRight;
-    const sRate = steerKeyTarget === 0 ? 9 : Math.sign(steerKeyTarget) !== Math.sign(this.keySteer) && this.keySteer !== 0 ? 16 : 5.5;
+    const sRate =
+      steerKeyTarget === 0
+        ? 5.2
+        : Math.sign(steerKeyTarget) !== Math.sign(this.keySteer) && this.keySteer !== 0
+          ? 6.2
+          : 2.85;
     this.keySteer += Math.max(-sRate * dt, Math.min(sRate * dt, steerKeyTarget - this.keySteer));
-    let steer = this.keySteer;
-    if (Math.abs(this.touch.steer) > Math.abs(steer)) {
-      steer = this.touch.steer;
+    const absKeySteer = Math.abs(this.keySteer);
+    let steer = Math.sign(this.keySteer) * (0.36 * absKeySteer + 0.64 * absKeySteer * absKeySteer);
+    const absTouchSteer = Math.abs(this.touch.steer);
+    const shapedTouchSteer = Math.sign(this.touch.steer) * (0.52 * absTouchSteer + 0.48 * absTouchSteer * absTouchSteer);
+    if (Math.abs(shapedTouchSteer) > Math.abs(steer)) {
+      steer = shapedTouchSteer;
     }
     if (this.tiltEnabled && settings.tiltSteering && Math.abs(this.currentTiltSteer) > 0.05) {
-      steer = this.currentTiltSteer;
+      const at = Math.abs(this.currentTiltSteer);
+      steer = Math.sign(this.currentTiltSteer) * (0.52 * at + 0.48 * at * at);
     }
 
     let pitch = keyLeanBack - keyLeanFwd; // +1 = Back (Manual/Backflip), -1 = Forward (Stoppie/Frontflip)
@@ -194,7 +203,7 @@ export class InputManager {
     }
 
     const leanKeyTarget = keyLeanLeft - keyLeanRight; // +1 = Lean Left, -1 = Lean Right
-    const lRate = leanKeyTarget === 0 ? 10 : 8;
+    const lRate = leanKeyTarget === 0 ? 8.5 : 7.0;
     this.keyLean += Math.max(-lRate * dt, Math.min(lRate * dt, leanKeyTarget - this.keyLean));
     let lean = this.keyLean;
     if (Math.abs(this.touch.lean) > Math.abs(lean)) {
@@ -244,7 +253,8 @@ export class InputManager {
 
       if (rt > throttle) throttle = rt;
       if (lt > brake) brake = lt;
-      if (Math.abs(lx) > Math.abs(steer)) steer = -lx;
+      const shapedLx = -Math.sign(lx) * (0.52 * Math.abs(lx) + 0.48 * lx * lx);
+      if (Math.abs(shapedLx) > Math.abs(steer)) steer = shapedLx;
       if (Math.abs(ry) > Math.abs(pitch)) pitch = ry; // pull down = Manual/Backflip, push up = Stoppie/Frontflip
       if (Math.abs(rx) > Math.abs(lean)) lean = -rx;  // stick left/right = sideways lean
 

@@ -132,48 +132,73 @@ export class UIManager {
 
     this.root.innerHTML = `
       <div class="menu-shell pointer-auto">
-        <div class="menu-topbar">
+        <header class="menu-topbar">
           <div class="brand-block">
-            <h1>LOAM<span>LINE</span></h1>
-            <div class="brand-tagline">${countWord(ZONES.length)} trails · Gravity does the rest</div>
+            <div class="brand-eyebrow"><span class="brand-dot"></span>DOWNHILL &amp; FREERIDE</div>
+            <h1>Loamline</h1>
+            <div class="brand-tagline">${countWord(ZONES.length)} handcrafted trails · Physics-driven MTB</div>
           </div>
-          <div class="coin-pill" title="Earn credits from tasks, medals and cowbells">
-            <span class="coin-dot"></span>
-            <span>${profile.mudCoins.toLocaleString()} CREDITS</span>
+          <div class="menu-status-group">
+            <button class="bike-pill" data-action="open-garage" title="Open Garage">
+              <span class="bike-pill-lbl">Bike</span>
+              <strong>${activeBike.name}</strong>
+              <span class="bike-pill-cat">${activeBike.category}</span>
+            </button>
+            <div class="coin-pill" title="Earn credits from tasks, medals and cowbells">
+              <svg class="cr-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L14 8L8 14.5L2 8L8 1.5Z" stroke="currentColor" stroke-width="1.5"/></svg>
+              <span>${profile.mudCoins.toLocaleString()}</span>
+              <small>CR</small>
+            </div>
           </div>
-        </div>
+        </header>
 
-        <nav class="menu-nav">
+        <nav class="menu-nav" aria-label="Main menu">
           <button class="nav-btn primary" data-action="open-zones">
-            <span>RIDE</span>
-            <span class="nav-sub">${ZONES.length} TRAILS · ${totalDone}/${totalChallenges} TASKS</span>
+            <div class="nav-btn-main">
+              <span class="nav-title">Ride</span>
+              <span class="nav-sub">${ZONES.length} trails · ${totalDone}/${totalChallenges} tasks</span>
+            </div>
+            <span class="nav-arrow" aria-hidden="true">→</span>
           </button>
           <button class="nav-btn" data-action="open-garage">
-            <span>MY GARAGE</span>
-            <span class="nav-sub">${profile.unlockedBikes.length}/${BIKES.length} BIKES</span>
+            <div class="nav-btn-main">
+              <span class="nav-title">Garage</span>
+              <span class="nav-sub">${profile.unlockedBikes.length}/${BIKES.length} bikes · upgrades &amp; paint</span>
+            </div>
+            <span class="nav-chevron" aria-hidden="true">›</span>
           </button>
           <button class="nav-btn" data-action="open-replays">
-            <span>REPLAYS</span>
-            <span class="nav-sub">${this.engine.replays.length} SAVED</span>
+            <div class="nav-btn-main">
+              <span class="nav-title">Replays</span>
+              <span class="nav-sub">${this.engine.replays.length} saved</span>
+            </div>
+            <span class="nav-chevron" aria-hidden="true">›</span>
           </button>
           <button class="nav-btn" data-action="open-controls">
-            <span>CONTROLS</span>
-            <span class="nav-sub">KB · PAD · TILT</span>
+            <div class="nav-btn-main">
+              <span class="nav-title">Controls</span>
+              <span class="nav-sub">Keyboard · Pad · Touch</span>
+            </div>
+            <span class="nav-chevron" aria-hidden="true">›</span>
           </button>
           <button class="nav-btn" data-action="open-settings">
-            <span>SETTINGS</span>
-            <span class="nav-sub">${profile.settings.cameraMode === 'first_person' ? 'HELMET POV' : 'CHASE CAM'}</span>
+            <div class="nav-btn-main">
+              <span class="nav-title">Settings</span>
+              <span class="nav-sub">${profile.settings.cameraMode === 'first_person' ? 'Helmet POV' : profile.settings.cameraMode === 'chase' ? 'Chase Cam' : 'Low Cam'}</span>
+            </div>
+            <span class="nav-chevron" aria-hidden="true">›</span>
           </button>
         </nav>
 
-        <div class="menu-footer">
-          <div class="active-bike-chip">
-            <strong>ACTIVE BIKE:</strong>
-            <span style="color:var(--accent)">${activeBike.name}</span>
-            <span style="color:var(--text-dim)">(${activeBike.category})</span>
+        <footer class="menu-footer">
+          <div class="menu-controls-strip">
+            ${
+              this.touchActive()
+                ? '<span><b>Left stick</b> Steer, Manual &amp; 90° Whip</span><span class="m-dot">·</span><span><b>Right pad</b> Pedal, Brake, Hop &amp; Pump</span>'
+                : '<span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Ride &amp; Steer</span><span class="m-dot">·</span><span><kbd>←</kbd><kbd>→</kbd> Lean &amp; 90° Whip</span><span class="m-dot">·</span><span><kbd>↓</kbd><kbd>↑</kbd> Manual / Flip</span><span class="m-dot">·</span><span><kbd>Space</kbd> Hop</span><span class="m-dot">·</span><span><kbd>Shift</kbd> Pump</span>'
+            }
           </div>
-          <div>${this.touchActive() ? 'Left thumb steers · stick down to manual, up + BRAKE to stoppie · right thumb pedals, hops and pumps' : 'W pedal · S brake · A/D steer · ←/→ lean · ↓ manual · ↑+S stoppie · SPACE hop · SHIFT pump · R rewind'}</div>
-        </div>
+        </footer>
       </div>
       ${subModalHtml}
     `;
@@ -213,25 +238,29 @@ export class UIManager {
       const medalLabel = medal ? `${medal.toUpperCase()} MEDAL` : best !== undefined ? 'NO MEDAL YET' : 'NOT RIDDEN';
       const allDone = medal === 'gold' && doneCount === z.challenges.length && bells === z.cargoTagCount;
 
+      const pips = Array.from({ length: 5 }, (_, i) => `<i class="diff-pip${i < diff ? ' on' : ''}"></i>`).join('');
+
       return `
-        <div class="zone-card${allDone ? ' complete' : ''}" style="--zone:${z.accent}">
+        <div class="zone-card${allDone ? ' complete' : ''}" style="--zone:${z.accent}" data-start-zone="${z.id}">
           <div class="zone-card-head">
-            <div class="zone-medal ${medal ?? 'none'}" title="${medalLabel}">${medal ? medal.charAt(0).toUpperCase() : ''}</div>
             <div class="zone-title">
+              <div class="zone-sub"><i class="zone-dot"></i><span class="zone-sub-txt">${z.subtitle}</span></div>
               <h3>${z.name}</h3>
-              <div class="zone-sub">${z.subtitle}</div>
             </div>
-            <div class="zone-stars" title="Difficulty ${diff}/5">${stars}</div>
+            <div class="zone-head-right">
+              ${medal ? `<span class="zone-medal-pill ${medal}" title="${medalLabel}">${medal}</span>` : ''}
+              <div class="zone-diff" title="Difficulty ${diff}/5">${pips}</div>
+            </div>
           </div>
           <p class="zone-desc">${z.description}</p>
           <div class="zone-foot">
-          <div class="zone-stats">
-            <div><span>Best</span><strong>${best !== undefined ? formatTime(best) : '—'}</strong></div>
-            <div><span>${nextMedal ? `<i class="h2-medal ${nextMedal}"></i>Next` : 'Medal'}</span><strong>${nextMedal ? formatTime(z.medals[nextMedal]) : 'GOLD'}</strong></div>
-            <div><span>Tasks</span><strong>${doneCount}/${z.challenges.length}</strong></div>
-            ${z.cargoTagCount > 0 ? `<div><span>Bells</span><strong class="bells">${bells}/${z.cargoTagCount}</strong></div>` : ''}
-          </div>
-            <button class="btn accent" data-start-zone="${z.id}">DROP IN</button>
+            <div class="zone-stats">
+              <div><span>Best</span><strong>${best !== undefined ? formatTime(best) : '—'}</strong></div>
+              <div><span>${nextMedal ? `<i class="h2-medal ${nextMedal}"></i>Target` : 'Status'}</span><strong>${nextMedal ? formatTime(z.medals[nextMedal]) : 'Gold'}</strong></div>
+              <div><span>Tasks</span><strong>${doneCount}/${z.challenges.length}</strong></div>
+              ${z.cargoTagCount > 0 ? `<div><span>Bells</span><strong class="bells">${bells}/${z.cargoTagCount}</strong></div>` : ''}
+            </div>
+            <span class="btn accent zone-cta">Ride →</span>
           </div>
           <div class="progress-track" title="Tasks ${doneCount}/${z.challenges.length}"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
         </div>
@@ -243,14 +272,14 @@ export class UIManager {
       <div class="zones-summary">
         <div class="zs-medals" title="Medals earned across all trails">
           ${MEDAL_ORDER.map((m) => `<span class="zs-medal${medalCount[m] ? '' : ' zero'}"><i class="h2-medal ${m}"></i>${medalCount[m]}</span>`).join('')}
-          <span class="zs-lbl">${medalsEarned}/${ZONES.length} MEDALS</span>
+          <span class="zs-lbl">${medalsEarned}/${ZONES.length} medals</span>
         </div>
-        <div class="zs-item zs-ridden"><strong>${ridden}/${ZONES.length}</strong> RIDDEN</div>
-        <div class="zs-item"><strong>${tasksDone}/${tasksTotal}</strong> TASKS</div>
-        ${bellsTotal > 0 ? `<div class="zs-item"><strong>${bellsFound}/${bellsTotal}</strong> COWBELLS</div>` : ''}
-        <label class="zs-tilt">
-          <input type="checkbox" id="quick-tilt-toggle" ${profile.settings.tiltSteering ? 'checked' : ''} />
+        <div class="zs-item zs-ridden"><strong>${ridden}/${ZONES.length}</strong> ridden</div>
+        <div class="zs-item"><strong>${tasksDone}/${tasksTotal}</strong> tasks</div>
+        ${bellsTotal > 0 ? `<div class="zs-item"><strong>${bellsFound}/${bellsTotal}</strong> cowbells</div>` : ''}
+        <label class="zs-tilt ui-switch-row">
           <span>Tilt steering</span>
+          <span class="ui-switch"><input type="checkbox" id="quick-tilt-toggle" ${profile.settings.tiltSteering ? 'checked' : ''} /><i></i></span>
         </label>
       </div>`;
 
@@ -258,8 +287,11 @@ export class UIManager {
       <div class="panel-backdrop pointer-auto">
         <div class="panel-window zones-window">
           <div class="panel-header">
-            <h2>PICK A TRAIL</h2>
-            <button class="btn" data-action="close-sub">BACK</button>
+            <div>
+              <div class="panel-eyebrow">NINE TRAILS</div>
+              <h2>Select Trail</h2>
+            </div>
+            <button class="btn ghost-close" data-action="close-sub">← Back</button>
           </div>
           ${summary}
           <div class="panel-body">
@@ -279,29 +311,32 @@ export class UIManager {
       </div>`;
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window" style="width:min(620px,94vw)">
+        <div class="panel-window" style="width:min(600px,94vw)">
           <div class="panel-header">
-            <h2>BEFORE YOU DROP IN</h2>
+            <div>
+              <div class="panel-eyebrow">QUICK BRIEFING</div>
+              <h2>Before You Drop In</h2>
+            </div>
           </div>
           <div class="panel-body">
             ${
               this.touchActive()
-                ? row('<kbd>STICK</kbd>', 'Left thumb steers', 'Slide sideways to steer. Pull it down to lift the front wheel into a manual, push it up while braking to stoppie. In the air the same moves whip and flip.') +
-                  row('<kbd>PEDAL</kbd><kbd>BRAKE</kbd>', 'Right thumb rides', 'Rest your thumb on PEDAL. You can slide between buttons without lifting.') +
-                  row('<kbd>HOP</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.') +
-                  row('<kbd>PUMP</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.') +
-                  row('<kbd>SPIN</kbd><kbd>TABLE</kbd><kbd>HANDS</kbd>', 'Tricks, in the air', 'Tap SPIN for a barspin, hold TABLE or HANDS for a tabletop or no-hander. Push the stick hard left or right to spin a 360.') +
-                  row('<kbd>↺</kbd>', 'Rewind', 'Crashed, or just want that jump again? The arrow at the top puts you back up the trail, rolling.')
-                : row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake and steer the bars.') +
-                  row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into corners with ← →. Lean back with ↓ to manual, forward with ↑ (plus brake) to stoppie. In the air the same keys whip and flip.') +
-                  row('<kbd>SPACE</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.') +
-                  row('<kbd>SHIFT</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.') +
-                  row('<kbd>F</kbd><kbd>G</kbd><kbd>H</kbd>', 'Tricks, in the air', 'F barspin, hold G to tabletop, hold H for a no-hander. Steer and lean the same way (A + ← or D + →) to spin a 360.') +
-                  row('<kbd>R</kbd>', 'Rewind', 'Crashed, or just want that jump again? R puts you back up the trail, rolling.')
+                ? row('<kbd>STICK</kbd>', 'Left thumb steers', 'Slide sideways to carve smoothly. Pull down to lift into a manual, push up while braking to stoppie. In the air, kick out a 90° whip and release to bring it back.') +
+                  row('<kbd>PEDAL</kbd><kbd>BRAKE</kbd>', 'Right thumb rides', 'Rest your thumb on PEDAL. Slide between buttons without lifting.') +
+                  row('<kbd>HOP</kbd>', 'Hop', 'Hold to crouch, release to pop — over logs, or off a lip for extra height.') +
+                  row('<kbd>PUMP</kbd>', 'Pump', 'Hold down the back of rollers and landings for free speed.') +
+                  row('<kbd>SPIN</kbd><kbd>TABLE</kbd><kbd>HANDS</kbd>', 'Mid-air tricks', 'Tap SPIN for a barspin, hold TABLE or HANDS for a tabletop or no-hander. Push the stick hard left or right to spin a 360.') +
+                  row('<kbd>↺</kbd>', 'Rewind', 'Crashed, or want another hit at that jump? Rewind puts you back up the trail, rolling.')
+                : row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake, and smoothly carve the bars.') +
+                  row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into berms with ← →. Hold ↓ to manual, ↑ + S to stoppie. In the air, hold ← or → to throw a 90° whip and release to snap it back.') +
+                  row('<kbd>Space</kbd>', 'Hop', 'Hold to crouch, release to pop — over logs, or off a lip for extra height.') +
+                  row('<kbd>Shift</kbd>', 'Pump', 'Hold down the back of rollers and landings for free speed.') +
+                  row('<kbd>F</kbd><kbd>G</kbd><kbd>H</kbd>', 'Mid-air tricks', 'F barspin, hold G tabletop, hold H no-hander. Steer + lean the same way (A + ← or D + →) to spin a 360.') +
+                  row('<kbd>R</kbd>', 'Rewind', 'Crashed, or want that jump again? R puts you back up the trail, rolling.')
             }
             <div class="intro-foot">
-              <span>Tips pop up as you ride. ${this.touchActive() ? 'A keyboard or gamepad works too.' : 'Gamepad and touch work too — see Controls.'}</span>
-              <button class="btn lime" data-action="intro-go">LET'S RIDE</button>
+              <span>Tips appear organically as you ride. ${this.touchActive() ? 'Keyboard &amp; gamepad work too.' : 'Gamepad &amp; touch supported.'}</span>
+              <button class="btn lime" data-action="intro-go">Start Ride →</button>
             </div>
           </div>
         </div>
@@ -313,25 +348,26 @@ export class UIManager {
     const replays = this.engine.replays;
     const rows =
       replays.length === 0
-        ? `<div style="text-align:center;padding:42px 16px;color:var(--text-dim)">
-             <p style="font-size:1.05rem;margin-bottom:8px">No saved replays yet!</p>
-             <p style="font-size:0.86rem">Finish any zone run (or click <strong>Save Replay</strong> in the Pause menu) to record and watch your lines from multiple camera angles.</p>
+        ? `<div class="empty-state">
+             <div class="empty-title">No saved replays yet</div>
+             <p>Finish any trail run — or choose <strong>Save Replay Clip</strong> from the Pause menu — to watch your lines from chase, orbit, helmet, and trackside cameras.</p>
            </div>`
         : replays
             .map(
               (r: SavedReplay) => `
-            <div class="upgrade-row" style="margin-bottom:10px">
+            <div class="replay-list-row">
               <div>
-                <div style="font-family:var(--font-display);font-weight:700;font-size:1.05rem">
-                  ${r.zoneName} ${r.finished ? '<span style="color:var(--accent-lime);font-size:0.75rem">FINISHED</span>' : '<span style="color:var(--accent-sky);font-size:0.75rem">CLIP</span>'}
+                <div class="replay-list-title">
+                  <span>${r.zoneName}</span>
+                  <span class="status-tag ${r.finished ? 'ok' : 'clip'}">${r.finished ? 'Finished' : 'Clip'}</span>
                 </div>
-                <div style="font-size:0.78rem;color:var(--text-dim)">
-                  ${r.dateStr} · ${r.duration.toFixed(1)}s · Score ${r.score.toLocaleString()} · ${getBikeById(r.bikeId).name}
+                <div class="replay-list-meta">
+                  ${r.dateStr} · ${r.duration.toFixed(1)}s · ${r.score.toLocaleString()} pts · ${getBikeById(r.bikeId).name}
                 </div>
               </div>
-              <div style="display:flex;gap:8px">
-                <button class="btn accent" data-watch-replay="${r.id}">WATCH</button>
-                <button class="btn danger" data-delete-replay="${r.id}">DELETE</button>
+              <div class="replay-list-actions">
+                <button class="btn accent" data-watch-replay="${r.id}">Watch →</button>
+                <button class="btn danger" data-delete-replay="${r.id}">Delete</button>
               </div>
             </div>
           `
@@ -340,10 +376,13 @@ export class UIManager {
 
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window" style="width:min(740px,95vw)">
+        <div class="panel-window" style="width:min(720px,95vw)">
           <div class="panel-header">
-            <h2>REPLAYS</h2>
-            <button class="btn" data-action="close-sub">BACK</button>
+            <div>
+              <div class="panel-eyebrow">SAVED LINES</div>
+              <h2>Replays</h2>
+            </div>
+            <button class="btn ghost-close" data-action="close-sub">← Back</button>
           </div>
           <div class="panel-body">${rows}</div>
         </div>
@@ -356,79 +395,72 @@ export class UIManager {
       <div class="panel-backdrop pointer-auto">
         <div class="panel-window">
           <div class="panel-header">
-            <h2>CONTROLS GUIDE</h2>
-            <button class="btn" data-action="close-sub">BACK</button>
+            <div>
+              <div class="panel-eyebrow">INPUT &amp; TECHNIQUE</div>
+              <h2>Controls</h2>
+            </div>
+            <button class="btn ghost-close" data-action="close-sub">← Back</button>
           </div>
           <div class="panel-body">
             <div class="controls-grid">
               <div class="control-card">
-                <h3>PC Keyboard</h3>
+                <h3>Keyboard</h3>
                 <div class="bind-row"><span>Pedal / Accelerate</span><span class="bind-key">W</span></div>
                 <div class="bind-row"><span>Brake (with ↑: stoppie)</span><span class="bind-key">S</span></div>
-                <div class="bind-row"><span>Steer Handlebars Left / Right</span><span class="bind-key">A / D</span></div>
-                <div class="bind-row"><span>Manual (Ground) / Backflip (Air)</span><span class="bind-key">↓ / K</span></div>
-                <div class="bind-row"><span>Stoppie (Ground) / Frontflip (Air)</span><span class="bind-key">↑ / I</span></div>
-                <div class="bind-row"><span>Sideways Lean (Carve / Air Whip)</span><span class="bind-key">← → / J L</span></div>
-                <div class="bind-row"><span>Bunny Hop (Hold Preload, Release Pop)</span><span class="bind-key">SPACE</span></div>
-                <div class="bind-row"><span>Pump Rollers / Crouch</span><span class="bind-key">SHIFT</span></div>
+                <div class="bind-row"><span>Steer Left / Right</span><span class="bind-key">A / D</span></div>
+                <div class="bind-row"><span>Manual (Ground) · Backflip (Air)</span><span class="bind-key">↓ / K</span></div>
+                <div class="bind-row"><span>Stoppie (Ground) · Frontflip (Air)</span><span class="bind-key">↑ / I</span></div>
+                <div class="bind-row"><span>Carve Lean · 90° Whip (Hold Air)</span><span class="bind-key">← → / J L</span></div>
+                <div class="bind-row"><span>Bunny Hop (Hold &amp; Release)</span><span class="bind-key">Space</span></div>
+                <div class="bind-row"><span>Pump Rollers / Crouch</span><span class="bind-key">Shift</span></div>
                 <div class="bind-row"><span>Barspin (Mid-Air)</span><span class="bind-key">F</span></div>
                 <div class="bind-row"><span>Tabletop (Hold Mid-Air)</span><span class="bind-key">G</span></div>
                 <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">H</span></div>
                 <div class="bind-row"><span>360 Spin (Hold Both, Mid-Air)</span><span class="bind-key">A + ← / D + →</span></div>
-                <div class="bind-row"><span>Camera (helmet / chase / low)</span><span class="bind-key">C</span></div>
-                <div class="bind-row"><span>Rewind / Restart run</span><span class="bind-key">R / BACKSPACE</span></div>
-                <div class="bind-row"><span>Set / Warp Session Marker</span><span class="bind-key">T / Y</span></div>
+                <div class="bind-row"><span>Cycle Camera</span><span class="bind-key">C</span></div>
+                <div class="bind-row"><span>Rewind · Restart Run</span><span class="bind-key">R / Backspace</span></div>
+                <div class="bind-row"><span>Session Marker Set / Warp</span><span class="bind-key">T / Y</span></div>
               </div>
 
               <div class="control-card">
-                <h3>External Gamepad / Controller</h3>
+                <h3>Gamepad</h3>
                 <div class="bind-row"><span>Steer Handlebars</span><span class="bind-key">Left Stick</span></div>
                 <div class="bind-row"><span>Pedal / Accelerate</span><span class="bind-key">RT / R2</span></div>
                 <div class="bind-row"><span>Brake / Skid</span><span class="bind-key">LT / L2</span></div>
-                <div class="bind-row"><span>Manual / Backflip</span><span class="bind-key">Right Stick Down</span></div>
-                <div class="bind-row"><span>Stoppie / Frontflip</span><span class="bind-key">Right Stick Up</span></div>
-                <div class="bind-row"><span>Sideways Lean / Air Whip</span><span class="bind-key">Right Stick Left/Right</span></div>
+                <div class="bind-row"><span>Manual · Backflip</span><span class="bind-key">Right Stick ↓</span></div>
+                <div class="bind-row"><span>Stoppie · Frontflip</span><span class="bind-key">Right Stick ↑</span></div>
+                <div class="bind-row"><span>Carve · 90° Whip</span><span class="bind-key">Right Stick ← →</span></div>
                 <div class="bind-row"><span>Bunny Hop</span><span class="bind-key">A / Cross</span></div>
                 <div class="bind-row"><span>Pump / Crouch</span><span class="bind-key">LB / L1</span></div>
-                <div class="bind-row"><span>Barspin / Tabletop</span><span class="bind-key">X / B</span></div>
-                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">Click L3 / R3</span></div>
-                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Both Sticks Same Way</span></div>
-                <div class="bind-row"><span>Switch Camera / Checkpoint</span><span class="bind-key">Y / RB</span></div>
+                <div class="bind-row"><span>Barspin · Tabletop</span><span class="bind-key">X / B</span></div>
+                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">L3 / R3</span></div>
+                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Both Sticks</span></div>
+                <div class="bind-row"><span>Camera · Rewind</span><span class="bind-key">Y / RB</span></div>
               </div>
 
               <div class="control-card">
-                <h3>Mobile Touch &amp; Riding Tips</h3>
-                <div class="bind-row"><span>Steer</span><span class="bind-key">Left stick ◄ ►</span></div>
-                <div class="bind-row"><span>Manual / Stoppie / Flips</span><span class="bind-key">Left stick ▼ ▲</span></div>
-                <div class="bind-row"><span>Pedal, Brake, Hop, Pump</span><span class="bind-key">Right-thumb buttons</span></div>
-                <div class="bind-row"><span>Barspin / Tabletop</span><span class="bind-key">SPIN / TABLE</span></div>
-                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">HANDS</span></div>
-                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Stick hard ◄ or ►</span></div>
-                <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Toggle in Settings</span></div>
-                <p style="font-size:0.81rem;color:#cbd5e1;line-height:1.5;margin-top:12px">
-                  <strong>How it rides</strong><br/>
+                <h3>Touch &amp; Riding Guide</h3>
+                <div class="bind-row"><span>Steer &amp; 90° Whip</span><span class="bind-key">Left stick ◄ ►</span></div>
+                <div class="bind-row"><span>Manual · Stoppie · Flips</span><span class="bind-key">Left stick ▼ ▲</span></div>
+                <div class="bind-row"><span>Pedal, Brake, Hop, Pump</span><span class="bind-key">Right pad</span></div>
+                <div class="bind-row"><span>Barspin · Tabletop · Hands</span><span class="bind-key">SPIN / TABLE / HANDS</span></div>
+                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Stick rim ◄ ►</span></div>
+                <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Settings toggle</span></div>
+                <div class="riding-guide-notes">
                   ${
                     this.touchActive()
                       ? `
-                  • <strong>Manual:</strong> pull the left stick <kbd>▼</kbd> to lift the front wheel, then feather it to stay in the green balance zone. <kbd>BRAKE</kbd> drops the wheel if you go too far.<br/>
-                  • <strong>Stoppie:</strong> push the stick <kbd>▲</kbd> and squeeze <kbd>BRAKE</kbd>. The faster you are going, the longer it lasts.<br/>
-                  • <strong>Corners:</strong> ease the stick <kbd>◄</kbd>/<kbd>►</kbd> — the further you push, the harder you steer and lean. Berms hold far more speed than flat turns.<br/>
-                  • <strong>Pump:</strong> hold <kbd>PUMP</kbd> on the way down rollers and landings, let go on the way up.<br/>
-                  • <strong>Jumps:</strong> thumbs off and the bike lands itself. <kbd>HOP</kbd> on the lip adds height. Flips need big air — let go of the stick early.<br/>
-                  • <strong>Tricks:</strong> tap <kbd>SPIN</kbd> for a barspin, hold <kbd>TABLE</kbd> or <kbd>HANDS</kbd> in the air. A 360 is the stick held hard <kbd>◄</kbd> or <kbd>►</kbd> off the lip; let go before you land. Chain them for a combo.<br/>
-                  • <strong>Rewind:</strong> tap <kbd>↺</kbd> to go back a few seconds up the trail, rolling.
+                  <p><strong>90° Whips:</strong> Slide the stick sideways in the air to lay the bike flat and kick the tail 90° out — let go before landing to snap it back straight.</p>
+                  <p><strong>Manual &amp; Stoppie:</strong> Pull <kbd>▼</kbd> to manual and feather the green zone; push <kbd>▲</kbd> + <kbd>BRAKE</kbd> for a rolling stoppie.</p>
+                  <p><strong>Flow:</strong> Ease into berms, hold <kbd>PUMP</kbd> down backsides, and <kbd>HOP</kbd> off lips for extra air.</p>
                   `
                       : `
-                  • <strong>Manual:</strong> hold <kbd>↓</kbd> to lift the front wheel, then feather it to stay in the green balance zone. <kbd>S</kbd> drops the wheel if you go too far.<br/>
-                  • <strong>Stoppie:</strong> hold <kbd>↑</kbd> and squeeze <kbd>S</kbd>. The faster you are going, the longer it lasts.<br/>
-                  • <strong>Corners:</strong> steer with <kbd>A</kbd>/<kbd>D</kbd> and lean <kbd>←</kbd>/<kbd>→</kbd> the same way for more grip. Berms hold far more speed than flat turns.<br/>
-                  • <strong>Pump:</strong> hold <kbd>SHIFT</kbd> on the way down rollers and landings, let go on the way up.<br/>
-                  • <strong>Jumps:</strong> hands off and the bike lands itself. <kbd>SPACE</kbd> on the lip adds height. Flips need big air — let go early.<br/>
-                  • <strong>Tricks:</strong> <kbd>F</kbd> barspin, hold <kbd>G</kbd> tabletop, hold <kbd>H</kbd> no-hander. A 360 is <kbd>A</kbd>+<kbd>←</kbd> or <kbd>D</kbd>+<kbd>→</kbd> held together off the lip; let go before you land. Chain them for a combo.<br/>
-                  • <strong>Rewind:</strong> <kbd>R</kbd> puts you back a few seconds up the trail, rolling.
+                  <p><strong>90° Whips:</strong> Hold <kbd>←</kbd> or <kbd>→</kbd> in the air to lay the bike flat and kick the rear wheel a full 90° sideways — release before touchdown to snap it back inline.</p>
+                  <p><strong>Manual &amp; Stoppie:</strong> Hold <kbd>↓</kbd> and feather the balance zone; hold <kbd>↑</kbd> + <kbd>S</kbd> for rolling stoppies.</p>
+                  <p><strong>Flow:</strong> Smoothly carve berms with <kbd>A</kbd>/<kbd>D</kbd> + <kbd>←</kbd>/<kbd>→</kbd>, hold <kbd>Shift</kbd> down backsides, and pop <kbd>Space</kbd> off lips.</p>
                   `
                   }
-                </p>
+                </div>
               </div>
             </div>
           </div>
@@ -441,18 +473,21 @@ export class UIManager {
     const s = this.engine.profile.settings;
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window" style="width:min(640px,95vw)">
+        <div class="panel-window" style="width:min(620px,95vw)">
           <div class="panel-header">
-            <h2>SETTINGS</h2>
-            <button class="btn" data-action="${fromPause ? 'close-pause-settings' : 'close-sub'}">DONE</button>
+            <div>
+              <div class="panel-eyebrow">PREFERENCES</div>
+              <h2>Settings</h2>
+            </div>
+            <button class="btn lime" data-action="${fromPause ? 'close-pause-settings' : 'close-sub'}">Done</button>
           </div>
-          <div class="panel-body">
+          <div class="panel-body settings-list">
             <div class="setting-row">
               <div>
                 <div class="setting-label">Camera Perspective</div>
-                <div class="setting-sub">Helmet cam is the default; C cycles while riding</div>
+                <div class="setting-sub">Helmet POV is default; press C anytime while riding</div>
               </div>
-              <select id="set-camera" class="btn">
+              <select id="set-camera" class="ui-select">
                 <option value="first_person" ${s.cameraMode === 'first_person' ? 'selected' : ''}>Helmet POV (1st Person)</option>
                 <option value="chase" ${s.cameraMode === 'chase' ? 'selected' : ''}>Trail Chase (3rd Person)</option>
                 <option value="action" ${s.cameraMode === 'action' ? 'selected' : ''}>Close Action Cam</option>
@@ -461,26 +496,34 @@ export class UIManager {
 
             <div class="setting-row">
               <div>
-                <div class="setting-label">Steering Sensitivity (${s.steeringSensitivity.toFixed(2)}x)</div>
-                <div class="setting-sub">Adjust steering responsiveness for keyboard, pad, or tilt</div>
+                <div class="setting-label">Steering Sensitivity <span class="setting-val" id="val-sens">${s.steeringSensitivity.toFixed(2)}×</span></div>
+                <div class="setting-sub">Fine-tune bar rate across keyboard, controller, and touch</div>
               </div>
-              <input id="set-sens" type="range" min="0.5" max="1.8" step="0.05" value="${s.steeringSensitivity}" />
+              <input id="set-sens" class="ui-range" type="range" min="0.5" max="1.8" step="0.05" value="${s.steeringSensitivity}" />
             </div>
 
             <div class="setting-row">
               <div>
-                <div class="setting-label">Tilt Steering (Mobile Landscape)</div>
-                <div class="setting-sub">Hold phone sideways like a steering wheel; auto-calibrates each run</div>
+                <div class="setting-label">Field of View <span class="setting-val" id="val-fov">${s.fov}°</span></div>
+                <div class="setting-sub">Wider FOV heightens downhill speed sensation</div>
               </div>
-              <input id="set-tilt" type="checkbox" ${s.tiltSteering ? 'checked' : ''} style="width:20px;height:20px" />
+              <input id="set-fov" class="ui-range" type="range" min="65" max="95" step="1" value="${s.fov}" />
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Audio Volume <span class="setting-val" id="val-vol">${Math.round(s.volume * 100)}%</span></div>
+                <div class="setting-sub">Freehub buzz, surface tyres, cowbells &amp; ambience</div>
+              </div>
+              <input id="set-vol" class="ui-range" type="range" min="0" max="1" step="0.05" value="${s.volume}" />
             </div>
 
             <div class="setting-row">
               <div>
                 <div class="setting-label">On-Screen Touch Controls</div>
-                <div class="setting-sub">Show virtual steering joystick &amp; MTB touch buttons</div>
+                <div class="setting-sub">Virtual thumbstick and right-hand action pad</div>
               </div>
-              <select id="set-touch" class="btn">
+              <select id="set-touch" class="ui-select">
                 <option value="auto" ${s.touchControls === 'auto' ? 'selected' : ''}>Auto (Touch Devices)</option>
                 <option value="on" ${s.touchControls === 'on' ? 'selected' : ''}>Always On</option>
                 <option value="off" ${s.touchControls === 'off' ? 'selected' : ''}>Off</option>
@@ -489,62 +532,54 @@ export class UIManager {
 
             <div class="setting-row">
               <div>
-                <div class="setting-label">Field of View (${s.fov}°)</div>
-                <div class="setting-sub">Wider FOV increases downhill speed sensation</div>
-              </div>
-              <input id="set-fov" type="range" min="65" max="95" step="1" value="${s.fov}" />
-            </div>
-
-            <div class="setting-row">
-              <div>
-                <div class="setting-label">Ghost Rider</div>
-                <div class="setting-sub">Race a see-through replay of your best run on each trail</div>
-              </div>
-              <input id="set-ghost" type="checkbox" ${s.ghost ? 'checked' : ''} style="width:20px;height:20px" />
-            </div>
-
-            <div class="setting-row">
-              <div>
-                <div class="setting-label">Cinematic Effects</div>
-                <div class="setting-sub">Bloom, colour grade and speed blur. Turn off if the game runs slowly</div>
-              </div>
-              <input id="set-postfx" type="checkbox" ${s.postFx ? 'checked' : ''} style="width:20px;height:20px" />
-            </div>
-
-            <div class="setting-row">
-              <div>
-                <div class="setting-label">Dynamic Shadows</div>
-                <div class="setting-sub">Disable on lower-end devices for extra framerate</div>
-              </div>
-              <input id="set-shadows" type="checkbox" ${s.shadows ? 'checked' : ''} style="width:20px;height:20px" />
-            </div>
-
-            <div class="setting-row">
-              <div>
-                <div class="setting-label">Audio Volume (${Math.round(s.volume * 100)}%)</div>
-                <div class="setting-sub">Freehub buzz, tire surfaces, suspension &amp; effects</div>
-              </div>
-              <input id="set-vol" type="range" min="0" max="1" step="0.05" value="${s.volume}" />
-            </div>
-
-            <div class="setting-row">
-              <div>
                 <div class="setting-label">Speed Units</div>
-                <div class="setting-sub">Display telemetry in km/h or mph</div>
+                <div class="setting-sub">Telemetry display units</div>
               </div>
-              <select id="set-units" class="btn">
+              <select id="set-units" class="ui-select">
                 <option value="kmh" ${s.units === 'kmh' ? 'selected' : ''}>KM/H</option>
                 <option value="mph" ${s.units === 'mph' ? 'selected' : ''}>MPH</option>
               </select>
             </div>
 
-            <div class="setting-row">
+            <label class="setting-row clickable">
               <div>
-                <div class="setting-label">In-Ride Keybind Hints</div>
-                <div class="setting-sub">Show compact control strip at bottom of screen</div>
+                <div class="setting-label">Ghost Rider</div>
+                <div class="setting-sub">Race a translucent replay of your personal best on each trail</div>
               </div>
-              <input id="set-hints" type="checkbox" ${s.showKeyHints ? 'checked' : ''} style="width:20px;height:20px" />
-            </div>
+              <span class="ui-switch"><input id="set-ghost" type="checkbox" ${s.ghost ? 'checked' : ''} /><i></i></span>
+            </label>
+
+            <label class="setting-row clickable">
+              <div>
+                <div class="setting-label">Cinematic Post-FX</div>
+                <div class="setting-sub">Subtle bloom, colour grade, and high-speed peripheral motion</div>
+              </div>
+              <span class="ui-switch"><input id="set-postfx" type="checkbox" ${s.postFx ? 'checked' : ''} /><i></i></span>
+            </label>
+
+            <label class="setting-row clickable">
+              <div>
+                <div class="setting-label">Dynamic Shadows</div>
+                <div class="setting-sub">Real-time sun shadows from trees, riders, and terrain</div>
+              </div>
+              <span class="ui-switch"><input id="set-shadows" type="checkbox" ${s.shadows ? 'checked' : ''} /><i></i></span>
+            </label>
+
+            <label class="setting-row clickable">
+              <div>
+                <div class="setting-label">In-Ride Coaching Hints</div>
+                <div class="setting-sub">Show contextual trail &amp; trick hints at bottom of HUD</div>
+              </div>
+              <span class="ui-switch"><input id="set-hints" type="checkbox" ${s.showKeyHints ? 'checked' : ''} /><i></i></span>
+            </label>
+
+            <label class="setting-row clickable">
+              <div>
+                <div class="setting-label">Tilt Steering (Mobile)</div>
+                <div class="setting-sub">Steer by tilting phone in landscape; auto-calibrates each run</div>
+              </div>
+              <span class="ui-switch"><input id="set-tilt" type="checkbox" ${s.tiltSteering ? 'checked' : ''} /><i></i></span>
+            </label>
           </div>
         </div>
       </div>
@@ -641,8 +676,10 @@ export class UIManager {
       });
     }
     if (sens) {
+      const lbl = this.root.querySelector('#val-sens');
       sens.addEventListener('input', () => {
         s.steeringSensitivity = parseFloat(sens.value);
+        if (lbl) lbl.textContent = `${s.steeringSensitivity.toFixed(2)}×`;
         this.engine.applySettings();
       });
     }
@@ -659,8 +696,10 @@ export class UIManager {
       });
     }
     if (fov) {
+      const lbl = this.root.querySelector('#val-fov');
       fov.addEventListener('input', () => {
         s.fov = parseInt(fov.value, 10);
+        if (lbl) lbl.textContent = `${s.fov}°`;
         this.engine.applySettings();
       });
     }
@@ -685,8 +724,10 @@ export class UIManager {
       });
     }
     if (vol) {
+      const lbl = this.root.querySelector('#val-vol');
       vol.addEventListener('input', () => {
         s.volume = parseFloat(vol.value);
+        if (lbl) lbl.textContent = `${Math.round(s.volume * 100)}%`;
         this.engine.applySettings();
       });
     }
@@ -719,29 +760,29 @@ export class UIManager {
         const selected = profile.selectedBikeId === b.id;
         return `
           <div class="bike-item ${selected ? 'selected' : ''}" data-select-bike="${b.id}">
-            <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="bike-item-head">
               <div>
-                <div style="font-family:var(--font-display);font-weight:700;font-size:1.05rem">${b.name}</div>
-                <div style="font-size:0.74rem;color:var(--accent)">${b.category}</div>
+                <div class="bike-item-name">${b.name}</div>
+                <div class="bike-item-cat">${b.category}</div>
               </div>
               ${
                 owned
                   ? selected
-                    ? `<span style="color:var(--accent-lime);font-weight:700;font-size:0.76rem">EQUIPPED</span>`
-                    : `<span style="color:#cbd5e1;font-size:0.76rem">OWNED</span>`
-                  : `<button class="btn accent" style="padding:6px 10px;font-size:0.76rem" data-buy-bike="${b.id}" ${profile.mudCoins < b.cost ? 'disabled' : ''}>BUY ${b.cost}</button>`
+                    ? `<span class="status-tag ok">Equipped</span>`
+                    : `<span class="status-tag">Owned</span>`
+                  : `<button class="btn accent btn-sm" data-buy-bike="${b.id}" ${profile.mudCoins < b.cost ? 'disabled' : ''}>Buy · ${b.cost.toLocaleString()}</button>`
               }
             </div>
-            <p style="font-size:0.78rem;color:#cbd5e1;line-height:1.4">${b.description}</p>
+            <p class="bike-item-desc">${b.description}</p>
           </div>
         `;
       }).join('');
     } else if (this.garageTab === 'upgrades') {
       const parts: { key: keyof typeof upg; name: string; desc: string }[] = [
-        { key: 'fork', name: 'Suspension Fork', desc: 'More pop, air agility & gold Kashima stanchions at Lv.3' },
-        { key: 'shock', name: 'Rear Shock', desc: 'Smoother drop landings & higher stability' },
-        { key: 'tires', name: 'Knobby Mud Tires', desc: 'Extra mud grip, faster pedaling & top speed' },
-        { key: 'brakes', name: '4-Piston Disc Brakes', desc: 'Sharper corner entry braking & control' },
+        { key: 'fork', name: 'Suspension Fork', desc: 'More pop, air agility & Kashima stanchions at Lv.3' },
+        { key: 'shock', name: 'Rear Shock', desc: 'Plush drop landings & higher high-speed stability' },
+        { key: 'tires', name: 'Knobby Mud Tyres', desc: 'Extra cornering grip, drive & rolling speed' },
+        { key: 'brakes', name: '4-Piston Disc Brakes', desc: 'Stronger modulation & stoppie control' },
       ];
 
       tabBody =
@@ -749,45 +790,49 @@ export class UIManager {
           .map((p) => {
             const lvl = upg[p.key];
             const nextCost = UPGRADE_COSTS[lvl + 1];
+            const pips = [1, 2, 3].map((i) => `<i class="lvl-pip${i <= lvl ? ' on' : ''}"></i>`).join('');
             return `
               <div class="upgrade-row">
                 <div>
-                  <div style="font-weight:700;font-size:0.9rem">${p.name} <span style="color:var(--accent-lime)">Lv.${lvl}/3</span></div>
-                  <div style="font-size:0.74rem;color:var(--text-dim)">${p.desc}</div>
+                  <div class="upgrade-title-row">
+                    <span class="upgrade-name">${p.name}</span>
+                    <span class="lvl-pips" title="Level ${lvl}/3">${pips}</span>
+                  </div>
+                  <div class="upgrade-desc">${p.desc}</div>
                 </div>
                 ${
                   lvl >= 3
-                    ? `<span style="color:var(--accent-gold);font-family:var(--font-display);font-weight:700;font-size:0.8rem">MAXED</span>`
-                    : `<button class="btn accent" style="padding:7px 11px;font-size:0.78rem" data-upgrade-part="${p.key}" ${profile.mudCoins < nextCost ? 'disabled' : ''}>${nextCost} CR</button>`
+                    ? `<span class="status-tag gold">Maxed</span>`
+                    : `<button class="btn accent btn-sm" data-upgrade-part="${p.key}" ${profile.mudCoins < nextCost ? 'disabled' : ''}>${nextCost} CR</button>`
                 }
               </div>
             `;
           })
           .join('') +
         `
-          <div style="margin-top:8px;padding:12px;background:var(--bg-card);border-radius:10px;border:1px solid var(--border)">
-            <div style="font-family:var(--font-display);font-size:0.82rem;color:var(--accent);margin-bottom:8px">CURRENT BIKE SPECS</div>
-            ${this.statBarHtml('TOP SPEED', Math.min(100, Math.round((eff.maxSpeed / 31) * 100)))}
-            ${this.statBarHtml('BUNNY POP', Math.min(100, Math.round((eff.hopPower / 10) * 100)))}
-            ${this.statBarHtml('MUD GRIP', Math.min(100, Math.round((eff.grip / 1.75) * 100)))}
-            ${this.statBarHtml('STABILITY', Math.min(100, Math.round((eff.stability / 1.8) * 100)))}
-            ${this.statBarHtml('AGILITY', Math.min(100, Math.round((eff.agility / 1.6) * 100)))}
+          <div class="specs-card">
+            <div class="specs-card-title">Performance Profile</div>
+            ${this.statBarHtml('Speed', Math.min(100, Math.round((eff.maxSpeed / 18) * 100)))}
+            ${this.statBarHtml('Bunny Pop', Math.min(100, Math.round((eff.hopPower / 10.5) * 100)))}
+            ${this.statBarHtml('Trail Grip', Math.min(100, Math.round((eff.grip / 1.75) * 100)))}
+            ${this.statBarHtml('Stability', Math.min(100, Math.round((eff.stability / 1.85) * 100)))}
+            ${this.statBarHtml('Agility', Math.min(100, Math.round((eff.agility / 1.6) * 100)))}
           </div>
         `;
     } else {
       const patterns: LiveryPattern[] = ['solid', 'stripes', 'splatter', 'camo', 'racing'];
       tabBody = `
-        <div>
-          <div style="font-size:0.78rem;color:var(--text-dim);margin-bottom:8px">CUSTOM PAINT &amp; HARDWARE</div>
+        <div class="livery-section">
+          <div class="livery-heading">Custom Paint &amp; Hardware</div>
           <div class="swatch-grid">
-            <label class="color-field"><span>Frame Paint</span><input type="color" id="liv-primary" value="${liv.primaryColor}" /></label>
-            <label class="color-field"><span>Graphics / Grips</span><input type="color" id="liv-accent" value="${liv.accentColor}" /></label>
+            <label class="color-field"><span>Frame</span><input type="color" id="liv-primary" value="${liv.primaryColor}" /></label>
+            <label class="color-field"><span>Accents</span><input type="color" id="liv-accent" value="${liv.accentColor}" /></label>
             <label class="color-field"><span>Fork Lowers</span><input type="color" id="liv-fork" value="${liv.forkColor}" /></label>
-            <label class="color-field"><span>Alloy Rims</span><input type="color" id="liv-rim" value="${liv.rimColor}" /></label>
+            <label class="color-field"><span>Rims</span><input type="color" id="liv-rim" value="${liv.rimColor}" /></label>
           </div>
         </div>
-        <div>
-          <div style="font-size:0.78rem;color:var(--text-dim);margin-bottom:8px">FRAME GRAPHIC PATTERN</div>
+        <div class="livery-section">
+          <div class="livery-heading">Frame Pattern</div>
           <div class="pattern-pills">
             ${patterns
               .map(
@@ -797,11 +842,11 @@ export class UIManager {
               .join('')}
           </div>
         </div>
-        <div>
-          <div style="font-size:0.78rem;color:var(--text-dim);margin-bottom:8px">FACTORY LIVERY PRESETS</div>
+        <div class="livery-section">
+          <div class="livery-heading">Factory Presets</div>
           <div class="pattern-pills">
             ${LIVERY_PRESETS.map(
-              (pr, i) => `<button class="pill-btn" data-preset="${i}">${pr.name}</button>`
+              (pr, i) => `<button class="pill-btn" data-preset="${i}"><i class="preset-dot" style="background:${pr.livery.primaryColor};border-color:${pr.livery.accentColor}"></i>${pr.name}</button>`
             ).join('')}
           </div>
         </div>
@@ -812,28 +857,31 @@ export class UIManager {
       <div class="garage-shell">
         <div class="garage-left-hint">
           <div class="garage-badge">
-            <button class="btn" data-garage-back>← MENU</button>
-            <div>
-              <div style="font-family:var(--font-display);font-weight:700;font-size:1.15rem">MY GARAGE</div>
-              <div style="font-size:0.76rem;color:var(--text-dim)">Drag anywhere to orbit bike 360°</div>
+            <button class="btn ghost-close" data-garage-back>← Menu</button>
+            <div class="garage-badge-meta">
+              <div class="garage-badge-title">${bike.name}</div>
+              <div class="garage-badge-sub">${bike.category} · Drag bike to orbit 360°</div>
             </div>
           </div>
           <div class="coin-pill pointer-auto">
-            <span class="coin-dot"></span>
-            <span>${profile.mudCoins.toLocaleString()} CREDITS</span>
+            <svg class="cr-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L14 8L8 14.5L2 8L8 1.5Z" stroke="currentColor" stroke-width="1.5"/></svg>
+            <span>${profile.mudCoins.toLocaleString()}</span>
+            <small>CR</small>
           </div>
         </div>
 
         <aside class="garage-sidebar">
-          <div class="garage-tabs">
-            <button class="garage-tab ${this.garageTab === 'bikes' ? 'active' : ''}" data-gtab="bikes">BIKES</button>
-            <button class="garage-tab ${this.garageTab === 'upgrades' ? 'active' : ''}" data-gtab="upgrades">UPGRADES</button>
-            <button class="garage-tab ${this.garageTab === 'livery' ? 'active' : ''}" data-gtab="livery">LIVERY</button>
+          <div class="garage-tabs-wrap">
+            <div class="garage-tabs">
+              <button class="garage-tab ${this.garageTab === 'bikes' ? 'active' : ''}" data-gtab="bikes">Bikes</button>
+              <button class="garage-tab ${this.garageTab === 'upgrades' ? 'active' : ''}" data-gtab="upgrades">Upgrades</button>
+              <button class="garage-tab ${this.garageTab === 'livery' ? 'active' : ''}" data-gtab="livery">Livery</button>
+            </div>
           </div>
           <div class="garage-content">${tabBody}</div>
-          <div style="padding:12px 16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
-            <div style="font-size:0.78rem;color:var(--text-dim)">Selected: <strong style="color:#fff">${bike.name}</strong></div>
-            <button class="btn lime" data-garage-ride>RIDE NOW</button>
+          <div class="garage-footer">
+            <div class="garage-selected-lbl">Equipped <strong>${bike.name}</strong></div>
+            <button class="btn lime" data-garage-ride>Ride →</button>
           </div>
         </aside>
       </div>
@@ -1231,20 +1279,26 @@ export class UIManager {
   }
 
   private buildPauseModalHtml(): string {
+    const meta = getZoneMeta(this.engine.currentZoneId);
     return `
       <div class="panel-backdrop pointer-auto">
         <div class="panel-window pause-window">
           <div class="panel-header">
-            <h2>PAUSED</h2>
-            <button class="btn lime" data-pause-act="resume">RESUME</button>
+            <div>
+              <div class="panel-eyebrow">${meta.name.toUpperCase()}</div>
+              <h2>Paused</h2>
+            </div>
+            <button class="btn lime" data-pause-act="resume">Resume →</button>
           </div>
           <div class="panel-body pause-body">
-            <button class="btn accent" data-pause-act="restart">RESTART RUN</button>
-            <button class="btn" data-pause-act="checkpoint">REWIND A FEW SECONDS</button>
-            <button class="btn" data-pause-act="camera">SWITCH CAMERA</button>
-            <button class="btn" data-pause-act="save-replay">SAVE REPLAY CLIP</button>
-            <button class="btn" data-pause-act="settings">SETTINGS</button>
-            <button class="btn danger" data-pause-act="menu">EXIT TO MENU</button>
+            <div class="pause-actions-col">
+              <button class="btn accent" data-pause-act="restart">Restart Run</button>
+              <button class="btn" data-pause-act="checkpoint">Rewind a Few Seconds</button>
+              <button class="btn" data-pause-act="camera">Switch Camera</button>
+              <button class="btn" data-pause-act="save-replay">Save Replay Clip</button>
+              <button class="btn" data-pause-act="settings">Settings</button>
+              <button class="btn danger" data-pause-act="menu">Exit to Menu</button>
+            </div>
             ${this.buildTrickListHtml()}
           </div>
         </div>
@@ -1256,19 +1310,19 @@ export class UIManager {
   private buildTrickListHtml(): string {
     const touch = this.touchActive();
     const tricks: [string, string, string][] = [
-      ['MANUAL', '↓ on the ground, feather it', 'Stick ▼ on the ground'],
-      ['STOPPIE', '↑ + S on the ground', 'Stick ▲ + BRAKE'],
-      ['WHIP', '← or → in the air', 'Stick ◄ ► in the air'],
-      ['BARSPIN', 'F in the air', 'Tap SPIN in the air'],
-      ['TABLETOP', 'Hold G in the air', 'Hold TABLE in the air'],
-      ['NO-HANDER', 'Hold H in the air', 'Hold HANDS in the air'],
-      ['360 SPIN', 'A + ← or D + → in the air', 'Stick hard ◄ or ► in the air'],
-      ['BACKFLIP', 'Hold ↓ off a big jump', 'Stick ▼ off a big jump'],
-      ['FRONTFLIP', 'Hold ↑ off a big jump', 'Stick ▲ off a big jump'],
+      ['90° Whip', 'Hold ← or → in air, release to snap back', 'Stick ◄ ► in air, release to snap back'],
+      ['Manual', '↓ on the ground, feather balance', 'Stick ▼ on the ground'],
+      ['Stoppie', '↑ + S on the ground', 'Stick ▲ + BRAKE'],
+      ['Barspin', 'F in the air', 'Tap SPIN in the air'],
+      ['Tabletop', 'Hold G in the air', 'Hold TABLE in the air'],
+      ['No-Hander', 'Hold H in the air', 'Hold HANDS in the air'],
+      ['360 Spin', 'A + ← or D + → in the air', 'Stick hard ◄ or ► in the air'],
+      ['Backflip', 'Hold ↓ off a big jump', 'Stick ▼ off a big jump'],
+      ['Frontflip', 'Hold ↑ off a big jump', 'Stick ▲ off a big jump'],
     ];
     return `
       <div class="trick-list">
-        <div class="trick-list-title">TRICKS</div>
+        <div class="trick-list-title">Trick Guide</div>
         ${tricks.map(([name, kb, tch]) => `<div class="trick-row"><b>${name}</b><span>${touch ? tch : kb}</span></div>`).join('')}
       </div>`;
   }
@@ -1281,9 +1335,9 @@ export class UIManager {
     const curIdx = ZONES.findIndex((z) => z.id === st.zoneId);
     const nextZone = ZONES[(curIdx + 1) % ZONES.length];
     const medal = this.engine.getMedalFor(st.zoneId, st.finishTime);
-    const medalName = medal ? `${medal.toUpperCase()} MEDAL` : 'FINISHED';
+    const medalName = medal ? `${medal.charAt(0).toUpperCase() + medal.slice(1)} Medal` : 'Run Complete';
     const row = (m: MedalName): string =>
-      `<div class="fin-target ${st.finishTime <= meta.medals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span>${formatTime(meta.medals[m])}</div>`;
+      `<div class="fin-target ${st.finishTime <= meta.medals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span><span>${m}</span><strong>${formatTime(meta.medals[m])}</strong></div>`;
 
     const trickCounts: [number, string, string][] = [
       [st.backflips, 'backflip', 'backflips'],
@@ -1296,26 +1350,29 @@ export class UIManager {
     ];
     const trickLine = trickCounts
       .filter(([n]) => n > 0)
-      .map(([n, one, many]) => `<span><b>${n}</b> ${n === 1 ? one : many}</span>`)
+      .map(([n, one, many]) => `<span class="fin-trick-chip"><b>${n}</b> ${n === 1 ? one : many}</span>`)
       .join('');
 
-    // The medal one step up from this run, and how far away it was.
     const chase: MedalName | null = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
     const chaseHtml = chase
-      ? `<span class="h2-medal ${chase}"></span>Next medal: <b>${Math.max(0.01, st.finishTime - meta.medals[chase]).toFixed(2)} s faster</b> for ${chase}`
-      : `<span class="h2-medal gold"></span>Gold in the bag. Nothing left to chase but your own time.`;
+      ? `<span class="h2-medal ${chase}"></span><b>${Math.max(0.01, st.finishTime - meta.medals[chase]).toFixed(2)}s</b> faster for ${chase}`
+      : `<span class="h2-medal gold"></span>Gold time beaten — chase your personal ghost`;
 
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window fin" style="width:min(600px,94vw)">
+        <div class="panel-window fin" style="width:min(580px,94vw)">
           <div class="fin-head" style="--zone:${meta.accent}">
-            <div class="fin-medal ${medal ?? 'none'}"></div>
+            <div class="fin-medal ${medal ?? 'none'}">${medal ? medal.charAt(0).toUpperCase() : '✓'}</div>
             <div>
               <div class="fin-zone">${meta.name}</div>
               <div class="fin-time">${formatTime(st.finishTime)}</div>
-              <div class="fin-sub">${medalName}${data.newRecord ? ' · NEW PERSONAL BEST' : ''}</div>
+              <div class="fin-sub">${medalName}${data.newRecord ? ' · New Personal Best' : ''}</div>
             </div>
-            <div class="coin-pill" style="margin-left:auto"><span class="coin-dot"></span> +${data.coinsEarned}</div>
+            <div class="coin-pill" style="margin-left:auto">
+              <svg class="cr-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L14 8L8 14.5L2 8L8 1.5Z" stroke="currentColor" stroke-width="1.5"/></svg>
+              <span>+${data.coinsEarned}</span>
+              <small>CR</small>
+            </div>
           </div>
           <div class="panel-body">
             <div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
@@ -1330,12 +1387,12 @@ export class UIManager {
               <div><span>Longest manual</span><strong>${st.maxManualTime.toFixed(1)} s</strong></div>
               <div><span>Tasks</span><strong>${doneCount}/${meta.challenges.length}</strong></div>
             </div>
-            <div class="fin-tricks"><span class="fin-tricks-lbl">TRICKS THIS RUN</span>${trickLine || '<span class="none">None yet. Try a whip off the next lip.</span>'}</div>
+            <div class="fin-tricks"><span class="fin-tricks-lbl">Tricks</span>${trickLine || '<span class="none">None — throw a 90° whip off the next lip</span>'}</div>
             <div class="fin-actions">
-              ${this.engine.replays[0] ? `<button class="btn" data-finish-act="watch-replay">WATCH REPLAY</button>` : ''}
-              <button class="btn" data-finish-act="menu">MENU</button>
-              <button class="btn accent" data-finish-act="next" data-next-zone="${nextZone.id}">NEXT: ${nextZone.name}</button>
-              <button class="btn lime" data-finish-act="retry">RIDE AGAIN</button>
+              ${this.engine.replays[0] ? `<button class="btn" data-finish-act="watch-replay">Replay</button>` : ''}
+              <button class="btn" data-finish-act="menu">Menu</button>
+              <button class="btn" data-finish-act="retry">Ride Again</button>
+              <button class="btn lime" data-finish-act="next" data-next-zone="${nextZone.id}">Next: ${nextZone.name} →</button>
             </div>
           </div>
         </div>
@@ -1609,26 +1666,28 @@ export class UIManager {
     this.root.innerHTML = `
       <div class="hud-root">
         <div class="hud-top">
-          <div class="hud-card pointer-auto">
-            <div class="hud-zone-label">REPLAY VIEWER</div>
-            <div style="font-family:var(--font-display);font-weight:700;font-size:1.15rem">${rep.zoneName} · ${getBikeById(rep.bikeId).name}</div>
+          <div class="garage-badge pointer-auto">
+            <button class="btn ghost-close" id="rep-exit">← Exit Replay</button>
+            <div class="garage-badge-meta">
+              <div class="garage-badge-title">${rep.zoneName}</div>
+              <div class="garage-badge-sub">${getBikeById(rep.bikeId).name} · Replay Viewer</div>
+            </div>
           </div>
-          <button class="btn danger pointer-auto" id="rep-exit">EXIT REPLAY</button>
         </div>
       </div>
 
       <div class="replay-bar pointer-auto">
         <div class="replay-row">
-          <input id="rep-scrub" type="range" min="0" max="${maxT}" step="0.05" value="${this.engine.replayTime}" style="flex:1" />
-          <span id="rep-time" style="font-family:var(--font-display);min-width:95px;text-align:right">0.0s / ${maxT.toFixed(1)}s</span>
+          <input id="rep-scrub" class="ui-range" type="range" min="0" max="${maxT}" step="0.05" value="${this.engine.replayTime}" style="flex:1" />
+          <span id="rep-time" class="replay-time-lbl">0.0s / ${maxT.toFixed(1)}s</span>
         </div>
         <div class="replay-row">
           <div style="display:flex;gap:6px">
-            <button class="btn accent" id="rep-play">${this.engine.replayPlaying ? 'PAUSE' : 'PLAY'}</button>
+            <button class="btn lime btn-sm" id="rep-play">${this.engine.replayPlaying ? 'Pause' : 'Play'}</button>
             ${speeds
               .map(
                 (sp) =>
-                  `<button class="pill-btn ${this.engine.replaySpeed === sp ? 'active' : ''}" data-rep-spd="${sp}">${sp}x</button>`
+                  `<button class="pill-btn ${this.engine.replaySpeed === sp ? 'active' : ''}" data-rep-spd="${sp}">${sp}×</button>`
               )
               .join('')}
           </div>
