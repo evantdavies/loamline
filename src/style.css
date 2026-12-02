@@ -2331,3 +2331,148 @@ body,
     width: min(700px, 62vw);
   }
 }
+
+/* ==================== GARAGE / REPLAYS POLISH ==================== */
+.garage-shell {
+  gap: 12px;
+}
+.garage-left-hint {
+  align-items: flex-start;
+  min-width: 0;
+}
+.garage-left-hint .coin-pill {
+  align-self: flex-start;
+}
+.garage-sidebar {
+  flex: 0 0 auto;
+  width: min(410px, 46vw);
+}
+.garage-content {
+  overscroll-behavior: contain;
+}
+.bike-item .btn,
+.upgrade-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.upgrade-row > div:first-child {
+  min-width: 0;
+}
+.pill-btn {
+  font-family: var(--font-display);
+  letter-spacing: 0.05em;
+  transition: background 0.14s, border-color 0.14s;
+}
+.pill-btn:hover {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* Replay viewer: keep the scrubber bar compact and the buttons on one line each. */
+.replay-bar {
+  max-width: calc(100vw - 24px);
+}
+.replay-row > div {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.replay-bar .btn {
+  min-width: 84px;
+}
+.replay-bar input[type='range'] {
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+/* Phone landscape: narrower garage panel so the bike stays in view, tighter rows. */
+@media (max-height: 520px) {
+  .garage-shell {
+    padding: 10px;
+  }
+  .garage-badge {
+    padding: 6px 10px;
+    gap: 10px;
+  }
+  .garage-badge .btn {
+    padding: 7px 12px;
+    font-size: 0.8rem;
+  }
+  .garage-left-hint .coin-pill {
+    padding: 6px 12px;
+    font-size: 0.86rem;
+  }
+  .garage-sidebar {
+    width: min(340px, 42vw);
+    max-height: calc(100vh - 20px);
+  }
+  .garage-tab {
+    padding: 8px 6px;
+    font-size: 0.8rem;
+  }
+  .garage-content {
+    padding: 10px;
+    gap: 8px;
+  }
+  .bike-item {
+    padding: 9px 11px;
+    gap: 4px;
+  }
+  .upgrade-row {
+    padding: 8px 10px;
+  }
+  .garage-sidebar > div:last-child {
+    padding: 8px 12px !important;
+  }
+  .replay-bar {
+    bottom: 8px;
+    padding: 8px 12px;
+    gap: 6px;
+    width: min(760px, 96vw);
+  }
+  .replay-bar .btn {
+    padding: 6px 12px;
+    font-size: 0.8rem;
+  }
+  .replay-bar .pill-btn {
+    padding: 6px 9px;
+    font-size: 0.72rem;
+  }
+}
+
+/* Phone portrait: the panel becomes a bottom sheet so the bike shows above it. */
+@media (max-width: 560px) {
+  .garage-shell {
+    flex-direction: column;
+    padding: 10px;
+  }
+  .garage-left-hint {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .garage-badge {
+    padding: 6px 10px;
+  }
+  .garage-badge > div {
+    display: none;
+  }
+  .garage-left-hint .coin-pill {
+    align-self: center;
+    padding: 7px 12px;
+    font-size: 0.86rem;
+  }
+  .garage-sidebar {
+    width: 100%;
+    max-height: 54vh;
+  }
+  .replay-bar {
+    bottom: 10px;
+    padding: 10px 12px;
+  }
+  .replay-row {
+    justify-content: center;
+  }
+  .upgrade-row {
+    flex-wrap: wrap;
+  }
+}

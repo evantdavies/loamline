@@ -284,6 +284,9 @@ export class Rider {
   private head = new THREE.Group();
   private headMeshes: THREE.Mesh[] = [];
   private upperArm: Segment[] = [];
+  /** Helmet view: whip / tabletop body english is toned down and the upper arms drop out of frame. */
+  private firstPerson = false;
+  private fpStyle = 0;
   private forearm: Segment[] = [];
   private hand: THREE.Mesh[] = [];
   private finger: THREE.Mesh[] = [];
@@ -530,6 +533,8 @@ export class Rider {
   }
 
   public setFirstPerson(enabled: boolean): void {
+    this.firstPerson = enabled;
+    if (!enabled) for (const seg of this.upperArm) seg.mesh.material = this.mats.matte;
     for (const m of this.fpHidden) {
       const isLens = m === this.headMeshes[1];
       m.material = enabled ? this.mats.shadowOnly : isLens ? this.mats.metal : this.mats.matte;
@@ -557,6 +562,11 @@ export class Rider {
     const style = clamp(inp.style, -1, 1);
     const styleA = Math.abs(style);
     const pop = clamp(inp.pop, 0, 1);
+    // Helmet view only: keep most of the shoulder twist out of a whip / tabletop, so the
+    // trailing arm is not swung across the lens. The chase view is untouched.
+    const fp = this.firstPerson ? 1 : 0;
+    const fpTwist = 1 - 0.65 * fp * Math.min(1, styleA * 2.5);
+    this.fpStyle = styleA;
 
     // ---- Feet on the pedals ------------------------------------------------------
     for (let i = 0; i < 2; i++) {
@@ -640,7 +650,7 @@ export class Rider {
     tau += 0.12 * spinA + 0.24 * ftk - 0.1 * pop;
     tau = lerp(clamp(tau, 0.05, 1.35), 0.14, wide * 0.92);
     const roll = -lean * 0.15 + inp.rollComp + Math.cos(inp.crankAngle) * 0.03 * pd - spin * 0.1;
-    const twist = inp.yawComp + inp.steer * 0.18 + lean * 0.16 + spin * 0.3 - style * 0.24;
+    const twist = inp.yawComp * fpTwist + inp.steer * 0.18 + lean * 0.16 + spin * 0.3 - style * 0.24 * fpTwist;
     const torsoLen = BODY.torso - 0.035 * c;
 
     const torsoDir = _torsoDir.set(0, Math.cos(tau), Math.sin(tau)).applyAxisAngle(Z, roll);
@@ -756,6 +766,12 @@ export class Rider {
         .addScaledVector(chestZ, -0.6 + 0.2 * fwd - 0.2 * inside)
         .addScaledVector(Y, -0.5 + 0.18 * outside - 0.6 * inside + 0.25 * fwd);
       if (wide > 0.001) _pole.lerp(_c.set(0, -1, 0).addScaledVector(chestZ, -0.5), wide);
+      // Helmet view: with the bike laid over, hang the elbows towards the real ground so
+      // a forearm runs down out of the frame instead of up across a top corner.
+      if (fp > 0 && styleA > 0.001) {
+        _q1.copy(inp.tilt).invert();
+        _pole.addScaledVector(_c.set(0, -1, 0).applyQuaternion(_q1), 1.6 * styleA);
+      }
       ik2(sh, wr, BODY.upperArm, BODY.forearm, _pole, j[i === 0 ? J.elL : J.elR]);
     }
 
@@ -932,6 +948,9 @@ export class Rider {
       _pole.subVectors(el, _c);
       if (_pole.lengthSq() < 1e-6) _pole.copy(_z).multiplyScalar(-1);
       this.poseSegment(this.upperArm[i], sh, el, _pole, BODY.upperArm);
+      // Helmet view: a twisted upper body puts an upper arm right in front of the lens.
+      const upMat = this.firstPerson && this.fpStyle > 0.12 ? this.mats.shadowOnly : this.mats.matte;
+      if (this.upperArm[i].mesh.material !== upMat) this.upperArm[i].mesh.material = upMat;
       this.poseSegment(this.forearm[i], el, wr, _pole, BODY.forearm);
       this.hand[i].position.copy(wr);
       this.hand[i].quaternion.copy(q[i === 0 ? F.handL : F.handR]);

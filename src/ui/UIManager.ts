@@ -407,6 +407,18 @@ export class UIManager {
                 <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Toggle in Settings</span></div>
                 <p style="font-size:0.81rem;color:#cbd5e1;line-height:1.5;margin-top:12px">
                   <strong>How it rides</strong><br/>
+                  ${
+                    this.touchActive()
+                      ? `
+                  • <strong>Manual:</strong> pull the left stick <kbd>▼</kbd> to lift the front wheel, then feather it to stay in the green balance zone. <kbd>BRAKE</kbd> drops the wheel if you go too far.<br/>
+                  • <strong>Stoppie:</strong> push the stick <kbd>▲</kbd> and squeeze <kbd>BRAKE</kbd>. The faster you are going, the longer it lasts.<br/>
+                  • <strong>Corners:</strong> ease the stick <kbd>◄</kbd>/<kbd>►</kbd> — the further you push, the harder you steer and lean. Berms hold far more speed than flat turns.<br/>
+                  • <strong>Pump:</strong> hold <kbd>PUMP</kbd> on the way down rollers and landings, let go on the way up.<br/>
+                  • <strong>Jumps:</strong> thumbs off and the bike lands itself. <kbd>HOP</kbd> on the lip adds height. Flips need big air — let go of the stick early.<br/>
+                  • <strong>Tricks:</strong> tap <kbd>SPIN</kbd> for a barspin, hold <kbd>TABLE</kbd> or <kbd>HANDS</kbd> in the air. A 360 is the stick held hard <kbd>◄</kbd> or <kbd>►</kbd> off the lip; let go before you land. Chain them for a combo.<br/>
+                  • <strong>Rewind:</strong> tap <kbd>↺</kbd> to go back a few seconds up the trail, rolling.
+                  `
+                      : `
                   • <strong>Manual:</strong> hold <kbd>↓</kbd> to lift the front wheel, then feather it to stay in the green balance zone. <kbd>S</kbd> drops the wheel if you go too far.<br/>
                   • <strong>Stoppie:</strong> hold <kbd>↑</kbd> and squeeze <kbd>S</kbd>. The faster you are going, the longer it lasts.<br/>
                   • <strong>Corners:</strong> steer with <kbd>A</kbd>/<kbd>D</kbd> and lean <kbd>←</kbd>/<kbd>→</kbd> the same way for more grip. Berms hold far more speed than flat turns.<br/>
@@ -414,6 +426,8 @@ export class UIManager {
                   • <strong>Jumps:</strong> hands off and the bike lands itself. <kbd>SPACE</kbd> on the lip adds height. Flips need big air — let go early.<br/>
                   • <strong>Tricks:</strong> <kbd>F</kbd> barspin, hold <kbd>G</kbd> tabletop, hold <kbd>H</kbd> no-hander. A 360 is <kbd>A</kbd>+<kbd>←</kbd> or <kbd>D</kbd>+<kbd>→</kbd> held together off the lip; let go before you land. Chain them for a combo.<br/>
                   • <strong>Rewind:</strong> <kbd>R</kbd> puts you back a few seconds up the trail, rolling.
+                  `
+                  }
                 </p>
               </div>
             </div>
