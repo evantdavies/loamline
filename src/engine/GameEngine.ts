@@ -718,6 +718,8 @@ export class GameEngine {
     else if (this.mode === 'menu') this.updateMenuCamera(rawDt);
     else if (this.mode === 'garage') this.updateGarageCamera(rawDt);
     else if (this.mode === 'replay') this.updateReplay(rawDt);
+    // Drives the rider's smoothed motion (body absorption, hands, spin lead). Frozen while paused.
+    if (!this.paused) this.bikeModel.update(rawDt);
 
     const bp = this.bikeModel.root.position;
     if (this.world) this.world.updateVisuals(this.worldTime, rawDt, bp);
