@@ -24,11 +24,16 @@ function readStore(): GhostStore {
 export function saveGhost(zoneId: ZoneId, time: number, frames: ReplayFrame[]): void {
   const f: number[] = [];
   const r2 = (v: number): number => Math.round(v * 100) / 100;
-  let nextT = 0;
-  for (const fr of frames) {
-    if (fr.t + 1e-6 < nextT) continue;
-    nextT = fr.t + 0.1;
-    f.push(r2(fr.x), r2(fr.y), r2(fr.z), r2(fr.yaw), r2(fr.pitch), r2(fr.roll), (fr.gnd ? 1 : 0) | (fr.pm === 1 ? 2 : 0) | (fr.pm === 2 ? 4 : 0));
+  // Resample on an exact 0.1 s grid: playback assumes sample i is at i / 10 seconds.
+  const flags = (fr: ReplayFrame): number => (fr.gnd ? 1 : 0) | (fr.pm === 1 ? 2 : 0) | (fr.pm === 2 ? 4 : 0);
+  const end = frames.length ? frames[frames.length - 1].t : -1;
+  let j = 0;
+  for (let k = 0; k * 0.1 <= end; k++) {
+    const t = k * 0.1;
+    while (j + 1 < frames.length && frames[j + 1].t <= t) j++;
+    const n = frames[Math.min(j + 1, frames.length - 1)];
+    const fr = n.t - t < t - frames[j].t ? n : frames[j];
+    f.push(r2(fr.x), r2(fr.y), r2(fr.z), r2(fr.yaw), r2(fr.pitch), r2(fr.roll), flags(fr));
   }
   const store = readStore();
   store[zoneId] = { time, f };

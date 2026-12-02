@@ -1,6 +1,7 @@
 import { ZoneId, ZoneMeta } from '../types';
+import { EXTRA_ZONES } from './zonesExtra';
 
-export const ZONES: ZoneMeta[] = [
+const BASE_ZONES: ZoneMeta[] = [
   {
     id: 'honey_run',
     name: 'HONEY RUN',
@@ -78,6 +79,31 @@ export const ZONES: ZoneMeta[] = [
     ],
   },
   {
+    id: 'tinderbox',
+    name: 'TINDERBOX',
+    subtitle: 'Fast flow · Autumn woodland',
+    difficulty: 3,
+    accent: '#f08a2c',
+    description:
+      'Copper leaves, low sun and a trail that never stops moving: rhythm rollers, linked berms, a long river bridge and two jumps worth lining up for.',
+    parTime: 74,
+    medals: { gold: 65, silver: 74, bronze: 88 },
+    cargoTagCount: 5,
+    challenges: [
+      { id: 'tb_bells', title: 'Woodland bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
+      { id: 'tb_1', title: 'Find the rhythm', description: 'Pump 5 backsides in one run', reward: 120, type: 'pump_boosts', target: 5 },
+      { id: 'tb_2', title: 'Kindling', description: 'Reach 50 km/h', reward: 100, type: 'speed', target: 50 },
+      { id: 'tb_3', title: 'River crossing', description: 'Ride 40 m of timber', reward: 100, type: 'wood_ride', target: 40 },
+      { id: 'tb_4', title: 'Leaf blower', description: 'Throw 2 whips in one run', reward: 110, type: 'whip', target: 2 },
+      { id: 'tb_5', title: 'Hands free', description: 'Throw a no-hander (hold H in the air)', reward: 140, type: 'nohander', target: 1 },
+      { id: 'tb_6', title: 'Stack the wood', description: 'Manual for 4 seconds', reward: 140, type: 'manual_time', target: 4 },
+      { id: 'tb_7', title: 'Light touch', description: 'Land cleanly 6 times', reward: 140, type: 'clean_landings', target: 6 },
+      { id: 'tb_8', title: 'Tinderbox', description: 'Reach the finish arch', reward: 170, type: 'finish_run', target: 1 },
+      { id: 'tb_9', title: 'Before dark', description: 'Finish in under 74 seconds (silver medal pace)', reward: 230, type: 'finish_time', target: 74 },
+      { id: 'tb_10', title: 'No sparks', description: 'Finish without crashing', reward: 280, type: 'no_crash_finish', target: 1 },
+    ],
+  },
+  {
     id: 'slate_works',
     name: 'SLATE WORKS',
     subtitle: 'Freeride · Abandoned quarry',
@@ -101,6 +127,31 @@ export const ZONES: ZoneMeta[] = [
       { id: 'sw_10', title: 'Big bank', description: 'Bank a 1,500 point combo', reward: 200, type: 'combo_score', target: 1500 },
       { id: 'sw_11', title: 'Shift change', description: 'Finish in under 58 seconds (silver medal pace)', reward: 240, type: 'finish_time', target: 58 },
       { id: 'sw_12', title: 'Health and safety', description: 'Finish without crashing', reward: 300, type: 'no_crash_finish', target: 1 },
+    ],
+  },
+  {
+    id: 'night_shift',
+    name: 'NIGHT SHIFT',
+    subtitle: 'Jump park · Lantern-lit, full moon',
+    difficulty: 4,
+    accent: '#ff4fa0',
+    description:
+      'The park after closing. A lamp on the bars, lanterns down the line, and the biggest, widest jumps in the game — built for throwing tricks.',
+    parTime: 64,
+    medals: { gold: 56, silver: 64, bronze: 77 },
+    cargoTagCount: 5,
+    challenges: [
+      { id: 'ns_bells', title: 'Night bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
+      { id: 'ns_1', title: 'Night flight', description: 'Get 3 m of air', reward: 110, type: 'air_height', target: 3 },
+      { id: 'ns_2', title: 'Full rotation', description: 'Spin a 360 (steer and lean the same way in the air: A + ← or D + →)', reward: 200, type: 'spin', target: 1 },
+      { id: 'ns_3', title: 'Look, no hands', description: 'Throw 2 no-handers in one run (hold H in the air)', reward: 150, type: 'nohander', target: 2 },
+      { id: 'ns_4', title: 'Bar work', description: 'Land 3 barspins in one run', reward: 150, type: 'barspin', target: 3 },
+      { id: 'ns_5', title: 'Moonsault', description: 'Land a backflip', reward: 220, type: 'backflip', target: 1 },
+      { id: 'ns_6', title: 'Round and round', description: 'Spin three 360s in one run', reward: 260, type: 'spin', target: 3 },
+      { id: 'ns_7', title: 'Lights out', description: 'Bank a 2,000 point combo on one landing', reward: 240, type: 'combo_score', target: 2000 },
+      { id: 'ns_8', title: 'Graveyard shift', description: 'Score 6,000 points in a single run', reward: 250, type: 'total_score', target: 6000 },
+      { id: 'ns_9', title: 'Clocking off', description: 'Finish in under 64 seconds (silver medal pace)', reward: 240, type: 'finish_time', target: 64 },
+      { id: 'ns_10', title: 'Night Shift', description: 'Finish without crashing', reward: 320, type: 'no_crash_finish', target: 1 },
     ],
   },
   {
@@ -131,6 +182,9 @@ export const ZONES: ZoneMeta[] = [
     ],
   },
 ];
+
+const ORDER: ZoneId[] = ['honey_run', 'red_mesa', 'mossback', 'tinderbox', 'headland', 'slate_works', 'night_shift', 'whiteout', 'first_light'];
+export const ZONES: ZoneMeta[] = [...BASE_ZONES, ...EXTRA_ZONES].sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
 
 export function getZoneMeta(id: ZoneId): ZoneMeta {
   return ZONES.find((z) => z.id === id) ?? ZONES[0];

@@ -10,6 +10,7 @@ export interface TouchInputState {
   pumpHeld: boolean;
   barspinQueued: boolean;
   tabletopHeld: boolean;
+  noHandHeld: boolean;
 }
 
 export class InputManager {
@@ -39,6 +40,7 @@ export class InputManager {
     pumpHeld: false,
     barspinQueued: false,
     tabletopHeld: false,
+    noHandHeld: false,
   };
 
   private lastState: InputState;
@@ -64,6 +66,7 @@ export class InputManager {
       pumpHeld: false,
       barspinPressed: false,
       tabletopHeld: false,
+      noHandHeld: false,
       cameraTogglePressed: false,
       checkpointPressed: false,
       restartPressed: false,
@@ -102,6 +105,9 @@ export class InputManager {
     this.keySteer = 0;
     this.keyLean = 0;
     this.keys.clear();
+    // Otherwise a hop held when focus was lost fires by itself on return.
+    this.prevHopHeld = false;
+    this.hopCharge = 0;
     this.justPressed.clear();
   };
 
@@ -205,6 +211,7 @@ export class InputManager {
     this.touch.barspinQueued = false;
 
     let tabletopHeld = this.keys.has('KeyG') || this.touch.tabletopHeld;
+    let noHandHeld = this.keys.has('KeyH') || this.touch.noHandHeld;
 
     s.cameraTogglePressed = this.justPressed.has('KeyC');
     s.checkpointPressed = this.justPressed.has('KeyR');
@@ -215,7 +222,8 @@ export class InputManager {
 
     // Gamepad API (Left Stick = Steer, RT/LT = Pedal/Brake, Right Stick = Pitch & Sideways Lean)
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = pads.find((p) => p && p.connected);
+    // Only standard-mapped pads: on anything else the axes can be triggers resting at -1.
+    const pad = pads.find((p) => p && p.connected && p.mapping === 'standard');
     if (pad) {
       const deadzone = (v: number, dz = 0.14) =>
         Math.abs(v) < dz ? 0 : Math.sign(v) * ((Math.abs(v) - dz) / (1 - dz));
@@ -258,6 +266,7 @@ export class InputManager {
       if (btnDown(4)) pumpHeld = true;
       if (btnJust(2)) barspinPressed = true;
       if (btnDown(1)) tabletopHeld = true;
+      if (btnDown(10) || btnDown(11)) noHandHeld = true;
       if (btnJust(3)) s.cameraTogglePressed = true;
       if (btnJust(5)) s.checkpointPressed = true;
       if (btnJust(9)) s.pausePressed = true;
@@ -289,6 +298,7 @@ export class InputManager {
     s.pumpHeld = pumpHeld;
     s.barspinPressed = barspinPressed;
     s.tabletopHeld = tabletopHeld;
+    s.noHandHeld = noHandHeld;
     s.tiltAngleDeg = this.tiltBaseline !== null ? this.currentTiltRaw - this.tiltBaseline : 0;
 
     this.justPressed.clear();

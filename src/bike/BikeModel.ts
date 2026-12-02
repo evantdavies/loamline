@@ -69,6 +69,7 @@ type ModelState = Pick<
   | 'vy'
   | 'yaw'
   | 'pitch'
+  | 'pitchVel'
   | 'roll'
   | 'steerAngle'
   | 'leanAngle'
@@ -84,12 +85,16 @@ type ModelState = Pick<
   | 'barspinActive'
   | 'whipAngle'
   | 'tabletopAmount'
+  | 'spinAngle'
+  | 'noHandAmount'
   | 'crashed'
   | 'crashTimer'
   | 'weightShift'
   | 'pedalCadence'
   | 'brakeInput'
   | 'suspensionVel'
+  | 'groundPitch'
+  | 'speed'
 >;
 
 export class BikeModel {
@@ -121,6 +126,17 @@ export class BikeModel {
   private crankShown = 0;
   private prevCrank = 0;
   private brake = 0;
+  private descent = 0; // steep-descent posture (weight low and back)
+  private brakePose = 0; // hard-braking posture
+  private flipTuck = 0;
+  private flipRate = 0; // smoothed pitch rate (rad/s, + = backflip)
+  private prevPitch = 0;
+  private spinLead = 0; // -1..1 leading into a 360 (+ = left)
+  private prevSpin = 0;
+  private landKick = 0; // decaying landing impulse
+  private land = 0; // landing squash (follows landKick)
+  private wasGrounded = true;
+  private lastAirVy = 0;
 
   // ---- Crash --------------------------------------------------------------------
   private wasCrashed = false;
@@ -234,15 +250,43 @@ export class BikeModel {
     this.handsOff = approach(this.handsOff, t.handsOff, t.handsOff > this.handsOff ? 20 : 13, step);
     this.air = approach(this.air, t.air, 9, step);
     this.brake = approach(this.brake, t.brake, 18, step);
+    this.descent = approach(this.descent, t.descent, 5, step);
+    this.brakePose = approach(this.brakePose, t.brakePose, t.brakePose > this.brakePose ? 9 : 5, step);
+    this.flipTuck = approach(this.flipTuck, t.flipTuck, t.flipTuck > this.flipTuck ? 9 : 6, step);
+
+    // Trick rates from the change in attitude since the last update.
+    const airborne = !s.grounded && !s.crashed;
+    const pitchNow = num(s.pitch);
+    const pitchRate = clamp(wrapPi(pitchNow - this.prevPitch) / step, -12, 12);
+    this.prevPitch = pitchNow;
+    this.flipRate = approach(this.flipRate, airborne ? pitchRate : 0, 10, step);
+    const spinNow = airborne ? num(s.spinAngle) : 0;
+    const spinRate = clamp(wrapPi(spinNow - this.prevSpin) / step, -12, 12);
+    this.prevSpin = spinNow;
+    // Wind in quickly as the spin starts, open out more slowly as it finishes.
+    const leadTarget = airborne ? clamp(spinRate / 4.5, -1, 1) : 0;
+    this.spinLead = approach(this.spinLead, leadTarget, Math.abs(leadTarget) > Math.abs(this.spinLead) ? 11 : 4.5, step);
+
+    // Landings: the legs soak up the hit, then push back up.
+    const grounded = !!s.grounded;
+    if (!grounded) this.lastAirVy = num(s.vy);
+    if (grounded && !this.wasGrounded && !s.crashed) {
+      const hit = clamp((-this.lastAirVy - 1.2) / 6.5, 0, 1);
+      this.landKick = Math.max(this.landKick, hit);
+      this.heaveVel -= hit * 1.5;
+    }
+    this.wasGrounded = grounded;
+    this.landKick = approach(this.landKick, 0, 4, step);
+    this.land = approach(this.land, s.crashed ? 0 : this.landKick, 24, step);
     this.pivotY = approach(this.pivotY, t.pivotY, 16, step);
     this.pivotZ = approach(this.pivotZ, t.pivotZ, 16, step);
 
     // Body absorption: a soft spring pushed around by chassis heave.
-    const heaveTarget = clamp(-num(s.suspensionVel) * 0.03, -0.07, 0.05) * (s.crashed ? 0 : 1);
+    const heaveTarget = clamp(-num(s.suspensionVel) * 0.042, -0.1, 0.065) * (s.crashed ? 0 : 1);
     const k = 170;
     const damp = 17;
     this.heaveVel += (k * (heaveTarget - this.heave) - damp * this.heaveVel) * step;
-    this.heave = clamp(this.heave + this.heaveVel * step, -0.1, 0.08);
+    this.heave = clamp(this.heave + this.heaveVel * step, -0.13, 0.085);
 
     // Cranks: follow the physics angle while pedalling, settle level while coasting.
     const a = num(s.crankAngle);
@@ -266,10 +310,16 @@ export class BikeModel {
       pivotZ = half;
       pivotY = this.spec.wheelRadius;
     }
+    const riding = s.grounded && !s.crashed;
+    const airborne = !s.grounded && !s.crashed;
+    const speedK = smoothstep(2.5, 8, Math.abs(num(s.speed)));
     return {
+      descent: riding ? smoothstep(0.1, 0.42, -num(s.groundPitch)) : 0,
+      brakePose: riding ? clamp(num(s.brakeInput), 0, 1) * speedK : 0,
+      flipTuck: airborne ? smoothstep(0.7, 1.35, Math.abs(wrapPi(num(s.pitch)))) : 0,
       coast: cadence < 0.05 ? 1 : 0,
       pedal: cadence,
-      handsOff: s.barspinActive ? 1 : 0,
+      handsOff: Math.max(s.barspinActive ? 1 : 0, clamp(num(s.noHandAmount), 0, 1)),
       air: s.grounded ? 0 : 1,
       brake: clamp(num(s.brakeInput), 0, 1),
       pivotY,
@@ -283,6 +333,18 @@ export class BikeModel {
     this.handsOff = t.handsOff;
     this.air = t.air;
     this.brake = t.brake;
+    this.descent = t.descent;
+    this.brakePose = t.brakePose;
+    this.flipTuck = t.flipTuck;
+    this.flipRate = 0;
+    this.landKick = 0;
+    this.land = 0;
+    // Without update(dt) there is no spin rate: shape the lead from the angle
+    // itself (winds in over the first half turn, opens out over the last).
+    const sp = this.last && !this.last.grounded && !this.last.crashed ? num(this.last.spinAngle) : 0;
+    this.spinLead = Math.sign(sp) * Math.abs(Math.sin(sp * 0.5));
+    this.prevSpin = sp;
+    this.prevPitch = this.last ? num(this.last.pitch) : 0;
     this.pivotY = t.pivotY;
     this.pivotZ = t.pivotZ;
     this.heave = 0;
@@ -326,7 +388,7 @@ export class BikeModel {
 
     // ---- Root ---------------------------------------------------------------------
     this.root.position.set(num(s.x), num(s.y), num(s.z));
-    this.root.rotation.set(0, num(s.yaw), 0);
+    this.root.rotation.set(0, num(s.yaw) + (crashed ? 0 : num(s.spinAngle)), 0);
 
     // ---- Pitch / whip / roll about the active pivot --------------------------------
     let pivotY = this.pivotY;
@@ -334,7 +396,10 @@ export class BikeModel {
     _euler.set(-pitch, whip * 0.72, rollIn + tabletop * 0.92 + whip * 0.32, 'YXZ');
     this.wheelPivot.quaternion.setFromEuler(_euler);
     let lift = 0;
-    let steer = steerIn + barspin;
+    // Style: the bars are turned into a tabletop (front wheel laid flat) and
+    // counter-steered against a whip, so the front wheel keeps pointing down the trail.
+    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-tabletop * 0.4 - whip * 0.25, -0.45, 0.45) * this.air;
+    let steer = steerIn + barspin + styleSteer;
     if (crashed) {
       // The bike lets go of whatever attitude it had and topples onto its side.
       const settle = smoothstep(0, 0.34, ct);
@@ -422,7 +487,7 @@ export class BikeModel {
 
     // ---- Rider ---------------------------------------------------------------------------
     if (!crashed || !this.haveRidePose) {
-      this.fillRideInput(s, steerIn + barspin, pitch, rollIn, whip, tabletop, rig.travelRear * rc);
+      this.fillRideInput(s, steerIn + barspin + styleSteer, pitch, rollIn, whip, tabletop, rig.travelRear * rc);
       this.rider.solveRide(inp, this.poseLocal);
       // The first-person point follows the upper body, but only part of the way:
       // a full-range dip would bury the camera behind the bars in a deep crouch.
@@ -435,6 +500,17 @@ export class BikeModel {
       // upper arms would hang into the top corners of the view.
       cam.y = Math.max(cam.y, chest.y - FP_MAX_BELOW_SHOULDERS);
       cam.z = Math.max(cam.z, chest.z - FP_MAX_BEHIND_SHOULDERS);
+      // A twisted upper body (spin, whip, tabletop) swings one shoulder forward:
+      // keep the lens level with it so that shoulder cannot slide into the frame edge.
+      // The view looks along the root's forward axis, which a whip / tabletop turns away
+      // from the bike's own: measure along that axis (in chassis space) and slide the
+      // lens forward until the leading shoulder is no longer ahead of it.
+      const pj = this.poseLocal.j;
+      _q1.copy(this.chassisQuat).invert();
+      _v1.set(0, 0, 1).applyQuaternion(_q1);
+      const lead = Math.max(pj[J.shL].dot(_v1), pj[J.shR].dot(_v1)) - FP_MAX_BEHIND_LEAD_SHOULDER;
+      const flipFade = 1 - smoothstep(0.6, 1.0, Math.abs(wrapPi(pitch)));
+      cam.addScaledVector(_v1, clamp(lead - cam.dot(_v1), 0, 0.14) * flipFade);
       this.poseRide.copy(this.poseLocal).transform(this.chassisMatrix, this.chassisQuat);
       this.haveRidePose = true;
     }
@@ -470,8 +546,9 @@ export class BikeModel {
     inp.rearTyreTopY = rig.rearAxle.y + this.spec.wheelRadius;
     inp.rearAxleZ = rig.rearAxle.z;
     inp.crouch = inp.shift = inp.lean = inp.pedal = inp.crankAngle = 0;
-    inp.handsOff = inp.airExtend = inp.airTuck = inp.heave = 0;
+    inp.handsOff = inp.armsOut = inp.airExtend = inp.airTuck = inp.heave = 0;
     inp.pitchComp = inp.rollComp = inp.yawComp = inp.steer = 0;
+    inp.spinLead = inp.flipTuck = inp.flipLook = inp.style = inp.pop = 0;
     inp.tilt.identity();
     this.rider.solveRide(inp, this.poseLocal);
     this.camRest.copy(this.poseLocal.cam);
@@ -503,15 +580,39 @@ export class BikeModel {
     inp.rearAxleZ = rig.rearAxle.z;
 
     const air = this.air;
-    inp.crouch = clamp(num(s.crouchAmount), 0, 1);
-    inp.shift = clamp(num(s.weightShift), -1, 1);
+    const airTime = num(s.airTime);
+    const vy = num(s.vy);
+    // Take-off / hop release: spring up off the pedals for the first instants of flight.
+    const pop = s.grounded ? 0 : clamp(vy / 3.5, 0, 1) * (1 - smoothstep(0.04, 0.3, airTime));
+    // Suspension deep in its travel: the legs are soaking it up too.
+    const soak = s.grounded
+      ? smoothstep(0.45, 1, Math.max(clamp(num(s.frontCompression), 0, 1), clamp(num(s.rearCompression), 0, 1)))
+      : 0;
+    const descent = this.descent;
+    const brk = this.brakePose;
+    inp.crouch = clamp(
+      num(s.crouchAmount) * (1 - 0.6 * pop) + 0.6 * this.land + 0.22 * soak + 0.3 * descent + 0.22 * brk,
+      0,
+      1
+    );
+    inp.shift = clamp(num(s.weightShift) - 0.6 * descent - 0.5 * brk, -1, 1);
+    inp.pop = pop;
+    inp.spinLead = this.spinLead * air;
+    inp.flipTuck = this.flipTuck;
+    const p0 = wrapPi(pitch);
+    const pv = num(s.pitchVel);
+    const flipDir = Math.abs(pv) > 0.5 ? Math.sign(pv) : Math.abs(this.flipRate) > 0.6 ? Math.sign(this.flipRate) : Math.sign(p0);
+    // Spot the landing: strongest through the middle of the rotation.
+    inp.flipLook = flipDir * this.flipTuck;
+    inp.style = clamp(tabletop + whip * 0.7, -1, 1) * air;
     inp.lean = clamp(num(s.leanAngle), -1, 1);
     inp.pedal = this.pedal * (1 - air);
     inp.crankAngle = this.crankShown;
     inp.handsOff = this.handsOff;
+    inp.armsOut = clamp(num(s.noHandAmount), 0, 1);
     // In the air: float up off the bike first, then fold the legs as the ground comes back.
-    const falling = clamp(-num(s.vy) / 7, 0, 1);
-    const hang = smoothstep(0.05, 0.35, num(s.airTime));
+    const falling = clamp(-vy / 7, 0, 1);
+    const hang = smoothstep(0.05, 0.35, airTime);
     inp.airExtend = air * hang * (1 - falling);
     inp.airTuck = air * falling;
     inp.heave = this.heave;
@@ -534,6 +635,7 @@ const FP_FOLLOW_Y = 0.45;
 const FP_FOLLOW_Z = 0.5;
 const FP_MAX_BELOW_SHOULDERS = 0.09;
 const FP_MAX_BEHIND_SHOULDERS = 0.07;
+const FP_MAX_BEHIND_LEAD_SHOULDER = 0.035;
 
 interface SmoothTargets {
   coast: number;
@@ -541,6 +643,9 @@ interface SmoothTargets {
   handsOff: number;
   air: number;
   brake: number;
+  descent: number;
+  brakePose: number;
+  flipTuck: number;
   pivotY: number;
   pivotZ: number;
 }
@@ -552,6 +657,7 @@ const NEUTRAL_STATE: ModelState = {
   vy: 0,
   yaw: 0,
   pitch: 0,
+  pitchVel: 0,
   roll: 0,
   steerAngle: 0,
   leanAngle: 0,
@@ -567,10 +673,14 @@ const NEUTRAL_STATE: ModelState = {
   barspinActive: false,
   whipAngle: 0,
   tabletopAmount: 0,
+  spinAngle: 0,
+  noHandAmount: 0,
   crashed: false,
   crashTimer: 0,
   weightShift: 0,
   pedalCadence: 0,
   brakeInput: 0,
   suspensionVel: 0,
+  groundPitch: 0,
+  speed: 0,
 };

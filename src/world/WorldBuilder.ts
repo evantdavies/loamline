@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CargoTagDef, CheckpointDef, GroundInfo, HopLogDef, ZoneId } from '../types';
-import { Birds, buildSpectators, buildTrailDressing, Motes } from './Life';
+import { Birds, buildCourseTape, buildLanterns, buildSpectators, buildTrailDressing, Motes } from './Life';
+import { buildLandmarks } from './Landmarks';
 import { hash2 } from './noise';
 import { buildScenery, KeepOut, merge, part, windUniforms } from './Scenery';
 import { buildTerrain } from './Terrain';
@@ -141,8 +142,9 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   group.add(furniture);
   const timber = flat(0x7a5632);
   const timberDark = flat(0x513720);
-  const accent = flat(theme.accent, { roughness: 0.6 });
-  const white = flat(0xf4f1ea, { roughness: 0.7 });
+  const night = !!theme.night;
+  const accent = flat(theme.accent, { roughness: 0.6, emissive: night ? theme.accent : 0x000000, emissiveIntensity: night ? 0.9 : 0 });
+  const white = flat(0xf4f1ea, { roughness: 0.7, emissive: night ? 0xdfe8ff : 0x000000, emissiveIntensity: night ? 0.3 : 0 });
   const dark = flat(0x23262b, { roughness: 0.7 });
 
   const groundY = (x: number, z: number): number => sampleGround(x, z).height;
@@ -345,8 +347,11 @@ export function buildWorld(zoneId: ZoneId): WorldData {
 
   // ---- scenery --------------------------------------------------------------------------------
   buildSpectators(group, trail, terrain.heightAt, design.seed, keepOut);
+  buildLandmarks({ group, themeId: design.theme, trail, heightAt: terrain.heightAt, seed: design.seed, keepOut, waterY });
   buildScenery(group, trail, terrain, theme, design.seed, obstacles, keepOut, waterY);
   buildTrailDressing(group, trail, theme, groundY, design.seed);
+  buildCourseTape(group, trail, theme, groundY, !!theme.night);
+  if (theme.night) buildLanterns(group, trail, theme.night.lantern, groundY);
   const motes = new Motes(theme.motes);
   group.add(motes.points);
   const birds = new Birds(trail, theme.birds, 0x2a2d33);

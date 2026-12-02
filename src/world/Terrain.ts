@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { SurfaceType } from '../types';
-import { clamp, fbm, hash2, lerp, ridged, smoothstep } from './noise';
+import { clamp, fbm, hash2, lerp, ridged, smoothstep, valueNoise } from './noise';
 import { ZoneTheme } from './Themes';
-import { Trail, TrailLocation } from './Trail';
+import { Trail, TrailFeature, TrailLocation } from './Trail';
 
 /** Width of the blend between the sculpted trail and the natural hillside. */
 export const SHOULDER = 3.6;
@@ -270,6 +270,30 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
 
   // ---- colours --------------------------------------------------------------------------------
   const pal = theme.palette;
+  // Palettes are not ordered by brightness, so find the tonal extremes explicitly.
+  const lumOf = (k: THREE.Color): number => 0.2126 * k.r + 0.7152 * k.g + 0.0722 * k.b;
+  const extreme = (hexes: number[], brightest: boolean, fallback: number): THREE.Color => {
+    const best = new THREE.Color(hexes.length ? hexes[0] : fallback);
+    const k = new THREE.Color();
+    for (const hx of hexes) {
+      k.setHex(hx);
+      if (brightest ? lumOf(k) > lumOf(best) : lumOf(k) < lumOf(best)) best.copy(k);
+    }
+    return best;
+  };
+  const groundDeep = extreme(pal.ground, false, 0x557733).multiplyScalar(0.92);
+  const groundHigh = extreme(pal.ground, true, 0x88aa55).multiplyScalar(1.06);
+  const rockLight = extreme(pal.rock, true, 0x999999);
+  const rockAvg = new THREE.Color(0, 0, 0);
+  for (const hx of pal.rock) rockAvg.add(tmpA.setHex(hx));
+  if (pal.rock.length) rockAvg.multiplyScalar(1 / pal.rock.length);
+  else rockAvg.setHex(0x888888);
+  const gravel = new THREE.Color(pal.dirtLight).lerp(rockLight, 0.5);
+  const ochre = new THREE.Color(pal.dry.length ? pal.dry[0] : pal.dirtLight);
+  const snowCol = new THREE.Color(pal.snow ?? 0xf3f6fa);
+  // Bare patches are meant as variety, not as dark blotches: fade them where they would read much
+  // darker than the theme's ground (snowfields, pale sand).
+  const bareGain = clamp((lumOf(gravel) / Math.max(0.02, lumOf(groundHigh))) * 1.15, 0.25, 1);
   const colorAt = (x: number, z: number, h: number, slope: number, out: THREE.Color): void => {
     const patch = fbm(x + seed * 3, z, 46, 3) * 0.5 + 0.5;
     const fine = hash2(Math.floor(x * 0.7), Math.floor(z * 0.7));
@@ -282,20 +306,57 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
       out.lerp(tmpB, dry * pal.dryAmount);
     }
 
-    // Bare rock on steep faces.
-    const rock = smoothstep(tp.rockSlope, tp.rockSlope + 0.28, slope + (fine - 0.5) * 0.12);
+    // The same rolling relief the hillside is built from: hollows hold damp, deeper colour and
+    // crests weather paler, so the colour follows the shape of the land.
+    const roll = fbm(x + seed, z - seed, tp.noiseScale, 4);
+    const gentle = 1 - smoothstep(tp.rockSlope * 0.45, tp.rockSlope * 0.9, slope);
+    const hollow = smoothstep(0.1, 0.48, -roll) * gentle;
+    if (hollow > 0) out.lerp(groundDeep, hollow * 0.36);
+    const crest = smoothstep(0.06, 0.44, roll) * gentle;
+    if (crest > 0) out.lerp(groundHigh, crest * 0.62);
+
+    // Scattered bare, gravelly patches break up big empty slopes.
+    const bare = smoothstep(0.62, 0.78, fbm(x + 311, z - 207 + seed, 30, 3) * 0.5 + 0.5) * gentle;
+    if (bare > 0) out.lerp(gravel, bare * bareGain * (0.3 + fine * 0.3));
+
+    // Scree fans: where steep ground eases off, rock litter speckles the turf.
+    const sl = slope + (fine - 0.5) * 0.12;
+    const scree =
+      smoothstep(tp.rockSlope * 0.6, tp.rockSlope * 0.9, sl) *
+      (1 - smoothstep(tp.rockSlope, tp.rockSlope + 0.2, sl)) *
+      smoothstep(0.38, 0.62, fbm(x * 0.6 - 90, z * 1.7 + seed, 34, 2) * 0.5 + 0.5);
+    if (scree > 0) {
+      tmpB.copy(rockAvg).lerp(rockLight, fine);
+      out.lerp(tmpB, scree * (fine > 0.5 ? 0.66 : 0.2));
+    }
+
+    // Bare rock on steep faces, laid down in strata that follow height with a gentle warp.
+    const rock = smoothstep(tp.rockSlope, tp.rockSlope + 0.28, sl);
     if (rock > 0) {
-      pick(pal.rock, clamp(fine * 0.7 + (fbm(x, z + 9, 18, 2) * 0.5 + 0.5) * 0.4, 0, 1), tmpB);
+      const warp = fbm(x + 17, z + 9, 90, 2) * 5;
+      const bed = (h + warp) / 3.4;
+      const bedId = Math.floor(bed);
+      const bandTone = hash2(bedId * 1.7 + seed, 3.1);
+      const t = clamp(0.06 + bandTone * 0.72 + fine * 0.2 + (fbm(x, z + 9, 18, 2) * 0.5 + 0.5) * 0.16, 0, 1);
+      pick(pal.rock, t, tmpB);
+      // Now and then a stained seam, or a thin dark parting between beds.
+      const seam = hash2(bedId * 0.37 - 5, seed * 0.11);
+      if (seam > 0.78) tmpB.lerp(ochre, 0.26);
+      if (bed - bedId < 0.14) tmpB.multiplyScalar(0.88);
+      else if (bandTone > 0.5) tmpB.multiplyScalar(1.08);
       out.lerp(tmpB, rock);
     }
 
-    // Snow above the snow line, clinging to flatter ground.
+    // Snow above the snow line, clinging to flatter ground; lingering patches in hollows below it.
     if (tp.snowLine !== undefined) {
-      const s = smoothstep(tp.snowLine - 6, tp.snowLine + 10, h + fbm(x, z, 30, 2) * 7) * (1 - smoothstep(0.55, 0.95, slope));
-      if (s > 0) {
-        tmpB.setHex(pal.snow ?? 0xf3f6fa);
-        out.lerp(tmpB, s);
-      }
+      const sn = fbm(x, z, 30, 2);
+      let s = smoothstep(tp.snowLine - 6, tp.snowLine + 10, h + sn * 7) * (1 - smoothstep(0.55, 0.95, slope));
+      const drift =
+        smoothstep(tp.snowLine - 30, tp.snowLine - 4, h + sn * 6) *
+        smoothstep(0.56, 0.7, fbm(x + 71, z - 33, 19, 2) * 0.5 + 0.5 + hollow * 0.2) *
+        (1 - smoothstep(0.4, 0.75, slope));
+      s = Math.max(s, drift * 0.9);
+      if (s > 0) out.lerp(snowCol, s);
     }
   };
 
@@ -379,6 +440,16 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
   return { mesh, ribbon, farMesh, bounds: { minX, maxX, minZ, maxZ }, sample, heightAt, naturalHeight, slopeAt, colorAt };
 }
 
+interface RibbonRow {
+  s: number;
+  surface: SurfaceType;
+  lip: number;
+  land: number;
+  damp: number;
+  brake: number;
+  roots: TrailFeature | null;
+}
+
 function buildRibbon(
   trail: Trail,
   theme: ZoneTheme,
@@ -400,37 +471,38 @@ function buildRibbon(
     if (rows.length === 0 || s - rows[rows.length - 1] > 0.045) rows.push(s);
   }
 
-  // Lateral stations as (multiple of half-width, extra metres). Last entry is a buried skirt.
-  const stations: [number, number, number][] = [
-    [0, 0, 0],
-    [0.34, 0, 0],
-    [0.68, 0, 0],
-    [1, 0, 0],
-    [1, 0.7, 0],
-    [1, 1.7, 0],
-    [1, 2.9, 0],
-    [1, RIBBON_EXT, 0],
-    [1, RIBBON_EXT + 1.6, -0.75],
+  // Lateral columns, left to right. The tread columns are laid out around the racing line (which
+  // wanders inside the tread), the edge and margin columns are jittered so the dirt / verge
+  // boundary is ragged. Every vertex still sits exactly on the physics height at its own (x, z).
+  // kind: 0 = tread (v = fraction of half-width from the racing line), 1 = tread edge,
+  //       2 = verge margin, 3 = fixed metres beyond the edge, 4 = buried skirt.
+  const halfCols: [number, number][] = [
+    [0, 0.14],
+    [0, 0.34],
+    [0, 0.6],
+    [0, 0.82],
+    [1, 0],
+    [2, 0],
+    [3, 1.7],
+    [3, 2.9],
+    [3, RIBBON_EXT],
+    [4, RIBBON_EXT + 1.6],
   ];
-  const lats: [number, number, number][] = [];
-  for (let i = stations.length - 1; i >= 1; i--) lats.push([-stations[i][0], -stations[i][1], stations[i][2]]);
-  for (const st of stations) lats.push(st);
-  const cols = lats.length;
+  const colDefs: [number, number, number][] = []; // side, kind, v
+  for (let i = halfCols.length - 1; i >= 0; i--) colDefs.push([-1, halfCols[i][0], halfCols[i][1]]);
+  colDefs.push([0, 0, 0]);
+  for (const hc of halfCols) colDefs.push([1, hc[0], hc[1]]);
+  const cols = colDefs.length;
+  const mid = (cols - 1) / 2;
 
-  const pos = new Float32Array(rows.length * cols * 3);
-  const col = new Float32Array(rows.length * cols * 3);
+  const pts = trail.pts;
   const pal = theme.palette;
-  const dirt = new THREE.Color();
-  const grass = new THREE.Color();
-  const tmp = new THREE.Color();
-  const surfCol = (surface: SurfaceType, n: number, edge: number, out: THREE.Color): void => {
-    if (surface === 'mud') out.setHex(pal.mud);
-    else if (surface === 'rock') out.setHex(pal.trailRock);
-    else if (surface === 'wood') out.setHex(0x9a6b3c);
-    else out.setHex(pal.dirt);
-    tmp.setHex(pal.dirtDark);
-    out.lerp(tmp, clamp(edge * 0.75 + (n - 0.5) * 0.5, 0, 1));
-  };
+  const nRows = rows.length;
+  const px = new Float32Array(nRows * cols);
+  const py = new Float32Array(nRows * cols);
+  const pz = new Float32Array(nRows * cols);
+  const plat = new Float32Array(nRows * cols);
+  const rowData: RibbonRow[] = [];
 
   const lipAt = (sRow: number): number => {
     let f = 0;
@@ -441,57 +513,221 @@ function buildRibbon(
     }
     return f;
   };
+  const curvAt = (s: number): number => Math.abs(pts[clamp(Math.round(s / trail.ds), 0, pts.length - 1)].curv);
+  const kSpan = Math.max(1, Math.round(5 / trail.ds));
 
-  for (let r = 0; r < rows.length; r++) {
-    const pose = trail.poseAt(rows[r]);
-    const lipGlow = lipAt(rows[r]);
+  for (let r = 0; r < nRows; r++) {
+    const s = rows[r];
+    const pose = trail.poseAt(s);
+    const p = pts[pose.i];
+    const hw = pose.halfW;
+    const lip = lipAt(s);
+
+    // Racing line: wanders gently, rides high on berms, straightens up for take-offs.
+    const line = clamp(fbm(s, 7.7, 38, 2) * 0.3 + clamp(p.berm * 0.22, -0.2, 0.2), -0.36, 0.36) * (1 - lip);
+
+    // Dips in the base profile collect water; a few more damp patches come and go with noise.
+    const a = pts[Math.max(0, pose.i - kSpan)];
+    const b = pts[Math.min(pts.length - 1, pose.i + kSpan)];
+    const span = (b.s - a.s) * 0.5 || 1;
+    const conc = (a.y + b.y - 2 * pose.y) / (span * span);
+    const damp = clamp(
+      smoothstep(0.003, 0.012, conc) * 0.8 + smoothstep(0.6, 0.82, fbm(s, 91.3, 24, 2) * 0.5 + 0.5) * 0.45,
+      0,
+      1
+    );
+
+    // Braking bumps where the trail is about to tighten.
+    const cAhead = Math.max(curvAt(s + 7), curvAt(s + 12), curvAt(s + 17));
+    const brake = smoothstep(0.012, 0.04, cAhead - curvAt(s) * 1.2);
+
+    // Landings (down-slopes of sculpted features past the lip) are compressed dark.
+    let land = 0;
+    let roots: TrailFeature | null = null;
+    for (let k = 0; k < p.feats.length; k++) {
+      const f = trail.feats[p.feats[k]];
+      const d = s - f.s0;
+      if (d < 0 || d > f.len) continue;
+      if (f.kind === 'roots') {
+        roots = f;
+        continue;
+      }
+      if (f.kind === 'rocks' || f.kind === 'mud' || f.kind === 'log') continue;
+      if (f.lipAt !== undefined && d <= f.lipAt + 0.05) continue;
+      const d0 = Math.max(0, d - 0.4);
+      const d1 = Math.min(f.len, d + 0.4);
+      if (d1 - d0 < 0.1) continue;
+      const fall = (f.height(d0, 0, pose.x, pose.z) - f.height(d1, 0, pose.x, pose.z)) / (d1 - d0);
+      land = Math.max(land, smoothstep(0.05, 0.28, fall) * (f.kind === 'rollers' ? 0.5 : 1));
+    }
+
+    const cs = sample(pose.x + pose.rx * hw * line, pose.z + pose.rz * hw * line).surface;
+    rowData.push({ s, surface: cs === theme.offTrailSurface ? 'dirt' : cs, lip, land, damp, brake, roots });
+
+    const cellS = Math.floor(s / 1.25);
     for (let k = 0; k < cols; k++) {
-      const [m, extra, drop] = lats[k];
-      const lat = m * pose.halfW + extra;
+      const side = colDefs[k][0];
+      const kind = colDefs[k][1];
+      const v = colDefs[k][2];
+      let lat: number;
+      let drop = 0;
+      if (kind === 0) {
+        const u = side * v;
+        lat = hw * (u + line * (1 - u * u));
+      } else if (kind === 1) {
+        const j = valueNoise(s * 0.42 + side * 31.7, 5.5 + side) * 0.65 + hash2(cellS * 1.9, side * 3.3) * 0.35;
+        lat = side * (hw - 0.04 + 0.34 * j);
+      } else if (kind === 2) {
+        const j = valueNoise(s * 0.3 + 11, side * 9.1) * 0.6 + hash2(cellS * 0.77, side * 7.9 + 2) * 0.4;
+        lat = side * (hw + 0.5 + 0.55 * j);
+      } else {
+        lat = side * (hw + v);
+        if (kind === 4) drop = -0.75;
+      }
       const x = pose.x + pose.rx * lat;
       const z = pose.z + pose.rz * lat;
-      const g = sample(x, z);
-      const idx = (r * cols + k) * 3;
-      pos[idx] = x;
-      pos[idx + 1] = g.height + drop;
-      pos[idx + 2] = z;
-
-      const n = hash2(Math.floor(x * 1.3), Math.floor(z * 1.3));
-      const frac = Math.abs(lat) / pose.halfW;
-      colorAt(x, z, g.height, slopeAt(x, z), grass);
-      if (frac <= 1.001) {
-        surfCol(g.surface === theme.offTrailSurface ? 'dirt' : g.surface, n, Math.pow(frac, 2.4) * 0.55, dirt);
-        // Worn-in racing line: paler through the middle.
-        tmp.setHex(pal.dirtLight);
-        dirt.lerp(tmp, Math.max(0, 0.42 - frac * 0.75) * (0.6 + n * 0.5));
-        // Take-off faces are packed pale so jumps read from a distance.
-        if (lipGlow > 0) dirt.lerp(tmp, lipGlow * 0.7);
-      } else {
-        surfCol('dirt', n, 0.75, dirt);
-        const t = smoothstep(0, 1.9, Math.abs(lat) - pose.halfW + (n - 0.5) * 0.7);
-        dirt.lerp(grass, t);
-      }
-      col[idx] = dirt.r;
-      col[idx + 1] = dirt.g;
-      col[idx + 2] = dirt.b;
+      const idx = r * cols + k;
+      px[idx] = x;
+      py[idx] = sample(x, z).height + drop;
+      pz[idx] = z;
+      plat[idx] = lat;
     }
   }
 
-  const index: number[] = [];
-  for (let r = 0; r < rows.length - 1; r++) {
+  // ---- per-face colours ---------------------------------------------------------------------
+  const dirtC = new THREE.Color(pal.dirt);
+  const darkC = new THREE.Color(pal.dirtDark);
+  const lightC = new THREE.Color(pal.dirtLight);
+  const mudC = new THREE.Color(pal.mud);
+  const rockC = new THREE.Color(pal.trailRock);
+  const woodC = new THREE.Color(0x9a6b3c);
+  const soilC = dirtC.clone().lerp(darkC, 0.6);
+  const dampC = mudC.clone().lerp(darkC, 0.5);
+  const rootC = lightC.clone().lerp(new THREE.Color(0xb9a078), 0.5);
+  const sheenC = new THREE.Color(theme.skyHorizon);
+  const tmp = new THREE.Color();
+
+  // zone: 0 racing-line core .. 4 loose tread edge, 5 soil margin, 6 worn verge, 7+ natural ground.
+  const faceColor = (R: RibbonRow, zone: number, x: number, y: number, z: number, lat: number, s: number, out: THREE.Color): void => {
+    const n = hash2(x * 3.17 + 1.3, z * 2.71);
+    const n2 = hash2(x * 1.13 - 7, z * 4.9 + 2);
+    if (zone >= 5) {
+      colorAt(x, z, y, slopeAt(x, z), out);
+      out.multiplyScalar(0.94 + hash2(x * 0.37, z * 0.53) * 0.12);
+      if (zone === 5) {
+        // Loose soil thrown off the tread, with the odd tuft holding on.
+        tmp.copy(soilC);
+        if (R.surface === 'mud') tmp.lerp(mudC, 0.5);
+        else if (R.surface === 'rock') tmp.lerp(rockC, 0.35);
+        out.lerpColors(tmp, out, n2 > 0.85 ? 0.85 : 0.1 + 0.3 * n);
+      } else if (zone === 6) {
+        // Worn, trampled verge.
+        out.lerp(soilC, 0.06 + 0.2 * n * n).lerp(lightC, 0.07);
+      }
+      return;
+    }
+
+    if (R.surface === 'wood') {
+      out.copy(woodC).multiplyScalar(0.9 + 0.2 * hash2(Math.floor(s / 0.6), 4.2));
+      return;
+    }
+    if (R.surface === 'rock') {
+      // Slabs: strongly varied facets, dirt packed into the joints, dust on top.
+      out.copy(rockC).multiplyScalar(0.8 + n * 0.42);
+      if (n2 < 0.2) out.lerp(darkC, 0.5);
+      else if (n2 > 0.86) out.lerp(lightC, 0.3);
+      if (zone === 4) out.lerp(dirtC, 0.4);
+    } else if (R.surface === 'mud') {
+      // Churned mud: dark wheel trench, wet facets catching the sky, drier crust at the edges.
+      out.copy(mudC).multiplyScalar(0.9 + n * 0.2);
+      if (zone === 0) out.multiplyScalar(0.8);
+      else if (zone === 1 && n2 > 0.5) out.multiplyScalar(0.86);
+      if (zone <= 3 && n > 0.74) out.lerp(sheenC, 0.05);
+      if (zone === 4) out.lerp(dirtC, 0.45);
+      else if (zone === 3) out.lerp(dirtC, 0.15);
+    } else {
+      out.copy(dirtC);
+      if (zone === 0) out.lerp(darkC, 0.26 + 0.2 * valueNoise(s * 0.21, 3.3));
+      else if (zone === 1) {
+        // Packed shoulder of the line, with a faint second rut that comes and goes.
+        const rut = valueNoise(s * 0.11 + (lat > 0 ? 40 : 0), 8.8) > 0.56 ? 0.2 : 0;
+        out.lerp(darkC, 0.08 + rut);
+      } else if (zone === 2) out.lerp(lightC, 0.14 + n * 0.08);
+      else if (zone === 3) out.lerp(lightC, 0.34 + n * 0.14);
+      else {
+        out.lerp(lightC, 0.5 + n * 0.22);
+        // Ragged edge: clods of dark soil, and tongues of the verge creeping in.
+        if (n2 < 0.14) out.lerp(soilC, 0.6);
+        else if (n2 > 0.9) {
+          colorAt(x, z, y, slopeAt(x, z), tmp);
+          out.lerp(tmp, 0.7);
+        }
+      }
+      if (R.roots) {
+        const f = R.roots;
+        const hgt = f.height(clamp(s - f.s0, 0, f.len), lat, x, z);
+        if (hgt > f.peak * 0.22) out.lerp(rootC, 0.8).multiplyScalar(0.95 + n * 0.16);
+        else out.lerp(darkC, 0.34);
+      }
+      if (R.damp > 0) out.lerp(dampC, R.damp * (zone <= 2 ? 0.5 : 0.26));
+      if (R.brake > 0 && zone <= 2) {
+        // Braking bumps: dark troughs on the line, pale crests spilling a little wider.
+        if (Math.sin(s * 2.513) > 0) {
+          if (zone <= 1) out.lerp(darkC, R.brake * 0.24);
+        } else out.lerp(lightC, R.brake * (zone === 2 ? 0.1 : 0.2));
+      }
+      out.multiplyScalar(0.96 + n * 0.09);
+    }
+    if (R.land > 0) out.lerp(darkC, R.land * (zone <= 1 ? 0.5 : zone <= 3 ? 0.34 : 0.14));
+    // Take-off faces are scuffed pale across the full width so jumps read from a distance.
+    if (R.lip > 0) out.lerp(lightC, R.lip * 0.74).multiplyScalar(1 + R.lip * 0.06);
+  };
+
+  const quads = (nRows - 1) * (cols - 1);
+  const pos = new Float32Array(quads * 18);
+  const col = new Float32Array(quads * 18);
+  const fc = new THREE.Color();
+  let o = 0;
+  const face = (a: number, b: number, c: number, r: number, zone: number): void => {
+    const R = rowData[r];
+    const cx = (px[a] + px[b] + px[c]) / 3;
+    const cy = (py[a] + py[b] + py[c]) / 3;
+    const cz = (pz[a] + pz[b] + pz[c]) / 3;
+    const lat = (plat[a] + plat[b] + plat[c]) / 3;
+    const s = (rows[Math.floor(a / cols)] + rows[Math.floor(b / cols)] + rows[Math.floor(c / cols)]) / 3;
+    faceColor(R, zone, cx, cy, cz, lat, s, fc);
+    const vs = [a, b, c];
+    for (let i = 0; i < 3; i++) {
+      const v = vs[i];
+      pos[o] = px[v];
+      pos[o + 1] = py[v];
+      pos[o + 2] = pz[v];
+      col[o] = fc.r;
+      col[o + 1] = fc.g;
+      col[o + 2] = fc.b;
+      o += 3;
+    }
+  };
+  for (let r = 0; r < nRows - 1; r++) {
     for (let k = 0; k < cols - 1; k++) {
       const a = r * cols + k;
       const b = a + 1;
       const c2 = a + cols;
       const d = c2 + 1;
-      if ((r + k) & 1) index.push(a, d, c2, a, b, d);
-      else index.push(a, b, c2, b, d, c2);
+      const zone = k >= mid ? k - mid : mid - 1 - k;
+      // Each triangle takes its along-trail character from the row that owns two of its corners.
+      if ((r + k) & 1) {
+        face(a, d, c2, r + 1, zone);
+        face(a, b, d, r, zone);
+      } else {
+        face(a, b, c2, r, zone);
+        face(b, d, c2, r + 1, zone);
+      }
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.setIndex(index);
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,

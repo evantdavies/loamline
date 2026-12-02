@@ -13,6 +13,14 @@ function formatTime(sec: number): string {
   return `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(2)}`;
 }
 
+function countWord(n: number): string {
+  const words = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'];
+  return words[n] ?? String(n);
+}
+
+type MedalName = 'gold' | 'silver' | 'bronze';
+const MEDAL_ORDER: MedalName[] = ['gold', 'silver', 'bronze'];
+
 export class UIManager {
   private root: HTMLElement;
   private engine: GameEngine;
@@ -127,7 +135,7 @@ export class UIManager {
         <div class="menu-topbar">
           <div class="brand-block">
             <h1>LOAM<span>LINE</span></h1>
-            <div class="brand-tagline">Five trails · Gravity does the rest</div>
+            <div class="brand-tagline">${countWord(ZONES.length)} trails · Gravity does the rest</div>
           </div>
           <div class="coin-pill" title="Earn credits from tasks, medals and cowbells">
             <span class="coin-dot"></span>
@@ -138,7 +146,7 @@ export class UIManager {
         <nav class="menu-nav">
           <button class="nav-btn primary" data-action="open-zones">
             <span>RIDE</span>
-            <span class="nav-sub">5 TRAILS · ${totalDone}/${totalChallenges} TASKS</span>
+            <span class="nav-sub">${ZONES.length} TRAILS · ${totalDone}/${totalChallenges} TASKS</span>
           </button>
           <button class="nav-btn" data-action="open-garage">
             <span>MY GARAGE</span>
@@ -177,46 +185,83 @@ export class UIManager {
     const profile = this.engine.profile;
     const bellsIn = (zid: string): number => Object.keys(profile.collectedTags).filter((k) => profile.collectedTags[k] && k.startsWith(`${zid}_bell_`)).length;
 
+    const medalCount: Record<MedalName, number> = { gold: 0, silver: 0, bronze: 0 };
+    let tasksDone = 0;
+    let tasksTotal = 0;
+    let bellsFound = 0;
+    let bellsTotal = 0;
+    let ridden = 0;
+
     const cards = ZONES.map((z) => {
       const doneCount = z.challenges.filter((c) => profile.completedChallenges[c.id]).length;
-      const pct = Math.round((doneCount / z.challenges.length) * 100);
+      const pct = z.challenges.length ? Math.round((doneCount / z.challenges.length) * 100) : 0;
       const best = profile.bestTimes[z.id];
-      const stars = '★'.repeat(z.difficulty) + '☆'.repeat(5 - z.difficulty);
+      const medal = this.engine.getMedalFor(z.id, best);
+      const bells = Math.min(bellsIn(z.id), z.cargoTagCount);
+      const diff = Math.max(0, Math.min(5, Math.round(z.difficulty)));
+      const stars = '★'.repeat(diff) + '☆'.repeat(5 - diff);
+
+      if (medal) medalCount[medal] += 1;
+      if (best !== undefined) ridden += 1;
+      tasksDone += doneCount;
+      tasksTotal += z.challenges.length;
+      bellsFound += bells;
+      bellsTotal += z.cargoTagCount;
+
+      // What to chase next on this trail: the first medal time not yet beaten.
+      const nextMedal: MedalName | null = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
+      const medalLabel = medal ? `${medal.toUpperCase()} MEDAL` : best !== undefined ? 'NO MEDAL YET' : 'NOT RIDDEN';
+      const allDone = medal === 'gold' && doneCount === z.challenges.length && bells === z.cargoTagCount;
 
       return `
-        <div class="zone-card" style="border-top-color:${z.accent}">
+        <div class="zone-card${allDone ? ' complete' : ''}" style="--zone:${z.accent}">
           <div class="zone-card-head">
-            <div>
+            <div class="zone-medal ${medal ?? 'none'}" title="${medalLabel}">${medal ? medal.charAt(0).toUpperCase() : ''}</div>
+            <div class="zone-title">
               <h3>${z.name}</h3>
-              <div style="font-size:0.75rem;color:${z.accent};font-weight:600">${z.subtitle}</div>
+              <div class="zone-sub">${z.subtitle}</div>
             </div>
-            <div class="zone-stars" title="Difficulty ${z.difficulty}/5">${stars}</div>
+            <div class="zone-stars" title="Difficulty ${diff}/5">${stars}</div>
           </div>
           <p class="zone-desc">${z.description}</p>
-          <div class="zone-meta-row">
-            <span>Tasks: <strong>${doneCount}/${z.challenges.length}</strong></span>
-            <span>${best !== undefined ? `<span class="h2-medal ${this.engine.getMedalFor(z.id, best) ?? 'none'}"></span>Best <strong>${formatTime(best)}</strong>` : `<span class="h2-medal gold"></span>Gold ${formatTime(z.medals.gold)}`}</span>
+          <div class="zone-foot">
+          <div class="zone-stats">
+            <div><span>Best</span><strong>${best !== undefined ? formatTime(best) : '—'}</strong></div>
+            <div><span>${nextMedal ? `<i class="h2-medal ${nextMedal}"></i>Next` : 'Medal'}</span><strong>${nextMedal ? formatTime(z.medals[nextMedal]) : 'GOLD'}</strong></div>
+            <div><span>Tasks</span><strong>${doneCount}/${z.challenges.length}</strong></div>
+            ${z.cargoTagCount > 0 ? `<div><span>Bells</span><strong class="bells">${bells}/${z.cargoTagCount}</strong></div>` : ''}
           </div>
-          ${z.cargoTagCount > 0 ? `<div class="zone-meta-row"><span>Cowbells found</span><strong style="color:var(--accent-gold)">${Math.min(bellsIn(z.id), z.cargoTagCount)}/${z.cargoTagCount}</strong></div>` : ''}
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
-          <button class="btn accent" data-start-zone="${z.id}">DROP IN</button>
+            <button class="btn accent" data-start-zone="${z.id}">DROP IN</button>
+          </div>
+          <div class="progress-track" title="Tasks ${doneCount}/${z.challenges.length}"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
         </div>
       `;
     }).join('');
 
+    const medalsEarned = medalCount.gold + medalCount.silver + medalCount.bronze;
+    const summary = `
+      <div class="zones-summary">
+        <div class="zs-medals" title="Medals earned across all trails">
+          ${MEDAL_ORDER.map((m) => `<span class="zs-medal${medalCount[m] ? '' : ' zero'}"><i class="h2-medal ${m}"></i>${medalCount[m]}</span>`).join('')}
+          <span class="zs-lbl">${medalsEarned}/${ZONES.length} MEDALS</span>
+        </div>
+        <div class="zs-item zs-ridden"><strong>${ridden}/${ZONES.length}</strong> RIDDEN</div>
+        <div class="zs-item"><strong>${tasksDone}/${tasksTotal}</strong> TASKS</div>
+        ${bellsTotal > 0 ? `<div class="zs-item"><strong>${bellsFound}/${bellsTotal}</strong> COWBELLS</div>` : ''}
+        <label class="zs-tilt">
+          <input type="checkbox" id="quick-tilt-toggle" ${profile.settings.tiltSteering ? 'checked' : ''} />
+          <span>Tilt steering</span>
+        </label>
+      </div>`;
+
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window">
+        <div class="panel-window zones-window">
           <div class="panel-header">
             <h2>PICK A TRAIL</h2>
-            <div style="display:flex;align-items:center;gap:12px">
-              <label style="display:flex;align-items:center;gap:7px;font-size:0.82rem;cursor:pointer">
-                <input type="checkbox" id="quick-tilt-toggle" ${profile.settings.tiltSteering ? 'checked' : ''} />
-                <span>Tilt Steering</span>
-              </label>
-              <button class="btn" data-action="close-sub">BACK</button>
-            </div>
+            <button class="btn" data-action="close-sub">BACK</button>
           </div>
+          ${summary}
           <div class="panel-body">
             <div class="zones-grid">${cards}</div>
           </div>
@@ -245,15 +290,17 @@ export class UIManager {
                   row('<kbd>PEDAL</kbd><kbd>BRAKE</kbd>', 'Right thumb rides', 'Rest your thumb on PEDAL. You can slide between buttons without lifting.') +
                   row('<kbd>HOP</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.') +
                   row('<kbd>PUMP</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.') +
+                  row('<kbd>SPIN</kbd><kbd>TABLE</kbd><kbd>HANDS</kbd>', 'Tricks, in the air', 'Tap SPIN for a barspin, hold TABLE or HANDS for a tabletop or no-hander. Push the stick hard left or right to spin a 360.') +
                   row('<kbd>↺</kbd>', 'Rewind', 'Crashed, or just want that jump again? The arrow at the top puts you back up the trail, rolling.')
                 : row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake and steer the bars.') +
                   row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into corners with ← →. Lean back with ↓ to manual, forward with ↑ (plus brake) to stoppie. In the air the same keys whip and flip.') +
                   row('<kbd>SPACE</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.') +
                   row('<kbd>SHIFT</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.') +
+                  row('<kbd>F</kbd><kbd>G</kbd><kbd>H</kbd>', 'Tricks, in the air', 'F barspin, hold G to tabletop, hold H for a no-hander. Steer and lean the same way (A + ← or D + →) to spin a 360.') +
                   row('<kbd>R</kbd>', 'Rewind', 'Crashed, or just want that jump again? R puts you back up the trail, rolling.')
             }
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:12px">
-              <span style="font-size:0.78rem;color:var(--text-dim)">Tips pop up as you ride. ${this.touchActive() ? 'A keyboard or gamepad works too.' : 'Gamepad and touch work too — see Controls.'}</span>
+            <div class="intro-foot">
+              <span>Tips pop up as you ride. ${this.touchActive() ? 'A keyboard or gamepad works too.' : 'Gamepad and touch work too — see Controls.'}</span>
               <button class="btn lime" data-action="intro-go">LET'S RIDE</button>
             </div>
           </div>
@@ -326,6 +373,8 @@ export class UIManager {
                 <div class="bind-row"><span>Pump Rollers / Crouch</span><span class="bind-key">SHIFT</span></div>
                 <div class="bind-row"><span>Barspin (Mid-Air)</span><span class="bind-key">F</span></div>
                 <div class="bind-row"><span>Tabletop (Hold Mid-Air)</span><span class="bind-key">G</span></div>
+                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">H</span></div>
+                <div class="bind-row"><span>360 Spin (Hold Both, Mid-Air)</span><span class="bind-key">A + ← / D + →</span></div>
                 <div class="bind-row"><span>Camera (helmet / chase / low)</span><span class="bind-key">C</span></div>
                 <div class="bind-row"><span>Rewind / Restart run</span><span class="bind-key">R / BACKSPACE</span></div>
                 <div class="bind-row"><span>Set / Warp Session Marker</span><span class="bind-key">T / Y</span></div>
@@ -342,6 +391,8 @@ export class UIManager {
                 <div class="bind-row"><span>Bunny Hop</span><span class="bind-key">A / Cross</span></div>
                 <div class="bind-row"><span>Pump / Crouch</span><span class="bind-key">LB / L1</span></div>
                 <div class="bind-row"><span>Barspin / Tabletop</span><span class="bind-key">X / B</span></div>
+                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">Click L3 / R3</span></div>
+                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Both Sticks Same Way</span></div>
                 <div class="bind-row"><span>Switch Camera / Checkpoint</span><span class="bind-key">Y / RB</span></div>
               </div>
 
@@ -351,6 +402,8 @@ export class UIManager {
                 <div class="bind-row"><span>Manual / Stoppie / Flips</span><span class="bind-key">Left stick ▼ ▲</span></div>
                 <div class="bind-row"><span>Pedal, Brake, Hop, Pump</span><span class="bind-key">Right-thumb buttons</span></div>
                 <div class="bind-row"><span>Barspin / Tabletop</span><span class="bind-key">SPIN / TABLE</span></div>
+                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">HANDS</span></div>
+                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Stick hard ◄ or ►</span></div>
                 <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Toggle in Settings</span></div>
                 <p style="font-size:0.81rem;color:#cbd5e1;line-height:1.5;margin-top:12px">
                   <strong>How it rides</strong><br/>
@@ -359,6 +412,7 @@ export class UIManager {
                   • <strong>Corners:</strong> steer with <kbd>A</kbd>/<kbd>D</kbd> and lean <kbd>←</kbd>/<kbd>→</kbd> the same way for more grip. Berms hold far more speed than flat turns.<br/>
                   • <strong>Pump:</strong> hold <kbd>SHIFT</kbd> on the way down rollers and landings, let go on the way up.<br/>
                   • <strong>Jumps:</strong> hands off and the bike lands itself. <kbd>SPACE</kbd> on the lip adds height. Flips need big air — let go early.<br/>
+                  • <strong>Tricks:</strong> <kbd>F</kbd> barspin, hold <kbd>G</kbd> tabletop, hold <kbd>H</kbd> no-hander. A 360 is <kbd>A</kbd>+<kbd>←</kbd> or <kbd>D</kbd>+<kbd>→</kbd> held together off the lip; let go before you land. Chain them for a combo.<br/>
                   • <strong>Rewind:</strong> <kbd>R</kbd> puts you back a few seconds up the trail, rolling.
                 </p>
               </div>
@@ -1165,22 +1219,44 @@ export class UIManager {
   private buildPauseModalHtml(): string {
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window" style="width:min(420px,92vw)">
+        <div class="panel-window pause-window">
           <div class="panel-header">
             <h2>PAUSED</h2>
             <button class="btn lime" data-pause-act="resume">RESUME</button>
           </div>
-          <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
+          <div class="panel-body pause-body">
             <button class="btn accent" data-pause-act="restart">RESTART RUN</button>
             <button class="btn" data-pause-act="checkpoint">REWIND A FEW SECONDS</button>
             <button class="btn" data-pause-act="camera">SWITCH CAMERA</button>
             <button class="btn" data-pause-act="save-replay">SAVE REPLAY CLIP</button>
             <button class="btn" data-pause-act="settings">SETTINGS</button>
             <button class="btn danger" data-pause-act="menu">EXIT TO MENU</button>
+            ${this.buildTrickListHtml()}
           </div>
         </div>
       </div>
     `;
+  }
+
+  /** Compact trick reference for the pause menu, worded for whatever the player is holding. */
+  private buildTrickListHtml(): string {
+    const touch = this.touchActive();
+    const tricks: [string, string, string][] = [
+      ['MANUAL', '↓ on the ground, feather it', 'Stick ▼ on the ground'],
+      ['STOPPIE', '↑ + S on the ground', 'Stick ▲ + BRAKE'],
+      ['WHIP', '← or → in the air', 'Stick ◄ ► in the air'],
+      ['BARSPIN', 'F in the air', 'Tap SPIN in the air'],
+      ['TABLETOP', 'Hold G in the air', 'Hold TABLE in the air'],
+      ['NO-HANDER', 'Hold H in the air', 'Hold HANDS in the air'],
+      ['360 SPIN', 'A + ← or D + → in the air', 'Stick hard ◄ or ► in the air'],
+      ['BACKFLIP', 'Hold ↓ off a big jump', 'Stick ▼ off a big jump'],
+      ['FRONTFLIP', 'Hold ↑ off a big jump', 'Stick ▲ off a big jump'],
+    ];
+    return `
+      <div class="trick-list">
+        <div class="trick-list-title">TRICKS</div>
+        ${tricks.map(([name, kb, tch]) => `<div class="trick-row"><b>${name}</b><span>${touch ? tch : kb}</span></div>`).join('')}
+      </div>`;
   }
 
   private buildFinishModalHtml(): string {
@@ -1192,8 +1268,28 @@ export class UIManager {
     const nextZone = ZONES[(curIdx + 1) % ZONES.length];
     const medal = this.engine.getMedalFor(st.zoneId, st.finishTime);
     const medalName = medal ? `${medal.toUpperCase()} MEDAL` : 'FINISHED';
-    const row = (m: 'gold' | 'silver' | 'bronze'): string =>
+    const row = (m: MedalName): string =>
       `<div class="fin-target ${st.finishTime <= meta.medals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span>${formatTime(meta.medals[m])}</div>`;
+
+    const trickCounts: [number, string, string][] = [
+      [st.backflips, 'backflip', 'backflips'],
+      [st.frontflips, 'frontflip', 'frontflips'],
+      [st.spins, 'spin', 'spins'],
+      [st.noHanders, 'no-hander', 'no-handers'],
+      [st.barspins, 'barspin', 'barspins'],
+      [st.tabletops, 'tabletop', 'tabletops'],
+      [st.whips, 'whip', 'whips'],
+    ];
+    const trickLine = trickCounts
+      .filter(([n]) => n > 0)
+      .map(([n, one, many]) => `<span><b>${n}</b> ${n === 1 ? one : many}</span>`)
+      .join('');
+
+    // The medal one step up from this run, and how far away it was.
+    const chase: MedalName | null = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
+    const chaseHtml = chase
+      ? `<span class="h2-medal ${chase}"></span>Next medal: <b>${Math.max(0.01, st.finishTime - meta.medals[chase]).toFixed(2)} s faster</b> for ${chase}`
+      : `<span class="h2-medal gold"></span>Gold in the bag. Nothing left to chase but your own time.`;
 
     return `
       <div class="panel-backdrop pointer-auto">
@@ -1209,9 +1305,10 @@ export class UIManager {
           </div>
           <div class="panel-body">
             <div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
+            <div class="fin-chase${chase ? '' : ' done'}">${chaseHtml}</div>
             <div class="fin-grid">
               <div><span>Score</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
-              <div><span>Top speed</span><strong>${Math.round(st.maxSpeedKmh)} km/h</strong></div>
+              <div><span>Top speed</span><strong>${this.engine.profile.settings.units === 'mph' ? `${Math.round(st.maxSpeedKmh * 0.621371)} mph` : `${Math.round(st.maxSpeedKmh)} km/h`}</strong></div>
               <div><span>Biggest air</span><strong>${st.maxAirHeight.toFixed(1)} m</strong></div>
               <div><span>Longest air</span><strong>${st.maxAirTime.toFixed(2)} s</strong></div>
               <div><span>Clean landings</span><strong>${st.cleanLandings}</strong></div>
@@ -1219,7 +1316,8 @@ export class UIManager {
               <div><span>Longest manual</span><strong>${st.maxManualTime.toFixed(1)} s</strong></div>
               <div><span>Tasks</span><strong>${doneCount}/${meta.challenges.length}</strong></div>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:16px">
+            <div class="fin-tricks"><span class="fin-tricks-lbl">TRICKS THIS RUN</span>${trickLine || '<span class="none">None yet. Try a whip off the next lip.</span>'}</div>
+            <div class="fin-actions">
               ${this.engine.replays[0] ? `<button class="btn" data-finish-act="watch-replay">WATCH REPLAY</button>` : ''}
               <button class="btn" data-finish-act="menu">MENU</button>
               <button class="btn accent" data-finish-act="next" data-next-zone="${nextZone.id}">NEXT: ${nextZone.name}</button>
@@ -1296,6 +1394,8 @@ export class UIManager {
     const k = (label: string): string => `<kbd>${label}</kbd>`;
     return html
       .replace('steer with <kbd>A</kbd><kbd>D</kbd> and lean <kbd>←</kbd><kbd>→</kbd> into it for more grip', 'steer into it early and let the bank hold you')
+      .replace(/<kbd>[AD]<\/kbd>\s*\+\s*<kbd>[←→]<\/kbd>\s*360/g, `${k('STICK')} hard over = 360`)
+      .replace(/<kbd>H<\/kbd>/g, k('HANDS'))
       .replace(/<kbd>←<\/kbd><kbd>→<\/kbd>/g, k('STICK ◄ ►'))
       .replace(/<kbd>↓<\/kbd><kbd>↑<\/kbd>/g, k('STICK ▲ ▼'))
       .replace(/<kbd>A<\/kbd><kbd>D<\/kbd>/g, k('STICK'))
@@ -1319,6 +1419,9 @@ export class UIManager {
       .replace('hold Space', 'hold HOP')
       .replace('hold Shift', 'hold PUMP')
       .replace('hold G', 'hold TABLE')
+      .replace('hold H in the air', 'hold HANDS in the air')
+      .replace('steer and lean the same way in the air: A + ← or D + →', 'push the stick hard left or right in the air')
+      .replace('A + ← or D + →', 'stick hard left or right')
       .replace('hold ↓ in the air', 'stick down in the air')
       .replace('hold ↑ in the air', 'stick up in the air');
   }
@@ -1329,15 +1432,22 @@ export class UIManager {
         <div class="touch-joystick-zone" id="touch-joy">
           <span class="touch-joy-lbl up">STOPPIE</span>
           <span class="touch-joy-lbl down">MANUAL</span>
+          <span class="touch-joy-lbl side left">360</span>
+          <span class="touch-joy-lbl side right">360</span>
           <div class="touch-joystick-knob" id="touch-joy-knob"></div>
         </div>
         <div class="touch-actions-pad" id="touch-pad">
-          <div class="touch-btn small" data-tbtn="barspin">SPIN</div>
-          <div class="touch-btn small" data-tbtn="tabletop">TABLE</div>
-          <div class="touch-btn" data-tbtn="hop">HOP</div>
-          <div class="touch-btn" data-tbtn="pump">PUMP</div>
-          <div class="touch-btn" data-tbtn="brake">BRAKE</div>
-          <div class="touch-btn pedal" data-tbtn="pedal">PEDAL</div>
+          <div class="touch-row tricks">
+            <div class="touch-btn small" data-tbtn="barspin">SPIN</div>
+            <div class="touch-btn small" data-tbtn="tabletop">TABLE</div>
+            <div class="touch-btn small" data-tbtn="nohand">HANDS</div>
+            <div class="touch-btn small hop" data-tbtn="hop">HOP</div>
+          </div>
+          <div class="touch-row">
+            <div class="touch-btn" data-tbtn="pump">PUMP</div>
+            <div class="touch-btn" data-tbtn="brake">BRAKE</div>
+            <div class="touch-btn pedal" data-tbtn="pedal">PEDAL</div>
+          </div>
         </div>
       </div>
     `;
@@ -1349,11 +1459,12 @@ export class UIManager {
     const touch = this.engine.input.touch;
     // Start clean: a finger that was down when the HUD was rebuilt must not leave a control stuck on.
     touch.steer = touch.pitch = touch.lean = touch.throttle = touch.brake = 0;
-    touch.hopHeld = touch.pumpHeld = touch.tabletopHeld = false;
+    touch.hopHeld = touch.pumpHeld = touch.tabletopHeld = touch.noHandHeld = false;
 
     if (joy && knob) {
       let activeId: number | null = null;
       const PITCH_DEAD = 0.45;
+      const SPIN_RIM = 0.9;
       const updateStick = (clientX: number, clientY: number) => {
         const rect = joy.getBoundingClientRect();
         const cx = rect.left + rect.width * 0.5;
@@ -1370,8 +1481,12 @@ export class UIManager {
         const nx = dx / maxR;
         const ny = dy / maxR;
         // Sideways steers, and the rider's body follows the bars a little (grip in berms, whips in the air).
+        // Hard over against the rim is a deliberate full lean: in the air that is what starts a 360.
+        const hardOver = Math.abs(nx) > SPIN_RIM;
         touch.steer = -nx;
-        touch.lean = -nx * 0.4;
+        touch.lean = hardOver ? -Math.sign(nx) : -nx * 0.4;
+        joy.classList.toggle('spin-left', hardOver && nx < 0);
+        joy.classList.toggle('spin-right', hardOver && nx > 0);
         // Up and down only count past a wide dead zone, so steering never lifts a wheel by accident.
         const a = Math.abs(ny);
         touch.pitch = a > PITCH_DEAD ? Math.sign(ny) * Math.min(1, (a - PITCH_DEAD) / (0.9 - PITCH_DEAD)) : 0;
@@ -1395,7 +1510,7 @@ export class UIManager {
         touch.steer = 0;
         touch.lean = 0;
         touch.pitch = 0;
-        joy.classList.remove('pitch-back', 'pitch-fwd');
+        joy.classList.remove('pitch-back', 'pitch-fwd', 'spin-left', 'spin-right');
       };
       joy.addEventListener('pointerup', resetStick);
       joy.addEventListener('pointercancel', resetStick);
@@ -1431,6 +1546,7 @@ export class UIManager {
       touch.hopHeld = held.has('hop');
       touch.pumpHeld = held.has('pump');
       touch.tabletopHeld = held.has('tabletop');
+      touch.noHandHeld = held.has('nohand');
     };
     const track = (e: PointerEvent) => {
       const name = buttonAt(e.clientX, e.clientY);
@@ -1453,6 +1569,8 @@ export class UIManager {
       fingers.delete(e.pointerId);
       apply();
     };
+    // If the pad is torn down mid-press (pause, crash rebuild) nothing may stay held.
+    pad.addEventListener('lostpointercapture', release);
     pad.addEventListener('pointerup', release);
     pad.addEventListener('pointercancel', release);
     pad.addEventListener('contextmenu', (e) => e.preventDefault());

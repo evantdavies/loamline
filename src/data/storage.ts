@@ -121,10 +121,12 @@ export function saveReplay(replay: SavedReplay): SavedReplay[] {
     localStorage.setItem(REPLAYS_KEY, JSON.stringify(next));
   } catch {
     // If localStorage is tight, keep only the 3 most recent replays
+    const fewer = next.slice(0, 2);
     try {
-      localStorage.setItem(REPLAYS_KEY, JSON.stringify(next.slice(0, 2)));
+      localStorage.setItem(REPLAYS_KEY, JSON.stringify(fewer));
+      return fewer;
     } catch {
-      // ignore
+      return existing;
     }
   }
   return next;

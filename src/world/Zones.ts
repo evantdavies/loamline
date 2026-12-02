@@ -1,5 +1,6 @@
 import { ZoneId } from '../types';
 import { Trail, TrailBuilder } from './Trail';
+import { EXTRA_ZONE_DESIGNS } from './ZonesExtra';
 
 export interface ZoneDesign {
   theme: string;
@@ -11,7 +12,7 @@ export interface ZoneDesign {
  * Trail scripts. Headings swing left / right of the fall line so the trail never crosses itself;
  * grades are rise-per-metre (negative = downhill).
  */
-export const ZONE_DESIGNS: Record<ZoneId, ZoneDesign> = {
+const BASE_ZONE_DESIGNS: Partial<Record<ZoneId, ZoneDesign>> = {
   // -------------------------------------------------------------------------------------------
   // HONEY RUN — green flow trail through a golden-hour meadow. Teaches everything gently.
   // -------------------------------------------------------------------------------------------
@@ -249,6 +250,125 @@ export const ZONE_DESIGNS: Record<ZoneId, ZoneDesign> = {
   },
 
   // -------------------------------------------------------------------------------------------
+  // TINDERBOX — fast autumn flow: rhythm sections, S-berms, a river bridge and two good jumps.
+  // -------------------------------------------------------------------------------------------
+  tinderbox: {
+    theme: 'autumn',
+    seed: 67,
+    build: () => {
+      const t = new TrailBuilder({ y: 118, heading: 0, width: 3.8 });
+      t.seg(12, { grade: -0.01 });
+      t.seg(24, { grade: -0.19 });
+      t.seg(24, { grade: -0.06 });
+      t.rollers(5, 0.45, 8.5, { grade: -0.04 });
+      t.mark('token', { label: 'Rhythm Section', lat: 0, up: 1.7, at: -21 });
+      t.seg(10, { grade: -0.06 });
+      t.seg(30, { turn: 95, grade: -0.07 });
+      t.seg(12, { grade: -0.07 });
+      t.seg(30, { turn: -115, grade: -0.07 });
+      t.mark('token', { label: 'Second Berm', lat: -1.7, up: 1.9, at: -15 });
+      t.seg(18, { grade: -0.08 });
+      t.table(1.6, { lip: 28, deck: 4.6, grade: -0.04 });
+      t.seg(22, { grade: -0.07 });
+      t.roots(14, 0.08, { grade: -0.07 });
+      t.seg(28, { turn: 80, grade: -0.06, sideSlope: 0.15 });
+      t.seg(11, { grade: -0.05 });
+      t.bridge(36, 1.5, { grade: -0.04, deck: 3.0 });
+      t.mark('token', { label: 'River Crossing', lat: 0, up: 3.0, at: -18 });
+      t.seg(14, { grade: -0.08 });
+      t.checkpoint('Split 1');
+      t.ledge(1.4, { grade: -0.02, buildLen: 9 });
+      t.seg(22, { grade: -0.17 });
+      t.seg(32, { turn: -140, grade: -0.06 });
+      t.seg(16, { grade: -0.08 });
+      t.double(1.9, 6.0, { lip: 30, grade: -0.05 });
+      t.mark('token', { label: 'Leaf Pile Gap', lat: 0, up: 3.8, at: -9 });
+      t.seg(22, { grade: -0.06 });
+      t.rollers(4, 0.5, 9.5, { grade: -0.04 });
+      t.seg(8, { grade: -0.06 });
+      t.seg(30, { turn: 120, grade: -0.06 });
+      t.seg(10, { grade: -0.06 });
+      t.log(0.3, { side: -1 });
+      t.seg(20, { grade: -0.07 });
+      t.rocks(18, 0.14, { grade: -0.09 });
+      t.seg(12, { grade: -0.06 });
+      t.checkpoint('Split 2');
+      t.seg(28, { turn: -100, grade: -0.06 });
+      t.seg(12, { grade: -0.08 });
+      t.woodKicker(5.6, 28, { grade: -0.03, deck: 3.2 });
+      t.seg(4.0, { grade: -0.06 });
+      t.mound(1.5, { grade: -0.05, land: 27 });
+      t.seg(18, { grade: -0.07 });
+      t.seg(28, { turn: 90, grade: -0.06 });
+      t.seg(18, { grade: -0.09 });
+      t.table(2.1, { lip: 30, deck: 5.6, grade: -0.04 });
+      t.mark('token', { label: 'Bonfire Table', lat: 0, up: 4.0, at: -10 });
+      t.seg(26, { grade: -0.05 });
+      t.seg(24, { turn: -50, grade: -0.04 });
+      t.seg(26, { grade: -0.02, width: 7 });
+      t.finish();
+      t.seg(40, { grade: 0.0, width: 9 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
+  // NIGHT SHIFT — a lantern-lit jump park under the moon. Big, wide, built for tricks.
+  // -------------------------------------------------------------------------------------------
+  night_shift: {
+    theme: 'night',
+    seed: 83,
+    build: () => {
+      const t = new TrailBuilder({ y: 104, heading: 0, width: 5 });
+      t.seg(12, { grade: -0.01 });
+      t.seg(28, { grade: -0.22 });
+      t.seg(16, { grade: -0.05 });
+      t.table(1.8, { lip: 29, deck: 5, grade: -0.04 });
+      t.seg(20, { grade: -0.07 });
+      t.table(2.2, { lip: 31, deck: 5.8, grade: -0.04 });
+      t.mark('token', { label: 'Second Set', lat: 0, up: 4.2, at: -10 });
+      t.seg(22, { grade: -0.07 });
+      t.seg(32, { turn: -120, grade: -0.05 });
+      t.seg(16, { grade: -0.08 });
+      t.double(2.0, 6.2, { lip: 30, grade: -0.05 });
+      t.seg(22, { grade: -0.06 });
+      t.woodKicker(6, 30, { grade: -0.03, deck: 3.6 });
+      t.mark('token', { label: 'Moonshot', lat: 0, up: 4.2, at: 3.5 });
+      t.seg(4.4, { grade: -0.07 });
+      t.mound(1.8, { grade: -0.05, land: 29 });
+      t.seg(18, { grade: -0.07 });
+      t.checkpoint('Split 1');
+      t.seg(34, { turn: 150, grade: -0.05 });
+      t.mark('token', { label: 'Lantern Corner', lat: 2.2, up: 2.0, at: -17 });
+      t.seg(14, { grade: -0.08 });
+      t.rollers(4, 0.55, 10, { grade: -0.03 });
+      t.seg(8, { grade: -0.07 });
+      t.table(2.5, { lip: 32, deck: 6.6, grade: -0.04 });
+      t.seg(22, { grade: -0.07 });
+      t.ledge(1.8, { grade: -0.02, buildLen: 10 });
+      t.seg(24, { grade: -0.2 });
+      t.seg(14, { grade: -0.04 });
+      t.seg(30, { turn: -110, grade: -0.05 });
+      t.checkpoint('Split 2');
+      t.seg(12, { grade: -0.08 });
+      t.double(2.4, 7.2, { lip: 32, grade: -0.05 });
+      t.mark('token', { label: 'Dark Side', lat: 0, up: 4.8, at: -11 });
+      t.seg(22, { grade: -0.06 });
+      t.bridge(28, 2.0, { grade: -0.03, deck: 3.4, rampIn: 12, rampOut: 0 });
+      t.seg(26, { grade: -0.2 });
+      t.seg(14, { grade: -0.04 });
+      t.table(2.6, { lip: 33, deck: 6.8, grade: -0.04 });
+      t.mark('token', { label: 'Last Light', lat: 0, up: 4.9, at: -11 });
+      t.seg(24, { grade: -0.06 });
+      t.seg(28, { turn: 70, grade: -0.05 });
+      t.seg(26, { grade: -0.02, width: 8 });
+      t.finish();
+      t.seg(42, { grade: 0.0, width: 10 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
   // FIRST LIGHT — a long ridge-line descent at dawn. Fast, exposed, everything at once.
   // -------------------------------------------------------------------------------------------
   first_light: {
@@ -294,7 +414,7 @@ export const ZONE_DESIGNS: Record<ZoneId, ZoneDesign> = {
       t.checkpoint('Split 3');
       t.seg(30, { turn: -120, grade: -0.06, sideSlope: -0.22 });
       t.seg(26, { grade: -0.15 });
-      t.double(2.9, 8.0, { lip: 34, grade: -0.06 }); // The Notch
+      t.double(2.7, 7.3, { lip: 33, grade: -0.06 }); // The Notch
       t.mark('token', { label: 'The Notch', lat: 0, up: 5.4, at: -12 });
       t.seg(30, { grade: -0.08 });
       t.rollers(3, 0.55, 10.5, { grade: -0.04 });
@@ -315,3 +435,5 @@ export const ZONE_DESIGNS: Record<ZoneId, ZoneDesign> = {
     },
   },
 };
+
+export const ZONE_DESIGNS = { ...BASE_ZONE_DESIGNS, ...EXTRA_ZONE_DESIGNS } as Record<ZoneId, ZoneDesign>;

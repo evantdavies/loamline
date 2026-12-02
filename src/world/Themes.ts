@@ -1,4 +1,5 @@
 import { SurfaceType } from '../types';
+import { EXTRA_THEMES } from './ThemesExtra';
 
 export type PropKind =
   | 'pine'
@@ -78,6 +79,8 @@ export interface ZoneTheme {
   motes: { color: number; count: number; size: number; drift: [number, number, number]; opacity: number };
   birds: number;
   ambience: { wind: number; tone: number; birdsong: number };
+  /** Night ride: stars and a moon in the sky, a lamp on the bars, lanterns along the trail. */
+  night?: { stars: number; lantern: number; lamp: number };
 }
 
 export const THEMES: Record<string, ZoneTheme> = {
@@ -356,6 +359,145 @@ export const THEMES: Record<string, ZoneTheme> = {
     ambience: { wind: 0.55, tone: 520, birdsong: 0.9 },
   },
 
+  // Late-October woodland an hour before sunset: copper, gold and long shadows.
+  autumn: {
+    skyTop: 0x3f66a6,
+    skyMid: 0xc4b6a8,
+    skyHorizon: 0xffd29a,
+    sunDir: [0.52, 0.3, -0.56],
+    sunColor: 0xffc88c,
+    sunIntensity: 3.2,
+    sunDisc: 0xfff0d0,
+    hemiSky: 0xc2d0f0,
+    hemiGround: 0x8a6238,
+    hemiIntensity: 1.7,
+    fogColor: 0xecc79c,
+    fogNear: 38,
+    fogFar: 560,
+    exposure: 1.12,
+    cloudColor: 0xffe9cf,
+    cloudShade: 0xd69c80,
+    cloudCount: 11,
+    peaks: { color: 0x8a6a58, snow: null, height: 300, mesa: false, haze: 0.6 },
+    offTrailSurface: 'grass',
+    palette: {
+      ground: [0x6b6f2c, 0x7c7a30, 0x8d8234, 0x5c682c],
+      dry: [0xb9742c, 0xa65a26, 0xc98d36, 0x94482a],
+      dryAmount: 0.85,
+      rock: [0x6a6258, 0x82796c, 0x544d46],
+      dirt: 0x8f6338,
+      dirtDark: 0x573920,
+      dirtLight: 0xb08450,
+      mud: 0x3e2a1a,
+      trailRock: 0x7a7268,
+    },
+    terrain: {
+      noiseAmp: 4.0,
+      noiseScale: 100,
+      detailAmp: 0.7,
+      wallAmp: 26,
+      wallStart: 38,
+      wallEnd: 80,
+      rockSlope: 0.7,
+      farRelief: 70,
+      farRise: 45,
+    },
+    trees: [
+      { kind: 'birch', weight: 5, tint: [0xe29a2c, 0xd9742a, 0xc54a26, 0xe9b93a, 0xb83a24] },
+      { kind: 'larch', weight: 3, tint: [0xdfa935, 0xcf8f2a, 0xe8bf4c] },
+      { kind: 'fir', weight: 2.2, tint: [0x24553a, 0x2c6040] },
+      { kind: 'snag', weight: 0.5, tint: [0x8a7662] },
+    ],
+    treeDensity: 0.82,
+    groveScale: 70,
+    groveBias: -0.22,
+    understory: [
+      { kind: 'bush', weight: 3, tint: [0xb5542a, 0xc9782e, 0x8a7a2e] },
+      { kind: 'fern', weight: 3, tint: [0xa8882e, 0xc29a34, 0x7a7a30] },
+    ],
+    understoryDensity: 0.8,
+    rockTint: [0x6f675c, 0x857c70, 0x5a534a],
+    rockDensity: 0.45,
+    boulderDensity: 0.2,
+    grassTint: [0x9a9038, 0xb59a3c, 0xc9a646],
+    grassDensity: 0.7,
+    flowerColors: [0xe9b93a, 0xd9742a, 0xc54a26],
+    flowerDensity: 0.5,
+    water: { level: -7, color: 0x2f6a72 },
+    accent: 0x35c8f0,
+    motes: { color: 0xf0a23c, count: 460, size: 0.1, drift: [0.7, -0.75, 0.3], opacity: 0.85 },
+    birds: 5,
+    ambience: { wind: 0.5, tone: 380, birdsong: 0.9 },
+  },
+
+  // A lantern-lit jump park under a full moon.
+  night: {
+    skyTop: 0x040816,
+    skyMid: 0x0c1836,
+    skyHorizon: 0x22345e,
+    sunDir: [-0.34, 0.4, 0.85],
+    sunColor: 0xa8c0ff,
+    sunIntensity: 1.9,
+    sunDisc: 0xf2f5ff,
+    hemiSky: 0x5a78c8,
+    hemiGround: 0x1e2636,
+    hemiIntensity: 1.35,
+    fogColor: 0x121c38,
+    fogNear: 50,
+    fogFar: 620,
+    exposure: 1.18,
+    cloudColor: 0x202c52,
+    cloudShade: 0x0e1630,
+    cloudCount: 5,
+    peaks: { color: 0x1a2646, snow: 0x8ea2d6, height: 380, mesa: false, haze: 0.35 },
+    offTrailSurface: 'grass',
+    palette: {
+      ground: [0x466e3c, 0x52803f, 0x5e8a46, 0x3e6238],
+      dry: [0x7c7a4c, 0x6a6a44],
+      dryAmount: 0.5,
+      rock: [0x6a7284, 0x808a9c, 0x566070],
+      dirt: 0xc9a57c,
+      dirtDark: 0x8a6a4a,
+      dirtLight: 0xe6c8a0,
+      mud: 0x4a3828,
+      trailRock: 0x808894,
+    },
+    terrain: {
+      noiseAmp: 3.0,
+      noiseScale: 130,
+      detailAmp: 0.5,
+      wallAmp: 30,
+      wallStart: 44,
+      wallEnd: 80,
+      rockSlope: 0.6,
+      farRelief: 80,
+      farRise: 50,
+    },
+    trees: [
+      { kind: 'pine', weight: 5, tint: [0x2f6a3c, 0x387844, 0x2a5c36] },
+      { kind: 'fir', weight: 3, tint: [0x245a38, 0x2f6a42] },
+      { kind: 'snag', weight: 0.4, tint: [0x8a8478] },
+    ],
+    treeDensity: 0.6,
+    groveScale: 85,
+    groveBias: 0.05,
+    understory: [{ kind: 'bush', weight: 1, tint: [0x44783c, 0x528644] }],
+    understoryDensity: 0.4,
+    rockTint: [0x727a8c, 0x8a92a4, 0x5e6676],
+    rockDensity: 0.4,
+    boulderDensity: 0.2,
+    grassTint: [0x5a8a44, 0x6a9a4c, 0x7aa856],
+    grassDensity: 0.8,
+    flowerColors: [0xeaf0ff, 0xb8c8ff],
+    flowerDensity: 0.3,
+    water: { level: -8, color: 0x1c3a66 },
+    accent: 0xff4fa0,
+    motes: { color: 0xd8ff6a, count: 300, size: 0.085, drift: [0.12, 0.05, 0.1], opacity: 0.95 },
+    birds: 0,
+    ambience: { wind: 0.35, tone: 260, birdsong: 0 },
+    night: { stars: 1, lantern: 0xffc46a, lamp: 0xfff0d2 },
+  },
+
   // Above the tree line at dawn: an exposed ridge with the whole range below.
   alpine: {
     skyTop: 0x24387c,
@@ -423,3 +565,5 @@ export const THEMES: Record<string, ZoneTheme> = {
     ambience: { wind: 1.0, tone: 760, birdsong: 0.1 },
   },
 };
+
+Object.assign(THEMES, EXTRA_THEMES);

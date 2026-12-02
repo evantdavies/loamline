@@ -1,4 +1,13 @@
-export type ZoneId = 'honey_run' | 'red_mesa' | 'mossback' | 'slate_works' | 'first_light';
+export type ZoneId =
+  | 'honey_run'
+  | 'red_mesa'
+  | 'mossback'
+  | 'tinderbox'
+  | 'headland'
+  | 'slate_works'
+  | 'night_shift'
+  | 'whiteout'
+  | 'first_light';
 
 export type SurfaceType =
   | 'dirt'
@@ -83,6 +92,8 @@ export interface ChallengeDef {
     | 'backflip'
     | 'frontflip'
     | 'tabletop'
+    | 'spin'
+    | 'nohander'
     | 'pump_boosts'
     | 'clean_landings'
     | 'mud_traverse'
@@ -170,6 +181,7 @@ export interface InputState {
   pumpHeld: boolean;     // Shift
   barspinPressed: boolean; // F
   tabletopHeld: boolean;   // G
+  noHandHeld: boolean;     // H
   cameraTogglePressed: boolean; // C
   checkpointPressed: boolean;   // R
   restartPressed: boolean;      // Backspace
@@ -223,6 +235,8 @@ export interface BikePhysicsState {
   tabletopAmount: number;
   flipAccumulator: number;
   spinAccumulator: number;
+  spinAngle: number;      // extra yaw while spinning a 360 (rad, + = left)
+  noHandAmount: number;   // 0..1 hands off the bar (no-hander)
   mudSplashIntensity: number;
   skidding: boolean;
   pumping: boolean;
@@ -268,6 +282,8 @@ export interface RunStats {
   backflips: number;
   frontflips: number;
   tabletops: number;
+  spins: number;
+  noHanders: number;
   pumpBoosts: number;
   cleanLandings: number;
   dropStomps: number;
@@ -306,6 +322,8 @@ export interface ReplayFrame {
   wsf?: number; // weight shift
   pc?: number; // pedal cadence
   ct?: number; // crash timer
+  sp?: number; // spin angle
+  nh?: number; // no-hander amount
 }
 
 export interface SavedReplay {

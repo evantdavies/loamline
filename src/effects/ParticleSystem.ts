@@ -103,7 +103,7 @@ export class ParticleSystem {
       this.dustPos[i * 3] = x + (Math.random() - 0.5) * 0.3;
       this.dustPos[i * 3 + 1] = y + Math.random() * 0.15;
       this.dustPos[i * 3 + 2] = z + (Math.random() - 0.5) * 0.3;
-      const lighten = 0.25 + Math.random() * 0.2;
+      const lighten = 0.1 + Math.random() * 0.16;
       this.dustCol[i * 3] = r + (1 - r) * lighten;
       this.dustCol[i * 3 + 1] = g + (1 - g) * lighten;
       this.dustCol[i * 3 + 2] = b + (1 - b) * lighten;
@@ -112,7 +112,7 @@ export class ParticleSystem {
       this.dustData[i * 6 + 2] = vz + (Math.random() - 0.5) * 0.8;
       this.dustData[i * 6 + 3] = 0;
       this.dustData[i * 6 + 4] = 0.7 + Math.random() * 0.7;
-      this.dustData[i * 6 + 5] = (0.22 + Math.random() * 0.22) * amount;
+      this.dustData[i * 6 + 5] = (0.3 + Math.random() * 0.3) * amount;
     }
     if (kind === 'mud' || Math.random() < 0.3 * amount) this.spawnClod(x, y, z, vx, vy, vz, r, g, b, 1);
   }
@@ -138,7 +138,7 @@ export class ParticleSystem {
     d[o + 5] = vz + (Math.random() - 0.5) * 2.4 * spread;
     d[o + 6] = 0;
     d[o + 7] = 0.4 + Math.random() * 0.5;
-    d[o + 8] = 0.05 + Math.random() * 0.07;
+    d[o + 8] = 0.035 + Math.random() * 0.05;
     d[o + 9] = Math.random() * 6;
     const shade = 0.75 + Math.random() * 0.4;
     this.clods.setColorAt(i, this.color.setRGB(r * shade, g * shade, b * shade));
@@ -195,7 +195,7 @@ export class ParticleSystem {
       this.dustPos[i * 3 + 1] += dd[o + 1] * dt;
       this.dustPos[i * 3 + 2] += dd[o + 2] * dt;
       this.dustInfo[i * 2] = dd[o + 5] * (0.5 + t * 1.6);
-      this.dustInfo[i * 2 + 1] = 0.3 * Math.sin(Math.min(1, t * 4) * Math.PI * 0.5) * (1 - t);
+      this.dustInfo[i * 2 + 1] = 0.2 * Math.sin(Math.min(1, t * 4) * Math.PI * 0.5) * (1 - t);
     }
     (this.dust.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.dust.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;

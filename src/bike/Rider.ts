@@ -125,6 +125,8 @@ export interface RideInput {
   pedal: number;
   crankAngle: number;
   handsOff: number;
+  /** 0..1 arms thrown out wide (no-hander). Needs handsOff as well. */
+  armsOut: number;
   airExtend: number;
   airTuck: number;
   heave: number;
@@ -132,6 +134,16 @@ export interface RideInput {
   rollComp: number;
   yawComp: number;
   steer: number;
+  /** -1..1 leading into a 360 spin (+ = turning left): head and shoulders wind in, inside knee out. */
+  spinLead: number;
+  /** 0..1 tucked up for a flip. */
+  flipTuck: number;
+  /** -1..1 where the head spots during a flip (+ = thrown back, backflip). */
+  flipLook: number;
+  /** -1..1 whip / tabletop body english (+ = bike laid over to the right). */
+  style: number;
+  /** 0..1 springing up off the pedals (hop release / take-off). */
+  pop: number;
   /** Bike orientation relative to the yaw-only root (for keeping the head level). */
   tilt: THREE.Quaternion;
 }
@@ -161,6 +173,7 @@ export function createRideInput(): RideInput {
     pedal: 0,
     crankAngle: 0,
     handsOff: 0,
+    armsOut: 0,
     airExtend: 0,
     airTuck: 0,
     heave: 0,
@@ -168,6 +181,11 @@ export function createRideInput(): RideInput {
     rollComp: 0,
     yawComp: 0,
     steer: 0,
+    spinLead: 0,
+    flipTuck: 0,
+    flipLook: 0,
+    style: 0,
+    pop: 0,
     tilt: new THREE.Quaternion(),
   };
 }
@@ -531,6 +549,14 @@ export class Rider {
     const lean = clamp(inp.lean, -1, 1);
     const pd = clamp(inp.pedal, 0, 1);
     const off = clamp(inp.handsOff, 0, 1);
+    const wideIn = clamp(inp.armsOut, 0, 1);
+    const wide = wideIn * wideIn * (3 - 2 * wideIn);
+    const spin = clamp(inp.spinLead, -1, 1);
+    const spinA = Math.abs(spin);
+    const ftk = clamp(inp.flipTuck, 0, 1);
+    const style = clamp(inp.style, -1, 1);
+    const styleA = Math.abs(style);
+    const pop = clamp(inp.pop, 0, 1);
 
     // ---- Feet on the pedals ------------------------------------------------------
     for (let i = 0; i < 2; i++) {
@@ -575,9 +601,31 @@ export class Rider {
     const sway = Math.sin(inp.crankAngle) * 0.014 * pd;
     const pel = j[J.pelvis];
     pel.set(
-      lean * 0.05 + sway,
-      inp.bb.y + 0.75 - 0.2 * c - 0.15 * back + 0.02 * fwd + 0.035 * pd + 0.05 * inp.airExtend - 0.08 * inp.airTuck + inp.heave,
-      inp.bb.z - 0.185 - 0.03 * c - 0.27 * back + 0.17 * fwd + 0.045 * pd - 0.04 * off + Math.min(0, inp.pitchComp) * 0.4
+      lean * 0.05 + sway + style * 0.085 + spin * 0.03,
+      inp.bb.y +
+        0.75 -
+        0.2 * c -
+        0.15 * back +
+        0.02 * fwd +
+        0.035 * pd +
+        0.05 * inp.airExtend -
+        0.08 * inp.airTuck +
+        inp.heave +
+        0.07 * pop -
+        0.07 * spinA -
+        0.11 * ftk -
+        0.03 * styleA -
+        0.1 * wide,
+      inp.bb.z -
+        0.185 -
+        0.03 * c -
+        0.27 * back +
+        0.17 * fwd +
+        0.045 * pd -
+        0.04 * off +
+        Math.min(0, inp.pitchComp) * 0.4 -
+        0.05 * wide -
+        0.04 * ftk
     );
     // Stay clear of the saddle and the rear tyre.
     {
@@ -588,9 +636,11 @@ export class Rider {
 
     // Torso lean forward from vertical (bike space), partly compensated for bike pitch.
     let tau = 0.7 + 0.3 * c - 0.2 * back + 0.24 * fwd + 0.04 * pd + inp.pitchComp - 0.1 * off - 0.12 * inp.airExtend;
-    tau = clamp(tau, 0.05, 1.35);
-    const roll = -lean * 0.15 + inp.rollComp + Math.cos(inp.crankAngle) * 0.03 * pd;
-    const twist = inp.yawComp + inp.steer * 0.18 + lean * 0.12;
+    // Tricks: tucked over the bars for spins / flips, chest lifted and opened for a no-hander.
+    tau += 0.12 * spinA + 0.24 * ftk - 0.1 * pop;
+    tau = lerp(clamp(tau, 0.05, 1.35), 0.14, wide * 0.92);
+    const roll = -lean * 0.15 + inp.rollComp + Math.cos(inp.crankAngle) * 0.03 * pd - spin * 0.1;
+    const twist = inp.yawComp + inp.steer * 0.18 + lean * 0.16 + spin * 0.3 - style * 0.24;
     const torsoLen = BODY.torso - 0.035 * c;
 
     const torsoDir = _torsoDir.set(0, Math.cos(tau), Math.sin(tau)).applyAxisAngle(Z, roll);
@@ -636,7 +686,8 @@ export class Rider {
         _a.subVectors(wr, sh);
         const dist = _a.length();
         if (dist > maxArm) {
-          _a.multiplyScalar(((dist - maxArm) / dist) * 0.7);
+          // (thrown-out arms are re-aimed from the shoulders below, so they must not drag the chest)
+          _a.multiplyScalar(((dist - maxArm) / dist) * 0.7 * (1 - wide));
           chest.add(_a);
           pel.addScaledVector(_a, 0.3);
         }
@@ -669,18 +720,42 @@ export class Rider {
       const hip = j[i === 0 ? J.hipL : J.hipR];
       hip.copy(pel).addScaledVector(pelvisX, side * BODY.hipHalf).addScaledVector(pelvisY, -0.02);
       const an = j[i === 0 ? J.anL : J.anR];
-      _pole.set(side * (0.16 + 0.3 * outside + 0.12 * inside + 0.12 * c + 0.1 * off), 0.2, 1);
+      // Knee splay: out on the outside of a corner, the inside knee thrown open into a
+      // spin, the top knee opened over a laid-flat bike, both pinched in for a no-hander.
+      const spinIn = spin * side > 0 ? spinA : -0.2 * spinA;
+      const styleUp = style * side > 0 ? styleA : -0.3 * styleA;
+      _pole.set(
+        side *
+          (0.16 + 0.3 * outside + 0.12 * inside + 0.12 * c + 0.1 * off * (1 - wide) + 0.5 * spinIn + 0.36 * styleUp - 0.3 * wide),
+        0.2,
+        1
+      );
       ik2(hip, an, BODY.thigh, BODY.shin, _pole, j[i === 0 ? J.knL : J.knR]);
 
       // Arm
       const sh = j[i === 0 ? J.shL : J.shR];
       sh.copy(chest).addScaledVector(chestX, side * BODY.shoulderHalf).addScaledVector(torsoDir, -0.012);
       const wr = j[i === 0 ? J.wrL : J.wrR];
+      if (wide > 0.001) {
+        // No-hander: arms thrown wide and up from the shoulders, a touch behind the
+        // chest so they leave the first-person frame sideways. Palms forward.
+        _a.copy(chestX)
+          .multiplyScalar(side * 0.8)
+          .addScaledVector(Y, 0.58)
+          .addScaledVector(chestZ, -0.2)
+          .normalize();
+        _b.copy(sh).addScaledVector(_a, (BODY.upperArm + BODY.forearm) * 0.955);
+        wr.lerp(_b, wide);
+        const hq = q[i === 0 ? F.handL : F.handR];
+        quatFromYX(_q1, _a, _c.copy(Y).multiplyScalar(side).addScaledVector(chestZ, -0.2));
+        hq.slerp(_q1, wide);
+      }
       _pole
         .copy(chestX)
         .multiplyScalar(side * (0.8 + 0.3 * c + 0.2 * fwd - 0.45 * inside))
         .addScaledVector(chestZ, -0.6 + 0.2 * fwd - 0.2 * inside)
         .addScaledVector(Y, -0.5 + 0.18 * outside - 0.6 * inside + 0.25 * fwd);
+      if (wide > 0.001) _pole.lerp(_c.set(0, -1, 0).addScaledVector(chestZ, -0.5), wide);
       ik2(sh, wr, BODY.upperArm, BODY.forearm, _pole, j[i === 0 ? J.elL : J.elR]);
     }
 
@@ -688,7 +763,14 @@ export class Rider {
     const nb = j[J.neckBase];
     nb.copy(chest).addScaledVector(torsoDir, 0.032).addScaledVector(chestZ, 0.006);
     // Look target in root space: level, down the trail, glancing into the turn.
-    _eul.set(0.1, clamp(inp.steer * 0.55 + lean * 0.22, -0.7, 0.7), -lean * 0.08, 'YXZ');
+    // A spin is led with the head; a flip is spotted (head back for a backflip, chin in
+    // for a frontflip); a no-hander is ridden head up.
+    _eul.set(
+      0.1 - 0.3 * wide - clamp(inp.flipLook, -1, 1) * 0.6,
+      clamp(inp.steer * 0.55 + lean * 0.42 + spin * 0.95, -1.05, 1.05),
+      -lean * 0.08 - spin * 0.1,
+      'YXZ'
+    );
     _q1.setFromEuler(_eul);
     _q2.copy(inp.tilt).invert();
     const tiltAngle = 2 * Math.acos(clamp(Math.abs(inp.tilt.w), 0, 1));

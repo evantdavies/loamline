@@ -69,6 +69,115 @@ function jitter(geo: THREE.BufferGeometry, amount: number, seed: number): THREE.
 
 const grey = (v: number): THREE.Color => new THREE.Color(v, v, v);
 
+type P3 = [number, number, number];
+const TAU = Math.PI * 2;
+
+/** Hand-built triangle soup with a baked brightness per corner (shadows lean slightly cool). */
+class Soup {
+  private pos: number[] = [];
+  private col: number[] = [];
+  public constructor(private base: THREE.Color = new THREE.Color(1, 1, 1)) {}
+
+  /** Adds a triangle wound so that it faces away from `inside`. */
+  public tri(a: P3, b: P3, c: P3, inside: P3, va: number, vb = va, vc = va): void {
+    const ux = b[0] - a[0];
+    const uy = b[1] - a[1];
+    const uz = b[2] - a[2];
+    const wx = c[0] - a[0];
+    const wy = c[1] - a[1];
+    const wz = c[2] - a[2];
+    const nx = uy * wz - uz * wy;
+    const ny = uz * wx - ux * wz;
+    const nz = ux * wy - uy * wx;
+    const flip = nx * (a[0] - inside[0]) + ny * (a[1] - inside[1]) + nz * (a[2] - inside[2]) < 0;
+    const p = flip ? [a, c, b] : [a, b, c];
+    const v = flip ? [va, vc, vb] : [va, vb, vc];
+    for (let i = 0; i < 3; i++) {
+      this.pos.push(p[i][0], p[i][1], p[i][2]);
+      const k = clamp(v[i], 0, 1);
+      const d = 1 - k;
+      this.col.push(this.base.r * k * (1 - 0.1 * d), this.base.g * k * (1 - 0.02 * d), this.base.b * k * (1 + 0.08 * d));
+    }
+  }
+
+  /** Open pyramid from a small ring at `base` to a point: twigs, blades, stubs. */
+  public spike(base: P3, tip: P3, r: number, v0: number, v1: number, sides = 3, spin = 0): void {
+    const dx = tip[0] - base[0];
+    const dy = tip[1] - base[1];
+    const dz = tip[2] - base[2];
+    const len = Math.hypot(dx, dy, dz) || 1;
+    // Any vector not parallel to the axis gives a usable ring basis.
+    const ref: P3 = Math.abs(dy) > len * 0.9 ? [1, 0, 0] : [0, 1, 0];
+    let ax = dy * ref[2] - dz * ref[1];
+    let ay = dz * ref[0] - dx * ref[2];
+    let az = dx * ref[1] - dy * ref[0];
+    const al = Math.hypot(ax, ay, az) || 1;
+    ax /= al;
+    ay /= al;
+    az /= al;
+    const bx = (dy * az - dz * ay) / len;
+    const by = (dz * ax - dx * az) / len;
+    const bz = (dx * ay - dy * ax) / len;
+    const ring: P3[] = [];
+    for (let j = 0; j < sides; j++) {
+      const a = spin + (j / sides) * TAU;
+      const c = Math.cos(a) * r;
+      const s = Math.sin(a) * r;
+      ring.push([base[0] + ax * c + bx * s, base[1] + ay * c + by * s, base[2] + az * c + bz * s]);
+    }
+    const mid: P3 = [base[0] + dx * 0.2, base[1] + dy * 0.2, base[2] + dz * 0.2];
+    for (let j = 0; j < sides; j++) this.tri(ring[j], ring[(j + 1) % sides], tip, mid, v0, v0, v1);
+  }
+
+  /** Open tube through horizontal rings (no end caps: they are buried or hidden). */
+  public tube(rings: { c: P3; r: number; v: number }[], sides: number, spin = 0): void {
+    const pts = rings.map((ring, k) => {
+      const out: P3[] = [];
+      for (let j = 0; j < sides; j++) {
+        const a = spin + k * 0.5 + (j / sides) * TAU;
+        out.push([ring.c[0] + Math.sin(a) * ring.r, ring.c[1], ring.c[2] + Math.cos(a) * ring.r]);
+      }
+      return out;
+    });
+    for (let k = 0; k < rings.length - 1; k++) {
+      const lo = rings[k];
+      const hi = rings[k + 1];
+      const mid: P3 = [(lo.c[0] + hi.c[0]) / 2, (lo.c[1] + hi.c[1]) / 2, (lo.c[2] + hi.c[2]) / 2];
+      for (let j = 0; j < sides; j++) {
+        const j1 = (j + 1) % sides;
+        this.tri(pts[k][j], pts[k][j1], pts[k + 1][j1], mid, lo.v, lo.v, hi.v);
+        this.tri(pts[k][j], pts[k + 1][j1], pts[k + 1][j], mid, lo.v, hi.v, hi.v);
+      }
+    }
+  }
+
+  public geo(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    return g;
+  }
+}
+
+/** Re-shade an already baked part by height: dark underside, light crown. */
+function shadeY(g: THREE.BufferGeometry, y0: number, y1: number, v0: number, v1: number): THREE.BufferGeometry {
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const c = g.attributes.color as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const k = clamp((p.getY(i) - y0) / (y1 - y0), 0, 1);
+    const v = v0 + (v1 - v0) * k * k * (3 - 2 * k);
+    const d = 1 - v;
+    c.setXYZ(i, v * (1 - 0.1 * d), v * (1 - 0.02 * d), v * (1 + 0.08 * d));
+  }
+  return g;
+}
+
+/** A leaf clump: lumpy icosahedron, lit from above in its vertex colours. */
+function blob(r: number, seed: number, x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, vTop: number, lump = 0.22): THREE.BufferGeometry {
+  const g = part(jitter(new THREE.IcosahedronGeometry(r, 0), r * lump, seed), 0xffffff, xf(x, y, z, 0, yaw, 0, sx, sy, sz));
+  return shadeY(g, y - r * sy * 0.9, y + r * sy * 0.9, vTop * 0.64, vTop);
+}
+
 interface PropGeo {
   /** Tinted per instance (foliage). */
   foliage: THREE.BufferGeometry | null;
@@ -79,177 +188,314 @@ interface PropGeo {
   height: number;
 }
 
-function conifer(tiers: number, baseR: number, height: number, trunkH: number, droop: number, seed: number): PropGeo {
-  const foliage: THREE.BufferGeometry[] = [];
+interface ConiferLook {
+  /** Radial facets per tier. */
+  sides: number;
+  /** How many of the lowest tiers get a dark underside. */
+  caps: number;
+  /** Tier height as a multiple of tier spacing (below 1 leaves gaps that show the trunk). */
+  overlap: number;
+  /** Sideways drift of the leader at the tip, metres. */
+  bend: number;
+  /** One-sidedness of the crown, 0..0.3. */
+  asym: number;
+  /** Bare dead branches under the crown. */
+  stubs: number;
+  /** How unevenly the skirt hems hang, as a fraction of tier height. */
+  ragged: number;
+  trunkSides: number;
+  /** How far up the crown the trunk mesh runs, 0..1. */
+  trunkTo: number;
+  bark: number;
+}
+
+/**
+ * Conifer built from ragged skirts hung on a slightly bent leader. Each skirt darkens toward the
+ * tier above it and the whole crown lightens with height, so the tree has form even in flat light.
+ * The far model is the same recipe with fewer tiers, so outline and colour match across the LOD swap.
+ */
+function conifer(tiers: number, baseR: number, height: number, trunkH: number, droop: number, seed: number, o: ConiferLook): PropGeo {
   const canopyH = height - trunkH;
+  const bendA = hash2(seed, 91.3) * TAU;
+  const asymA = hash2(seed, 93.7) * TAU;
+  const leader = (y: number): P3 => {
+    const k = clamp((y - trunkH * 0.6) / (height - trunkH * 0.6), 0, 1);
+    const d = o.bend * k * k;
+    return [Math.sin(bendA) * d, y, Math.cos(bendA) * d];
+  };
+  const f = new Soup();
   for (let i = 0; i < tiers; i++) {
-    const t = i / (tiers - 1 || 1);
-    const r = baseR * (1 - t * 0.72);
-    const h = (canopyH / tiers) * (1.75 - t * 0.35);
-    const y = trunkH + (canopyH * i) / tiers + h * 0.5 - droop;
-    // Upper tiers sit inside the tier below, so their base caps are never seen.
-    const cone = jitter(new THREE.ConeGeometry(r, h, 7, 1, i > 0), r * 0.16, seed + i * 3);
-    foliage.push(
-      part(cone, grey(0.66 + t * 0.34), xf((hash2(seed, i) - 0.5) * 0.18, y, (hash2(i, seed) - 0.5) * 0.18, 0, i * 0.9))
-    );
+    const u = i / tiers;
+    const last = i === tiers - 1;
+    const r = baseR * (1 - u * 0.93) * (0.92 + hash2(seed + i, 4.1) * 0.16);
+    const h = last ? height - (trunkH + canopyH * u - droop) : (canopyH / tiers) * (o.overlap - u * 0.3);
+    const y0 = trunkH + canopyH * u - droop;
+    const c0 = leader(y0);
+    const apex = leader(y0 + h);
+    const rot = hash2(seed, i + 0.5) * TAU;
+    const v = 0.7 + 0.3 * Math.pow(u, 0.8);
+    const rim: P3[] = [];
+    const rv: number[] = [];
+    for (let j = 0; j < o.sides; j++) {
+      const a = rot + ((j + (hash2(seed + i * 7, j + 1.3) - 0.5) * 0.55) / o.sides) * TAU;
+      const rr = r * (0.8 + hash2(seed + i * 5, j + 2.9) * 0.38) * (1 + o.asym * Math.cos(a - asymA));
+      rim.push([c0[0] + Math.sin(a) * rr, y0 - hash2(seed + i * 3, j + 7.7) * h * o.ragged, c0[2] + Math.cos(a) * rr]);
+      rv.push(Math.min(1, v * (0.9 + hash2(seed + i * 11, j + 5.1) * 0.2)));
+    }
+    const inside: P3 = [c0[0], y0 + h * 0.35, c0[2]];
+    const under: P3 = [c0[0], y0 + h * 0.12, c0[2]];
+    for (let j = 0; j < o.sides; j++) {
+      const j1 = (j + 1) % o.sides;
+      // Dark toward the apex: that is where the tier above shades this one.
+      f.tri(rim[j], rim[j1], apex, inside, rv[j], rv[j1], last ? 1 : v * 0.6);
+      if (i < o.caps) f.tri(rim[j], rim[j1], under, inside, v * 0.56, v * 0.56, v * 0.4);
+    }
   }
-  const trunk = part(
-    new THREE.CylinderGeometry(baseR * 0.07, baseR * 0.13, trunkH + canopyH * 0.35, 5, 1),
-    0x4f3520,
-    xf(0, (trunkH + canopyH * 0.35) * 0.5 - 0.2, 0)
+  const t = new Soup(new THREE.Color(o.bark));
+  const topY = trunkH + canopyH * o.trunkTo;
+  t.tube(
+    [
+      { c: [0, -0.3, 0], r: baseR * 0.135, v: 0.62 },
+      { c: leader(topY), r: baseR * 0.04, v: 1 },
+    ],
+    o.trunkSides,
+    seed
   );
-  return { foliage: merge(foliage), trunk: merge([trunk]), radius: baseR * 0.14 + 0.1, height };
+  for (let k = 0; k < o.stubs; k++) {
+    const a = hash2(seed + k, 61.1) * TAU;
+    const y = trunkH * (0.5 + (0.48 * (k + 0.5)) / o.stubs);
+    const len = baseR * (0.3 + hash2(seed + k, 67.3) * 0.28);
+    t.spike([0, y, 0], [Math.sin(a) * len, y + len * (0.25 - hash2(seed + k, 71.9) * 0.5), Math.cos(a) * len], baseR * 0.028, 0.95, 0.7);
+  }
+  return { foliage: merge([f.geo()]), trunk: merge([t.geo()]), radius: baseR * 0.14 + 0.1, height };
 }
 
-function blobTree(trunkH: number, trunkR: number, trunkColor: number, blobs: [number, number, number, number][], seed: number): PropGeo {
-  const foliage = blobs.map(([x, y, z, r], i) =>
-    part(
-      jitter(new THREE.IcosahedronGeometry(r, 0), r * 0.3, seed + i * 5),
-      grey(0.72 + (y / (trunkH + 2)) * 0.28),
-      xf(x, y, z, 0, i * 1.3, 0, 1, 0.82, 1)
-    )
-  );
-  const trunk = part(new THREE.CylinderGeometry(trunkR * 0.6, trunkR, trunkH, 5, 1), trunkColor, xf(0, trunkH * 0.5 - 0.15, 0, 0, 0, 0.04));
-  return { foliage: merge(foliage), trunk: merge([trunk]), radius: trunkR + 0.08, height: trunkH + 2 };
+const PINE: ConiferLook = { sides: 6, caps: 2, overlap: 1.7, bend: 0.5, asym: 0.22, stubs: 3, ragged: 0.2, trunkSides: 4, trunkTo: 0.3, bark: 0x5a3a24 };
+const FIR: ConiferLook = { sides: 6, caps: 1, overlap: 1.85, bend: 0.3, asym: 0.12, stubs: 2, ragged: 0.2, trunkSides: 4, trunkTo: 0.3, bark: 0x4a3322 };
+// Larch: slim and airy, steep skirts with long uneven hems, the pole showing between them.
+const LARCH: ConiferLook = { sides: 5, caps: 2, overlap: 1.3, bend: 0.4, asym: 0.2, stubs: 1, ragged: 0.42, trunkSides: 4, trunkTo: 0.9, bark: 0x5b4634 };
+
+function coniferOf(kind: 'pine' | 'fir' | 'larch', far: boolean): PropGeo {
+  const look = kind === 'pine' ? PINE : kind === 'fir' ? FIR : LARCH;
+  const o: ConiferLook = far ? { ...look, sides: 5, caps: 1, stubs: 0, trunkSides: 3 } : look;
+  if (kind === 'pine') return conifer(far ? 3 : 4, 2.0, 8.6, 2.4, 0.2, 11, o);
+  if (kind === 'fir') return conifer(far ? 3 : 6, 1.8, 12.5, 1.7, 0.5, 23, o);
+  return conifer(far ? 3 : 5, 1.5, 7.4, 1.8, 0.1, 37, o);
 }
 
-function buildProp(kind: PropKind): PropGeo {
+/** Broadleaf / shrub tree: a forked trunk carrying a few leaf clumps. Blobs are [x, y, z, r]. */
+function blobTree(trunkH: number, trunkR: number, trunkColor: number, blobs: [number, number, number, number][], seed: number, far = false): PropGeo {
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (const [, y, , r] of blobs) {
+    yMin = Math.min(yMin, y - r);
+    yMax = Math.max(yMax, y + r);
+  }
+  const main = blobs[0];
+  const foliage = far
+    ? [
+        // One clump standing in for the crown, shaded over the same height range as the near model.
+        shadeY(
+          part(jitter(new THREE.IcosahedronGeometry(main[3] * 1.22, 0), main[3] * 0.26, seed + 97), 0xffffff, xf(0, (yMin + yMax) * 0.5, 0, 0, 0, 0, 1.08, (yMax - yMin) / (main[3] * 2.5), 1.02)),
+          yMin,
+          yMax,
+          0.6,
+          1
+        ),
+      ]
+    : blobs.map(([x, y, z, r], i) =>
+        blob(r, seed + i * 5, x, y, z, i * 1.3, 1 + hash2(seed, i) * 0.12, 0.8 + hash2(i, seed) * 0.1, 1, 0.8 + 0.2 * clamp((y + r - yMin) / (yMax - yMin), 0, 1))
+      );
+  const t = new Soup(new THREE.Color(trunkColor));
+  const lean = trunkH * 0.05;
+  t.tube(
+    [
+      { c: [0, -0.2, 0], r: trunkR * 1.2, v: 0.5 },
+      { c: [lean, trunkH * 0.45, -lean * 0.5], r: trunkR * 0.85, v: 1 },
+      { c: [main[0], trunkH, main[2]], r: trunkR * 0.5, v: 0.9 },
+    ],
+    far ? 3 : 4,
+    seed
+  );
+  if (!far && blobs.length > 1) {
+    const side = blobs[1];
+    t.spike([lean, trunkH * 0.5, -lean * 0.5], [side[0], side[1], side[2]], trunkR * 0.5, 1, 0.85);
+  }
+  return { foliage: merge(foliage), trunk: merge([t.geo()]), radius: trunkR + 0.08, height: trunkH + 2 };
+}
+
+const BIRCH_BLOBS: [number, number, number, number][] = [
+  [0.15, 4.7, 0.05, 1.3],
+  [-0.85, 3.85, 0.45, 1.0],
+  [0.9, 3.6, -0.4, 0.92],
+  [-0.1, 5.7, -0.1, 0.8],
+];
+const JUNIPER_BLOBS: [number, number, number, number][] = [
+  [0.1, 2.05, 0, 1.15],
+  [0.8, 1.55, 0.3, 0.85],
+  [-0.7, 1.75, -0.4, 0.8],
+];
+
+function buildProp(kind: PropKind, far = false): PropGeo {
   switch (kind) {
     case 'pine':
-      return conifer(4, 2.0, 8.6, 1.5, 0.2, 11);
     case 'fir':
-      return conifer(5, 1.8, 12.5, 1.9, 0.5, 23);
     case 'larch':
-      return conifer(3, 1.5, 7.4, 1.8, 0.1, 37);
+      return coniferOf(kind, far);
     case 'birch':
-      return blobTree(
-        4.4,
-        0.13,
-        0xe9e4d8,
-        [
-          [0.1, 4.6, 0, 1.25],
-          [-0.7, 3.8, 0.4, 0.95],
-          [0.75, 3.7, -0.35, 0.9],
-          [0, 5.5, 0.1, 0.85],
-        ],
-        41
-      );
+      return blobTree(4.4, 0.13, 0xe9e4d8, BIRCH_BLOBS, 41, far);
     case 'juniper':
-      return blobTree(
-        1.5,
-        0.2,
-        0x6b5440,
-        [
-          [0, 2.0, 0, 1.2],
-          [0.75, 1.6, 0.3, 0.85],
-          [-0.65, 1.7, -0.4, 0.8],
-        ],
-        53
-      );
+      return blobTree(1.5, 0.2, 0x6b5440, JUNIPER_BLOBS, 53, far);
     case 'snag': {
-      const wood = 0x8a7a68;
-      const parts = [
-        part(new THREE.CylinderGeometry(0.07, 0.24, 6.2, 5, 1), wood, xf(0, 3.0, 0, 0, 0, 0.05)),
-        part(new THREE.CylinderGeometry(0.03, 0.08, 1.8, 4, 1), wood, xf(0.55, 4.0, 0, 0, 0, -0.95)),
-        part(new THREE.CylinderGeometry(0.03, 0.07, 1.4, 4, 1), wood, xf(-0.4, 4.9, 0.2, 0.3, 0, 0.85)),
-        part(new THREE.CylinderGeometry(0.02, 0.06, 1.1, 4, 1), wood, xf(0.1, 3.1, -0.4, -0.9, 0, 0.1)),
+      // Weathered, broken-topped trunk with a kink and a handful of dead limbs.
+      const t = new Soup(new THREE.Color(0x8a7a68));
+      t.tube(
+        [
+          { c: [0, -0.2, 0], r: 0.25, v: 0.6 },
+          { c: [0.12, 3.0, -0.06], r: 0.15, v: 0.92 },
+          { c: [-0.08, 6.0, 0.1], r: 0.05, v: 1 },
+        ],
+        4,
+        0.4
+      );
+      const limbs: [number, number, number, number][] = [
+        [3.9, 0.3, 1.5, 0.5],
+        [4.8, 2.6, 1.15, 0.6],
+        [3.0, 4.4, 0.95, -0.15],
+        [2.2, 1.5, 0.6, -0.25],
+        [5.3, 5.4, 0.7, 0.7],
+        [4.3, 3.6, 0.85, 0.1],
       ];
-      return { foliage: null, trunk: merge(parts), radius: 0.3, height: 6 };
+      for (const [y, a, len, rise] of limbs) t.spike([0.05, y, 0], [Math.sin(a) * len, y + len * rise, Math.cos(a) * len], 0.045, 0.9, 1);
+      return { foliage: null, trunk: merge([t.geo()]), radius: 0.3, height: 6 };
     }
     case 'bush':
       return {
         foliage: merge([
-          part(jitter(new THREE.IcosahedronGeometry(0.62, 0), 0.2, 61), grey(0.8), xf(0, 0.38, 0, 0, 0, 0, 1, 0.75, 1)),
-          part(jitter(new THREE.IcosahedronGeometry(0.44, 0), 0.16, 67), grey(1), xf(0.48, 0.3, 0.2, 0, 1, 0, 1, 0.75, 1)),
-          part(jitter(new THREE.IcosahedronGeometry(0.38, 0), 0.14, 71), grey(0.9), xf(-0.4, 0.26, -0.25, 0, 2, 0, 1, 0.75, 1)),
+          blob(0.62, 61, 0, 0.36, 0, 0, 1, 0.8, 1, 0.92, 0.3),
+          blob(0.44, 67, 0.5, 0.3, 0.2, 1, 1.05, 0.9, 0.95, 1, 0.3),
+          blob(0.38, 71, -0.42, 0.24, -0.27, 2, 1.1, 0.72, 1, 0.84, 0.3),
         ]),
         trunk: null,
         radius: 0,
         height: 0.9,
       };
-    case 'sage':
-      return {
-        foliage: merge([
-          part(jitter(new THREE.IcosahedronGeometry(0.42, 0), 0.18, 73), grey(0.85), xf(0, 0.22, 0, 0, 0, 0, 1.2, 0.7, 1)),
-          part(jitter(new THREE.IcosahedronGeometry(0.3, 0), 0.14, 79), grey(1), xf(0.3, 0.2, 0.18, 0, 1, 0, 1.1, 0.7, 1)),
-        ]),
-        trunk: null,
-        radius: 0,
-        height: 0.5,
-      };
-    case 'yucca': {
-      const spikes: THREE.BufferGeometry[] = [];
-      for (let i = 0; i < 9; i++) {
-        const a = (i / 9) * Math.PI * 2;
-        const tilt = 0.5 + hash2(i, 3) * 0.6;
-        spikes.push(
-          part(
-            new THREE.ConeGeometry(0.07, 0.85, 3, 1),
-            grey(0.75 + hash2(i, 7) * 0.25),
-            xf(Math.sin(a) * 0.2, 0.36, Math.cos(a) * 0.2, tilt * Math.cos(a), 0, -tilt * Math.sin(a))
-          )
-        );
+    case 'sage': {
+      // Low silvery mound with dry flower stalks standing out of it.
+      const s = new Soup();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * TAU + hash2(i, 31) * 0.9;
+        const d = 0.08 + hash2(i, 37) * 0.2;
+        const h = 0.42 + hash2(i, 41) * 0.3;
+        const bx = Math.sin(a) * d;
+        const bz = Math.cos(a) * d;
+        s.spike([bx, 0.12, bz], [bx * 2.1, h, bz * 2.1], 0.035, 0.55, 1, 3, i);
       }
-      spikes.push(part(new THREE.ConeGeometry(0.06, 0.9, 3, 1), grey(1), xf(0, 0.48, 0)));
-      return { foliage: merge(spikes), trunk: null, radius: 0, height: 0.9 };
+      return { foliage: merge([blob(0.42, 73, 0, 0.17, 0, 0, 1.25, 0.62, 1.05, 0.88, 0.3), s.geo()]), trunk: null, radius: 0, height: 0.5 };
+    }
+    case 'yucca': {
+      // Two rings of blades: a splayed outer rosette and a tighter upright heart.
+      const s = new Soup();
+      for (let i = 0; i < 16; i++) {
+        const inner = i >= 10;
+        const a = (inner ? (i - 10) / 6 : i / 10) * TAU + hash2(i, 3) * 0.5;
+        const tilt = inner ? 0.22 + hash2(i, 5) * 0.25 : 0.7 + hash2(i, 5) * 0.55;
+        const len = inner ? 0.78 + hash2(i, 9) * 0.18 : 0.6 + hash2(i, 9) * 0.3;
+        const bx = Math.sin(a) * 0.06;
+        const bz = Math.cos(a) * 0.06;
+        s.spike([bx, 0.02, bz], [Math.sin(a) * Math.sin(tilt) * len, 0.02 + Math.cos(tilt) * len, Math.cos(a) * Math.sin(tilt) * len], inner ? 0.05 : 0.065, 0.5, inner ? 1 : 0.78 + hash2(i, 7) * 0.2, 3, i);
+      }
+      return { foliage: merge([s.geo()]), trunk: null, radius: 0, height: 0.9 };
     }
     case 'fern': {
-      const fronds: THREE.BufferGeometry[] = [];
+      // Arching fronds: narrow at the crown, broad at the shoulder, tips nodding back down.
+      const s = new Soup();
       for (let i = 0; i < 7; i++) {
-        const a = (i / 7) * Math.PI * 2 + hash2(i, 1) * 0.5;
-        const len = 0.6 + hash2(i, 2) * 0.35;
-        const g = new THREE.BufferGeometry();
-        // Arched frond: two triangles, tip drooping.
-        g.setAttribute(
-          'position',
-          new THREE.Float32BufferAttribute(
-            [0, 0.02, -0.05, 0, 0.02, 0.05, len * 0.6, 0.34, 0.13, 0, 0.02, -0.05, len * 0.6, 0.34, 0.13, len * 0.6, 0.34, -0.13, len * 0.6, 0.34, -0.13, len * 0.6, 0.34, 0.13, len, 0.16, 0],
-            3
-          )
-        );
-        fronds.push(part(g, grey(0.78 + hash2(i, 5) * 0.22), xf(0, 0, 0, 0, a, 0)));
+        const a = (i / 7) * TAU + hash2(i, 1) * 0.6;
+        const len = 0.62 + hash2(i, 2) * 0.4;
+        const lift = 0.3 + hash2(i, 4) * 0.2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const at = (d: number, y: number, w: number): P3 => [ca * d - sa * w, y, sa * d + ca * w];
+        const tipV = 0.82 + hash2(i, 5) * 0.18;
+        const below: P3 = [ca * len * 0.5, -1, sa * len * 0.5];
+        const A = at(0.02, 0.03, -0.035);
+        const B = at(0.02, 0.03, 0.035);
+        const C = at(len * 0.58, lift, 0.15);
+        const D = at(len * 0.58, lift, -0.15);
+        s.tri(A, B, C, below, 0.45, 0.45, tipV * 0.85);
+        s.tri(A, C, D, below, 0.45, tipV * 0.85, tipV * 0.85);
+        s.tri(D, C, at(len, lift * 0.42, 0), below, tipV * 0.85, tipV * 0.85, tipV);
       }
-      return { foliage: merge(fronds), trunk: null, radius: 0, height: 0.4 };
+      return { foliage: merge([s.geo()]), trunk: null, radius: 0, height: 0.4 };
     }
   }
 }
 
-/** Cheap stand-ins for trees the rider never gets close to. */
+/** Cheap stand-ins for trees the rider never gets close to: same recipes, fewer facets. */
 function buildPropFar(kind: PropKind): PropGeo {
-  const full = buildProp(kind);
-  const h = full.height;
-  full.foliage?.dispose();
-  full.trunk?.dispose();
-  if (kind === 'pine' || kind === 'fir' || kind === 'larch') {
-    const r = kind === 'fir' ? 1.75 : kind === 'larch' ? 1.5 : 2.0;
-    const trunkH = kind === 'fir' ? 1.9 : 1.5;
-    const canopy = h - trunkH;
-    return {
-      foliage: merge([
-        part(new THREE.ConeGeometry(r, canopy * 0.66, 5, 1), grey(0.72), xf(0, trunkH + canopy * 0.33, 0)),
-        part(new THREE.ConeGeometry(r * 0.62, canopy * 0.6, 5, 1), grey(0.95), xf(0, trunkH + canopy * 0.7, 0, 0, 0.6)),
-      ]),
-      trunk: merge([part(new THREE.CylinderGeometry(r * 0.08, r * 0.12, trunkH + 0.6, 4, 1), 0x4f3520, xf(0, trunkH * 0.5, 0))]),
-      radius: full.radius,
-      height: h,
-    };
-  }
-  if (kind === 'birch' || kind === 'juniper') {
-    const top = kind === 'birch' ? 4.6 : 1.9;
-    const r = kind === 'birch' ? 1.5 : 1.3;
-    return {
-      foliage: merge([part(jitter(new THREE.IcosahedronGeometry(r, 0), r * 0.3, 97), grey(0.86), xf(0, top, 0, 0, 0, 0, 1, 0.85, 1))]),
-      trunk: merge([part(new THREE.CylinderGeometry(0.09, 0.14, top, 4, 1), kind === 'birch' ? 0xe9e4d8 : 0x6b5440, xf(0, top * 0.5, 0))]),
-      radius: full.radius,
-      height: h,
-    };
-  }
-  return buildProp(kind);
+  return buildProp(kind, true);
 }
 
+/** Angular, bedded rock: a buried dark skirt, a shoulder, and a pale weathered top. */
 function rockGeo(seed: number): THREE.BufferGeometry {
-  const base = seed % 2 === 0 ? new THREE.DodecahedronGeometry(1, 0) : new THREE.IcosahedronGeometry(1, 0);
-  const g = part(jitter(base, 0.42, seed * 13.7), 0xffffff, xf(0, 0.22, 0, 0, 0, 0, 1.15, 0.7, 0.95));
+  const s = new Soup();
+  const n = seed === 2 ? 6 : seed === 1 ? 4 : 5;
+  const tiltA = hash2(seed, 2.2) * TAU;
+  const ring = (level: number, r: number, y: number, tilt: number): P3[] => {
+    const out: P3[] = [];
+    for (let j = 0; j < n; j++) {
+      const a = ((j + (hash2(seed * 3 + level, j + 0.7) - 0.5) * 0.6) / n) * TAU + level * 0.35;
+      const rr = r * (0.8 + hash2(seed * 5 + level, j + 3.3) * 0.4);
+      out.push([Math.sin(a) * rr * 1.15 + level * 0.06, y + Math.cos(a - tiltA) * tilt * r, Math.cos(a) * rr * 0.95]);
+    }
+    return out;
+  };
+  const band = (lo: P3[], hi: P3[], vLo: number, vHi: number, k: number): void => {
+    const mid: P3 = [0, (lo[0][1] + hi[0][1]) / 2, 0];
+    for (let j = 0; j < n; j++) {
+      const j1 = (j + 1) % n;
+      const f = 0.9 + hash2(seed * 7 + k, j + 9.1) * 0.2;
+      s.tri(lo[j], lo[j1], hi[j1], mid, vLo * f, vLo * f, vHi * f);
+      s.tri(lo[j], hi[j1], hi[j], mid, vLo * f, vHi * f, vHi * f);
+    }
+  };
+  const base = ring(0, 1.08, -0.5, 0);
+  const core: P3 = [0, -1, 0];
+  if (seed === 3) {
+    // Slab: one tall band and a faceted, off-centre crest.
+    const top = ring(1, 0.92, 0.5, 0.2);
+    band(base, top, 0.6, 0.92, 0);
+    const peak: P3 = [0.22, 0.88, -0.12];
+    for (let j = 0; j < n; j++) s.tri(top[j], top[(j + 1) % n], peak, core, 0.9, 0.9, 1);
+    s.spike([0.75, -0.2, 0.55], [1.0, 0.42, 0.72], 0.34, 0.5, 0.92, 3, 0.4);
+  } else {
+    const shoulder = ring(1, 1.0, 0.26, 0.1);
+    const top = ring(2, seed === 2 ? 0.66 : 0.6, 0.84, 0.16);
+    // The step in tone between the two bands reads as a bedding plane.
+    band(base, shoulder, 0.6, 0.84, 0);
+    band(shoulder, top, 0.76, 0.97, 1);
+    for (let j = 1; j < n - 1; j++) s.tri(top[0], top[j], top[j + 1], core, 1, 0.96, 1);
+    if (seed === 2) {
+      // A broken-off block leaning on the main mass.
+      const a: P3 = [-1.25, -0.4, 0.5];
+      const b: P3 = [-0.7, -0.4, 1.05];
+      const c: P3 = [-0.55, -0.4, 0.3];
+      const a2: P3 = [-1.05, 0.28, 0.55];
+      const b2: P3 = [-0.72, 0.36, 0.86];
+      const c2: P3 = [-0.62, 0.3, 0.42];
+      const m: P3 = [-0.8, 0, 0.6];
+      const lo = [a, b, c];
+      const hi = [a2, b2, c2];
+      for (let j = 0; j < 3; j++) {
+        const j1 = (j + 1) % 3;
+        s.tri(lo[j], lo[j1], hi[j1], m, 0.5, 0.5, 0.84);
+        s.tri(lo[j], hi[j1], hi[j], m, 0.5, 0.84, 0.84);
+      }
+      s.tri(a2, b2, c2, m, 1);
+    }
+  }
+  const g = s.geo();
   g.computeVertexNormals();
   return g;
 }
@@ -259,11 +505,13 @@ function grassGeo(): THREE.BufferGeometry {
   const col: number[] = [];
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2 + hash2(i, 11) * 0.8;
-    const lean = 0.06 + hash2(i, 13) * 0.12;
-    const h = 0.16 + hash2(i, 17) * 0.16;
-    const w = 0.035;
-    const cx = Math.sin(a) * 0.05;
-    const cz = Math.cos(a) * 0.05;
+    // Two tall seed-head blades over three short ones, so a tuft has a silhouette.
+    const tall = i % 2 === 0 && i < 4;
+    const lean = tall ? 0.05 + hash2(i, 13) * 0.08 : 0.1 + hash2(i, 13) * 0.14;
+    const h = tall ? 0.34 + hash2(i, 17) * 0.12 : 0.15 + hash2(i, 17) * 0.11;
+    const w = tall ? 0.028 : 0.042;
+    const cx = Math.sin(a) * 0.06;
+    const cz = Math.cos(a) * 0.06;
     const px = Math.cos(a) * w;
     const pz = -Math.sin(a) * w;
     const A = [cx - px, 0, cz - pz];
@@ -271,7 +519,9 @@ function grassGeo(): THREE.BufferGeometry {
     const C = [cx + Math.sin(a) * lean, h, cz + Math.cos(a) * lean];
     // Both windings, so blades are visible from either side without back-face lighting artefacts.
     pos.push(...A, ...B, ...C, ...B, ...A, ...C);
-    for (let k = 0; k < 2; k++) col.push(0.62, 0.62, 0.62, 0.62, 0.62, 0.62, 1, 1, 1);
+    const root = 0.56;
+    const tip = tall ? 1 : 0.86;
+    for (let k = 0; k < 2; k++) col.push(root, root, root * 1.04, root, root, root * 1.04, tip, tip, tip);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -284,9 +534,14 @@ function grassGeo(): THREE.BufferGeometry {
 }
 
 function flowerGeo(): THREE.BufferGeometry {
-  const head = part(new THREE.OctahedronGeometry(0.05, 0), 0xffffff, xf(0, 0.25, 0, 0, 0.4, 0, 1, 0.75, 1));
-  const stem = part(new THREE.CylinderGeometry(0.006, 0.009, 0.24, 3, 1), new THREE.Color(0.22, 0.42, 0.16), xf(0, 0.12, 0));
-  return merge([head, stem]);
+  // A main bloom and a lower bud on a forked stem. Stems are baked dark so the instance colour
+  // (the petal colour) leaves them reading as stalks.
+  const s = new Soup();
+  s.spike([0, 0, 0], [0.012, 0.25, 0], 0.011, 0.2, 0.3);
+  s.spike([0.004, 0.09, 0], [0.085, 0.17, 0.03], 0.008, 0.22, 0.3);
+  const head = shadeY(part(new THREE.OctahedronGeometry(0.055, 0), 0xffffff, xf(0.012, 0.26, 0, 0.25, 0.4, 0, 1, 0.6, 1)), 0.225, 0.29, 0.6, 1);
+  const bud = shadeY(part(new THREE.ConeGeometry(0.028, 0.06, 3, 1), 0xffffff, xf(0.09, 0.19, 0.032, 0, 0, -0.5)), 0.16, 0.22, 0.62, 0.95);
+  return merge([head, bud, s.geo()]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -377,7 +632,12 @@ export function buildScenery(
   const foliageMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
   const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true });
   const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, flatShading: true });
-  addWind(foliageMat, 0.02, windMaterials);
+  addWind(foliageMat, 0.02, windMaterials, 0.02);
+  // Trunks lean with their crowns, otherwise a larch's leader slides about inside its foliage.
+  addWind(trunkMat, 0.02, windMaterials);
+  // Knee-high plants need far more sway per metre than a tree does for it to read at all.
+  const lowMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
+  addWind(lowMat, 0.085, windMaterials, 0.06);
 
   const propCache = new Map<string, PropGeo>();
   const propBatches = new Map<string, { foliage: Batch; trunk: Batch }>();
@@ -556,7 +816,7 @@ export function buildScenery(
     const far = key.endsWith(':far');
     const tall = geo.height > 2 && !far;
     if (geo.foliage) {
-      const m = batch.foliage.build(geo.foliage, foliageMat, tall, true);
+      const m = batch.foliage.build(geo.foliage, geo.height > 2 ? foliageMat : lowMat, tall, true);
       if (m) group.add(m);
     }
     if (geo.trunk) {
@@ -583,12 +843,15 @@ export function buildScenery(
 }
 
 /**
- * Cheap vertex-shader sway: displacement grows with height above each instance's base, so trunks
- * stay planted while tips move. Shared `uTime` uniform is driven from the world's update tick.
+ * Cheap vertex-shader wind. Everything leans downwind and rocks about that lean, scaled by height
+ * above the instance's base so roots stay planted; gust fronts roll across the map so neighbours
+ * move together rather than each plant nodding on its own; `flutter` adds a small quick bob to
+ * whatever sticks out from the stem (branch tips, fronds). Shared `uTime` uniform is driven from
+ * the world's update tick.
  */
 export const windUniforms = { uTime: { value: 0 } };
 
-function addWind(mat: THREE.MeshStandardMaterial, strength: number, registry: THREE.Material[]): void {
+function addWind(mat: THREE.MeshStandardMaterial, strength: number, registry: THREE.Material[], flutter = 0): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = windUniforms.uTime;
     shader.vertexShader = shader.vertexShader
@@ -597,11 +860,21 @@ function addWind(mat: THREE.MeshStandardMaterial, strength: number, registry: TH
         '#include <begin_vertex>',
         `#include <begin_vertex>
         #ifdef USE_INSTANCING
-          vec3 wBase = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+          vec3 wBase = instanceMatrix[3].xyz;
+          vec3 wUp = instanceMatrix[1].xyz;
+          float wS2 = max(dot(wUp, wUp), 0.0001);
+          float wS = sqrt(wS2);
           float wPhase = wBase.x * 0.21 + wBase.z * 0.17;
-          float wAmt = ${strength.toFixed(3)} * max(0.0, position.y) ;
-          transformed.x += sin(uTime * 1.7 + wPhase) * wAmt;
-          transformed.z += cos(uTime * 1.3 + wPhase * 1.3) * wAmt * 0.7;
+          float wGust = 0.62 + 0.38 * sin(uTime * 0.9 - wBase.x * 0.19 - wBase.z * 0.12)
+            * (0.6 + 0.4 * sin(uTime * 0.23 + wBase.x * 0.031 - wBase.z * 0.043));
+          float wAmt = ${strength.toFixed(3)} * max(0.0, position.y) * wS * wGust;
+          float wAlong = 0.4 + 0.8 * sin(uTime * 1.7 + wPhase);
+          float wAcross = 0.5 * cos(uTime * 1.3 + wPhase * 1.3);
+          // World-space push (prevailing wind runs roughly +x), so yawed instances agree on it.
+          vec3 wOff = vec3(0.86 * wAlong - 0.5 * wAcross, 0.0, 0.5 * wAlong + 0.86 * wAcross) * wAmt;
+          wOff.y += sin(uTime * 4.1 + wPhase * 2.0 + position.x * 3.1 + position.z * 2.3 + position.y * 1.7)
+            * ${flutter.toFixed(3)} * length(position.xz) * wS * wGust;
+          transformed += vec3(dot(instanceMatrix[0].xyz, wOff), dot(wUp, wOff), dot(instanceMatrix[2].xyz, wOff)) / wS2;
         #endif`
       );
   };

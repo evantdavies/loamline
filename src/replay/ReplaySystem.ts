@@ -48,6 +48,8 @@ export class ReplayRecorder {
       wsf: r2(s.weightShift),
       pc: r2(s.pedalCadence),
       ct: s.crashed ? r2(s.crashTimer) : 0,
+      sp: r2(s.spinAngle),
+      nh: r2(s.noHandAmount),
     });
   }
 
@@ -131,6 +133,8 @@ export function interpolateReplayFrame(frames: ReplayFrame[], time: number, out:
   out.barspinAngle = lerp(a.bs, b.bs);
   out.whipAngle = lerp(a.whip, b.whip);
   out.tabletopAmount = lerp(a.tt, b.tt);
+  out.spinAngle = Math.abs((b.sp ?? 0) - (a.sp ?? 0)) > 3 ? (a.sp ?? 0) : lerp(a.sp ?? 0, b.sp ?? 0);
+  out.noHandAmount = lerp(a.nh ?? 0, b.nh ?? 0);
   out.crouchAmount = lerp(a.crouch, b.crouch);
   out.speed = lerp(a.spd, b.spd);
   out.grounded = a.gnd;
@@ -143,6 +147,8 @@ export function interpolateReplayFrame(frames: ReplayFrame[], time: number, out:
   out.manualActive = a.pm === 1;
   out.stoppieActive = a.pm === 2;
   out.airTime = a.gnd ? 0 : 0.5;
+  out.vx = Math.sin(out.yaw) * out.speed;
+  out.vz = Math.cos(out.yaw) * out.speed;
 }
 
 function applyFrame(f: ReplayFrame, out: BikePhysicsState): void {
@@ -160,6 +166,8 @@ function applyFrame(f: ReplayFrame, out: BikePhysicsState): void {
   out.barspinAngle = f.bs;
   out.whipAngle = f.whip;
   out.tabletopAmount = f.tt;
+  out.spinAngle = f.sp ?? 0;
+  out.noHandAmount = f.nh ?? 0;
   out.crouchAmount = f.crouch;
   out.speed = f.spd;
   out.grounded = f.gnd;
@@ -169,4 +177,6 @@ function applyFrame(f: ReplayFrame, out: BikePhysicsState): void {
   out.crankAngle = f.ca ?? 0;
   out.weightShift = f.wsf ?? 0;
   out.pedalCadence = f.pc ?? 0;
+  out.vx = Math.sin(out.yaw) * out.speed;
+  out.vz = Math.cos(out.yaw) * out.speed;
 }

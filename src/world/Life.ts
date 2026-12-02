@@ -344,3 +344,176 @@ export class Birds {
     }
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Course tape: poles and fluttering tape round the outside of every proper corner, the way a
+// race course is marked. Close, repeating objects are also what makes speed readable.
+// ---------------------------------------------------------------------------------------------
+
+export function buildCourseTape(
+  group: THREE.Group,
+  trail: Trail,
+  theme: ZoneTheme,
+  groundAt: (x: number, z: number) => number,
+  glow: boolean
+): void {
+  const parts: THREE.BufferGeometry[] = [];
+  const tapePos: number[] = [];
+  const tapeCol: number[] = [];
+  const accent = new THREE.Color(theme.accent);
+  const white = new THREE.Color(0xf4f1ea);
+  const SPACING = 3.6;
+  const finishS = trail.markers.find((m) => m.kind === 'finish')?.s ?? trail.length;
+
+  let run: { x: number; y: number; z: number }[] = [];
+  const flush = (): void => {
+    if (run.length >= 3) {
+      for (let i = 0; i < run.length; i++) {
+        const p = run[i];
+        parts.push(part(new THREE.CylinderGeometry(0.028, 0.034, 1.25, 5), 0x2b2e33, mat4(p.x, p.y + 0.55, p.z)));
+        if (i === 0) continue;
+        const q = run[i - 1];
+        // Two bands of tape, sagging a little between the poles.
+        for (const [h, w] of [[1.05, 0.085], [0.62, 0.06]] as const) {
+          const c = (i + (h > 1 ? 0 : 1)) % 2 === 0 ? accent : white;
+          const mx = (p.x + q.x) / 2;
+          const mz = (p.z + q.z) / 2;
+          const my = (p.y + q.y) / 2 + h - 0.07;
+          const quad = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): void => {
+            tapePos.push(ax, ay + w, az, ax, ay - w, az, bx, by + w, bz, bx, by + w, bz, ax, ay - w, az, bx, by - w, bz);
+            for (let k = 0; k < 6; k++) tapeCol.push(c.r, c.g, c.b);
+          };
+          quad(q.x, q.y + h, q.z, mx, my, mz);
+          quad(mx, my, mz, p.x, p.y + h, p.z);
+        }
+      }
+    }
+    run = [];
+  };
+
+  for (let s = 20; s < finishS - 14; s += SPACING) {
+    const pose = trail.poseAt(s);
+    const k = trail.pts[pose.i].curv;
+    // Skip timber: the tape would hang in mid-air beside a bridge.
+    const onWood = trail.markers.some((m) => (m.kind === 'bridge' || m.kind === 'kicker') && Math.abs(m.s - s) < m.data.len / 2 + 3);
+    if (Math.abs(k) < 0.028 || onWood) {
+      flush();
+      continue;
+    }
+    const lat = Math.sign(k) * (pose.halfW + 1.9);
+    const x = pose.x + pose.rx * lat;
+    const z = pose.z + pose.rz * lat;
+    run.push({ x, y: groundAt(x, z), z });
+  }
+  flush();
+  if (parts.length === 0) return;
+
+  const poles = new THREE.Mesh(merge(parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true }));
+  poles.castShadow = true;
+  group.add(poles);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(tapePos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(tapeCol, 3));
+  geo.computeVertexNormals();
+  const tapeMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.7,
+    side: THREE.DoubleSide,
+    flatShading: true,
+    emissive: glow ? theme.accent : 0x000000,
+    emissiveIntensity: glow ? 0.5 : 0,
+  });
+  group.add(new THREE.Mesh(geo, tapeMat));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Night furniture: lantern posts down both sides of the trail, each with a pool of warm light
+// painted onto the ground under it. (Real lights would cost far too much; nobody can tell.)
+// ---------------------------------------------------------------------------------------------
+
+export function buildLanterns(
+  group: THREE.Group,
+  trail: Trail,
+  color: number,
+  groundAt: (x: number, z: number) => number
+): void {
+  const postParts: THREE.BufferGeometry[] = [];
+  const lampParts: THREE.BufferGeometry[] = [];
+  const poolPos: number[] = [];
+  const poolCol: number[] = [];
+  const warm = new THREE.Color(color);
+  const SPACING = 11;
+  let n = 0;
+  for (let s = 8; s < trail.length - 6; s += SPACING) {
+    const pose = trail.poseAt(s);
+    const side = n++ % 2 === 0 ? 1 : -1;
+    const lat = side * (pose.halfW + 1.25);
+    const x = pose.x + pose.rx * lat;
+    const z = pose.z + pose.rz * lat;
+    const y = groundAt(x, z);
+    const H = 2.3;
+    postParts.push(part(new THREE.CylinderGeometry(0.035, 0.05, H, 5), 0x2a2622, mat4(x, y + H / 2, z)));
+    // The arm reaches in over the trail edge.
+    const ax = x - pose.rx * side * 0.28;
+    const az = z - pose.rz * side * 0.28;
+    postParts.push(part(new THREE.BoxGeometry(0.04, 0.04, 0.62), 0x2a2622, mat4(ax, y + H - 0.04, az, 0, pose.yaw + Math.PI / 2, 0)));
+    const lx = x - pose.rx * side * 0.55;
+    const lz = z - pose.rz * side * 0.55;
+    lampParts.push(part(new THREE.BoxGeometry(0.2, 0.26, 0.2), 0xffffff, mat4(lx, y + H - 0.22, lz, 0, pose.yaw, 0)));
+
+    // Light pool: a soft disc draped over whatever is underneath.
+    const R = 5.2;
+    const RINGS = [0, 0.45, 1];
+    const SEG = 14;
+    const pt = (ri: number, a: number): [number, number, number, number] => {
+      const r = R * RINGS[ri];
+      const px = lx + Math.cos(a) * r;
+      const pz = lz + Math.sin(a) * r;
+      const fall = ri === 0 ? 0.62 : ri === 1 ? 0.3 : 0;
+      return [px, groundAt(px, pz) + 0.09, pz, fall];
+    };
+    const push = (p: [number, number, number, number]): void => {
+      poolPos.push(p[0], p[1], p[2]);
+      poolCol.push(warm.r * p[3], warm.g * p[3], warm.b * p[3]);
+    };
+    for (let i = 0; i < SEG; i++) {
+      const a0 = (i / SEG) * Math.PI * 2;
+      const a1 = ((i + 1) / SEG) * Math.PI * 2;
+      const c = pt(0, 0);
+      const m0 = pt(1, a0);
+      const m1 = pt(1, a1);
+      const o0 = pt(2, a0);
+      const o1 = pt(2, a1);
+      push(c), push(m1), push(m0);
+      push(m0), push(m1), push(o1);
+      push(m0), push(o1), push(o0);
+    }
+  }
+  if (postParts.length === 0) return;
+
+  const posts = new THREE.Mesh(merge(postParts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true }));
+  group.add(posts);
+  // Over-bright so the bloom pass turns each lamp into a glow.
+  const lamps = new THREE.Mesh(merge(lampParts), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(3.2), fog: false }));
+  group.add(lamps);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(poolPos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(poolCol, 3));
+  const pools = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+      side: THREE.DoubleSide,
+    })
+  );
+  pools.renderOrder = 3;
+  group.add(pools);
+}

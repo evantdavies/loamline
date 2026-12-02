@@ -1,0 +1,132 @@
+import type { ZoneId } from '../types';
+import { TrailBuilder } from './Trail';
+import type { Trail } from './Trail';
+
+/** Additional trail scripts, merged into ZONE_DESIGNS at load. Same shape as the entries in Zones.ts. */
+export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: number; build: () => Trail }>> = {
+  // -------------------------------------------------------------------------------------------
+  // HEADLAND — fast cliff-top flow above the sea: long exposed traverses, linked berms, a gap.
+  // -------------------------------------------------------------------------------------------
+  headland: {
+    theme: 'coast',
+    seed: 97,
+    build: () => {
+      const t = new TrailBuilder({ y: 116, heading: 0, width: 4.2 });
+      t.seg(12, { grade: -0.01 });
+      t.seg(26, { grade: -0.2 }); // roll-in
+      t.seg(44, { grade: -0.07, sideSlope: 0.28 }); // first cliff traverse
+      t.rollers(3, 0.45, 9, { grade: -0.04 });
+      t.seg(10, { grade: -0.06 });
+      t.seg(32, { turn: 85, grade: -0.06, sideSlope: 0.2 });
+      t.mark('token', { label: 'Clifftop Berm', lat: 1.8, up: 1.9, at: -16 });
+      t.seg(14, { grade: -0.07, sideSlope: 0 });
+      t.seg(30, { turn: -110, grade: -0.06 }); // linked berms
+      t.seg(12, { grade: -0.07 });
+      t.seg(28, { turn: 80, grade: -0.06 });
+      t.seg(18, { grade: -0.08 });
+      t.table(1.7, { lip: 28, deck: 4.8, grade: -0.04 });
+      t.mark('token', { label: 'Gull Table', lat: 0, up: 3.4, at: -9 });
+      t.seg(24, { grade: -0.07 });
+      t.checkpoint('Split 1');
+      t.seg(40, { grade: -0.07, sideSlope: -0.3 }); // exposed traverse
+      t.ledge(1.3, { grade: -0.02, buildLen: 9 }); // step-down
+      t.seg(22, { grade: -0.17 });
+      t.seg(32, { turn: -130, grade: -0.06, sideSlope: -0.15 });
+      t.seg(12, { grade: -0.05, sideSlope: 0 });
+      t.bridge(34, 1.5, { grade: -0.04, deck: 3.0 });
+      t.mark('token', { label: 'Zawn Bridge', lat: 0, up: 3.0, at: -17 });
+      t.seg(16, { grade: -0.08 });
+      t.rollers(4, 0.5, 9.5, { grade: -0.04 });
+      t.seg(8, { grade: -0.06 });
+      t.seg(30, { turn: 115, grade: -0.06 });
+      t.seg(18, { grade: -0.08 });
+      t.double(2.0, 6.2, { lip: 30, grade: -0.05 });
+      t.mark('token', { label: 'Blowhole Gap', lat: 0, up: 3.9, at: -9 });
+      t.seg(24, { grade: -0.06 });
+      t.checkpoint('Split 2');
+      t.seg(36, { grade: -0.07, sideSlope: 0.26 }); // last traverse
+      t.seg(30, { turn: -100, grade: -0.06, sideSlope: 0.12 });
+      t.seg(14, { grade: -0.08, sideSlope: 0 });
+      t.ledge(1.6, { grade: -0.02, buildLen: 10 }); // second step-down
+      t.seg(24, { grade: -0.2 });
+      t.seg(14, { grade: -0.04 });
+      t.seg(28, { turn: 90, grade: -0.06 });
+      t.mark('token', { label: 'Lookout Corner', lat: 1.8, up: 1.9, at: -14 });
+      t.seg(18, { grade: -0.09 });
+      t.table(2.2, { lip: 30, deck: 5.8, grade: -0.04 });
+      t.seg(26, { grade: -0.05 });
+      t.seg(24, { turn: -50, grade: -0.04 });
+      t.seg(26, { grade: -0.02, width: 7 });
+      t.finish();
+      t.seg(40, { grade: 0.0, width: 9 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
+  // WHITEOUT — technical snowbound forest descent: drops, rock gardens, roots, timber and ice.
+  // -------------------------------------------------------------------------------------------
+  whiteout: {
+    theme: 'winter',
+    seed: 113,
+    build: () => {
+      const t = new TrailBuilder({ y: 122, heading: 0, width: 3.4 });
+      t.seg(12, { grade: -0.01 });
+      t.seg(24, { grade: -0.18, sideSlope: 0.1 });
+      t.roots(14, 0.08, { grade: -0.07 });
+      t.seg(26, { turn: -85, grade: -0.07, sideSlope: -0.18 });
+      t.seg(12, { grade: -0.06 });
+      t.ledge(1.2, { grade: -0.02, buildLen: 8 });
+      t.seg(22, { grade: -0.16 });
+      t.rocks(20, 0.15, { grade: -0.1 });
+      t.mark('token', { label: 'Rime Garden', lat: 1.1, up: 1.4, at: -10 });
+      t.seg(12, { grade: -0.06 });
+      t.seg(28, { turn: 125, grade: -0.07, sideSlope: 0.2 });
+      t.mark('token', { label: 'Cornice Berm', lat: 1.6, up: 1.9, at: -14 });
+      t.seg(12, { grade: -0.05 });
+      t.bridge(30, 1.5, { grade: -0.05, deck: 2.8 });
+      t.mark('token', { label: 'Frozen Beck', lat: 0, up: 3.0, at: -15 });
+      t.seg(12, { grade: -0.08 });
+      t.checkpoint('Split 1');
+      t.seg(26, { turn: -100, grade: -0.07, sideSlope: -0.2 });
+      t.seg(12, { grade: -0.08 });
+      t.woodKicker(5.6, 28, { grade: -0.03, deck: 3.2 });
+      t.mark('token', { label: 'Powder Shot', lat: 0, up: 4.0, at: 3.5 });
+      t.seg(4.0, { grade: -0.06 });
+      t.mound(1.5, { grade: -0.05, land: 27 });
+      t.seg(16, { grade: -0.07 });
+      t.roots(16, 0.09, { grade: -0.08 });
+      t.log(0.3);
+      t.seg(14, { grade: -0.06 });
+      t.seg(28, { turn: 110, grade: -0.07, sideSlope: 0.2 });
+      t.seg(10, { grade: -0.06 });
+      t.rollers(3, 0.45, 8, { grade: -0.04 });
+      t.seg(10, { grade: -0.08 });
+      t.ledge(1.8, { grade: -0.02, buildLen: 10 });
+      t.seg(24, { grade: -0.2 });
+      t.seg(14, { grade: -0.04 });
+      t.checkpoint('Split 2');
+      t.seg(28, { turn: -120, grade: -0.07, sideSlope: -0.18 });
+      t.rocks(20, 0.17, { grade: -0.11 });
+      t.seg(12, { grade: -0.05 });
+      t.bridge(22, 1.8, { grade: -0.02, deck: 2.9, rampIn: 10, rampOut: 0 }); // ride off the end
+      t.seg(22, { grade: -0.16 });
+      t.seg(26, { turn: 95, grade: -0.07, sideSlope: 0.16 });
+      t.seg(14, { grade: -0.08 });
+      t.table(1.8, { lip: 28, deck: 5, grade: -0.04 });
+      t.mark('token', { label: 'Last Drift', lat: 0, up: 3.5, at: -9 });
+      t.seg(18, { grade: -0.07 });
+      t.seg(22, { turn: -75, grade: -0.07, sideSlope: -0.14 }); // tight S-berms
+      t.seg(10, { grade: -0.06 });
+      t.seg(22, { turn: 70, grade: -0.07, sideSlope: 0.14 });
+      t.seg(10, { grade: -0.06 });
+      t.mud(16, { grade: -0.03 }); // slush
+      t.seg(10, { grade: -0.07 });
+      t.seg(24, { turn: -60, grade: -0.05, sideSlope: 0 });
+      t.seg(24, { grade: -0.02, width: 6.5 });
+      t.finish();
+      t.seg(38, { grade: 0.0, width: 8 });
+      return t.build();
+    },
+  },
+};

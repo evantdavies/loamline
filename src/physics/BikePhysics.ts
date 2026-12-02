@@ -88,6 +88,15 @@ export class BikePhysics {
   private travel = 0;
   private landSlope = 0;
   private barspinBuffer = 0;
+  private spinVel = 0;
+  private spinDir = 0;
+  private spinHold = 0;
+  private spinNeedRelease = false;
+  private spinKeysTime = 0;
+  private spinsThisAir = 0;
+  private noHandTime = 0;
+  private noHandAwarded = false;
+  private flipCommitted = false;
 
   constructor(spec: BikeSpec, callbacks: PhysicsCallbacks) {
     this.spec = spec;
@@ -143,6 +152,8 @@ export class BikePhysics {
       tabletopAmount: 0,
       flipAccumulator: 0,
       spinAccumulator: 0,
+      spinAngle: 0,
+      noHandAmount: 0,
       mudSplashIntensity: 0,
       skidding: false,
       pumping: false,
@@ -179,6 +190,7 @@ export class BikePhysics {
     this.airStartY = y;
     this.airFromHop = false;
     this.barspinDoneInAir = false;
+    this.barspinBuffer = 0;
     this.whipAwardedInAir = false;
     this.tabletopTime = 0;
     this.tabletopAwarded = false;
@@ -212,6 +224,9 @@ export class BikePhysics {
 
     // Rider body targets shared by ground and air.
     s.leanAngle += (input.lean - s.leanAngle) * Math.min(1, dt * 10);
+    // How long the spin combination (steer + lean the same way) has been held, on the ground too.
+    const comboHeld = Math.abs(input.steer) > 0.6 && Math.abs(input.lean) > 0.6 && input.steer * input.lean > 0;
+    this.spinKeysTime = comboHeld ? this.spinKeysTime + dt : 0;
     const autoBack = s.grounded && input.pitch === 0 ? -0.35 * input.brake * smooth(3, 9, s.speed) : 0;
     s.weightShift += (clamp(-input.pitch + autoBack, -1, 1) - s.weightShift) * Math.min(1, dt * 9);
     s.brakeInput += (input.brake - s.brakeInput) * Math.min(1, dt * 18);
@@ -647,6 +662,7 @@ export class BikePhysics {
     s.roll += (leanTarget - s.roll) * Math.min(1, dt * 10);
     s.whipAngle *= Math.exp(-12 * dt);
     s.tabletopAmount *= Math.exp(-12 * dt);
+    s.noHandAmount *= Math.exp(-14 * dt);
 
     s.frontGrounded = this.mode !== 'rear';
     s.rearGrounded = this.mode !== 'front';
@@ -697,6 +713,17 @@ export class BikePhysics {
     s.airPeakHeight = 0;
     s.flipAccumulator = 0;
     s.spinAccumulator = 0;
+    s.spinAngle = 0;
+    this.spinVel = 0;
+    this.spinDir = 0;
+    this.spinHold = 0;
+    // Steering and leaning through a corner must not turn into a spin if the bike leaves the ground
+    // mid-turn. Throwing it just before the lip is fine; having held it for a while is cornering.
+    this.spinNeedRelease = this.spinKeysTime > 0.35;
+    this.spinsThisAir = 0;
+    this.noHandTime = 0;
+    this.noHandAwarded = false;
+    this.flipCommitted = false;
     s.balance = 0;
     this.airStartY = s.y;
     this.airMaxY = s.y;
@@ -704,6 +731,7 @@ export class BikePhysics {
     this.supportValid = false;
     this.landSlope = s.groundPitch;
     this.barspinDoneInAir = false;
+    this.barspinBuffer = 0;
     this.whipAwardedInAir = false;
     this.tabletopTime = 0;
     this.tabletopAwarded = false;
@@ -735,9 +763,16 @@ export class BikePhysics {
     s.crouchAmount += ((input.hopHeld ? 0.4 : 0) - s.crouchAmount) * Math.min(1, dt * 8);
 
     // ---- rotation -------------------------------------------------------------------------------
-    if (Math.abs(input.pitch) > 0.08) {
+    // Flips need room. On a small air (a hop, a roller) leaning only tilts the bike a little, so a
+    // manual held over a log comes down on the back wheel instead of going over backwards.
+    const fallTime = (s.vy + Math.sqrt(Math.max(0, s.vy * s.vy + 2 * GRAVITY * Math.max(0, s.y - s.groundHeightBelow)))) / GRAVITY;
+    if (s.airTime + fallTime > (this.airFromHop ? 1.0 : 0.5)) this.flipCommitted = true;
+    if (Math.abs(input.pitch) > 0.08 && this.flipCommitted) {
       const rate = 7.0 * spec.agility;
       this.pitchVel += (input.pitch * rate - this.pitchVel) * Math.min(1, dt * 9);
+    } else if (Math.abs(input.pitch) > 0.08) {
+      const err = wrapPi(this.landSlope * 0.8 + input.pitch * 0.4 - s.pitch);
+      this.pitchVel += (clamp(err * 6, -3.2, 3.2) - this.pitchVel) * Math.min(1, dt * 7);
     } else {
       // Hands off: the rider matches the bike to the ground coming up underneath (with a little of
       // the flight path mixed in), so a jump taken at the right speed lands itself.
@@ -760,7 +795,8 @@ export class BikePhysics {
     }
 
     // Small heading trim; the flight path itself cannot change.
-    this.yawRate += (input.steer * 0.75 - this.yawRate) * Math.min(1, dt * 6);
+    const spinning = this.spinDir !== 0 || this.spinHold > 0;
+    this.yawRate += ((spinning ? 0 : input.steer * 0.75) - this.yawRate) * Math.min(1, dt * 6);
     s.yaw += this.yawRate * dt;
     s.steerAngle += (input.steer * 0.4 - s.steerAngle) * Math.min(1, dt * 10);
 
@@ -785,6 +821,60 @@ export class BikePhysics {
     }
     const rollTarget = -s.leanAngle * 0.5 - input.steer * 0.18;
     s.roll += (rollTarget - s.roll) * Math.min(1, dt * 7);
+
+    // Spins: steer and lean hard the same way and the whip keeps going, all the way round. Once
+    // thrown, a spin always carries on to the full turn.
+    const spinKeys = Math.abs(input.steer) > 0.6 && Math.abs(input.lean) > 0.6 && input.steer * input.lean > 0;
+    const wantSpin = spinKeys && s.airTime > 0.04;
+    this.spinHold = wantSpin ? this.spinHold + dt : 0;
+    if (!spinKeys) this.spinNeedRelease = false;
+    // Like flips, spins only start when there is enough air left to get round.
+    if (this.spinDir === 0 && !this.spinNeedRelease && this.spinHold > 0.07) {
+      // Time until touchdown, measured against the ground where the bike will actually come down.
+      const fall = (h: number): number => (s.vy + Math.sqrt(Math.max(0, s.vy * s.vy + 2 * GRAVITY * Math.max(0, h)))) / GRAVITY;
+      let airLeft = fall(above);
+      for (let i = 0; i < 2; i++) {
+        const g = world.sampleGround(s.x + s.vx * airLeft, s.z + s.vz * airLeft, s.y + 0.5);
+        airLeft = fall(s.y - g.height);
+      }
+      // 1.12: the spin takes a moment to wind up and eases into the last few degrees.
+      if (airLeft > (Math.PI * 2 * 1.12) / (8.4 * spec.agility)) this.spinDir = Math.sign(input.lean);
+    }
+    if (this.spinDir !== 0) {
+      const TAU = Math.PI * 2;
+      const rate = 8.4 * spec.agility;
+      const turns = (s.spinAngle * this.spinDir) / TAU;
+      const remaining = (Math.floor(turns + 1e-4) + 1 - turns) * TAU;
+      const target = clamp(remaining * 16, 3.2, rate);
+      this.spinVel += (target - this.spinVel) * Math.min(1, dt * 22);
+      const stepAngle = this.spinVel * dt;
+      if (stepAngle >= remaining) {
+        // Round and square again. Let go and throw it again for a 720.
+        s.spinAngle = 0;
+        this.spinVel = 0;
+        this.spinDir = 0;
+        this.spinNeedRelease = true;
+        this.spinsThisAir += 1;
+        this.awardSpin();
+      } else {
+        s.spinAngle += this.spinDir * stepAngle;
+      }
+    }
+    if (this.spinDir !== 0) {
+      // The whole bike is turning: no separate whip on top of it.
+      s.whipAngle += (0 - s.whipAngle) * Math.min(1, dt * 10);
+    }
+
+    // No-hander: let go of the bars for as long as you dare.
+    const nhTarget = input.noHandHeld && above > 0.7 && s.airTime > 0.1 && !s.barspinActive ? 1 : 0;
+    s.noHandAmount += (nhTarget - s.noHandAmount) * Math.min(1, dt * (nhTarget ? 11 : 14));
+    if (s.noHandAmount > 0.7) {
+      this.noHandTime += dt;
+      if (!this.noHandAwarded && this.noHandTime > 0.28) {
+        this.noHandAwarded = true;
+        this.cb.onTrick('NO-HANDER', 380, '#c084fc');
+      }
+    }
 
     if (input.barspinPressed) this.barspinBuffer = 0.3;
     else if (this.barspinBuffer > 0) this.barspinBuffer -= dt;
@@ -915,7 +1005,13 @@ export class BikePhysics {
     s.pivotMode = this.mode === 'rear' ? 'rear' : this.mode === 'front' ? 'front' : 'center';
     this.ext = s.y;
 
-    if (!real) return;
+    if (!real) {
+      // A wheel clipped something straight after take-off: no landing to judge, but no spin either.
+      s.spinAngle = 0;
+      this.spinDir = 0;
+      this.spinVel = 0;
+      return;
+    }
 
     // ---- how did that go? ---------------------------------------------------------------------
     const hardLimit = 12.5 + stab * 2.2;
@@ -931,12 +1027,18 @@ export class BikePhysics {
       this.triggerCrash('Looped out');
       return;
     }
-    const sideways = Math.abs(s.whipAngle) + Math.abs(this.slip) / Math.max(4, along) + s.tabletopAmount * 0.9;
+    // A spin that is not finished lands as sideways as it still is.
+    const spinLeft = Math.abs(wrapPi(s.spinAngle));
+    s.whipAngle = clamp(s.whipAngle + wrapPi(s.spinAngle), -1.4, 1.4);
+    s.spinAngle = 0;
+    this.spinDir = 0;
+    this.spinVel = 0;
+    const sideways = Math.abs(s.whipAngle) + spinLeft * 0.4 + Math.abs(this.slip) / Math.max(4, along) + s.tabletopAmount * 0.9;
     if (sideways > 0.78 && into > 2.5) {
       this.triggerCrash('Landed sideways');
       return;
     }
-    if (s.barspinActive) {
+    if (s.barspinActive || s.noHandAmount > 0.4) {
       this.triggerCrash('Hands not on the bars');
       return;
     }
@@ -1010,6 +1112,11 @@ export class BikePhysics {
     s.balance = 0;
   }
 
+  private awardSpin(): void {
+    const n = this.spinsThisAir;
+    this.cb.onTrick(n >= 3 ? '1080' : n === 2 ? '720' : '360', 450 + n * 250, '#22d3ee');
+  }
+
   public triggerCrash(reason: string): void {
     const s = this.state;
     if (s.crashed) return;
@@ -1027,6 +1134,10 @@ export class BikePhysics {
     s.crashTimer = 0;
     s.barspinActive = false;
     s.barspinAngle = 0;
+    s.spinAngle = 0;
+    s.noHandAmount = 0;
+    this.spinDir = 0;
+    this.spinVel = 0;
     s.manualActive = false;
     s.stoppieActive = false;
     s.manualTime = 0;

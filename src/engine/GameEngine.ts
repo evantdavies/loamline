@@ -111,6 +111,7 @@ export class GameEngine {
   private camera: THREE.PerspectiveCamera;
   private sunLight: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
+  private headLamp: THREE.SpotLight;
   private sky: Sky;
   private post: PostFx;
   private sunDir = new THREE.Vector3(0.4, 0.6, 0.4);
@@ -125,6 +126,11 @@ export class GameEngine {
   private rafId = 0;
   private lastFrameTime = 0;
   private physicsAccum = 0;
+  private pendHop = false;
+  private pendHopCharge = 0;
+  private pendBarspin = false;
+  private pendingStart = 0;
+  private lastQualityAvg = 0;
   private worldTime = 0;
   private nextPopupId = 1;
   private nextToastId = 1;
@@ -204,6 +210,12 @@ export class GameEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
+    // Bar-mounted lamp for night rides.
+    this.headLamp = new THREE.SpotLight(0xfff0d2, 30, 80, 0.6, 0.9, 1.15);
+    this.headLamp.visible = false;
+    this.scene.add(this.headLamp);
+    this.scene.add(this.headLamp.target);
+
     const spec = this.getActiveBikeSpec();
     this.activeWheelbase = spec.wheelbase;
     const upgrades = getBikeUpgrades(this.profile, this.profile.selectedBikeId);
@@ -269,6 +281,8 @@ export class GameEngine {
       backflips: 0,
       frontflips: 0,
       tabletops: 0,
+      spins: 0,
+      noHanders: 0,
       pumpBoosts: 0,
       cleanLandings: 0,
       dropStomps: 0,
@@ -339,7 +353,9 @@ export class GameEngine {
     this.hemi.groundColor.setHex(th.hemiGround);
     this.hemi.intensity = th.hemiIntensity;
     this.renderer.toneMappingExposure = th.exposure;
-    this.sound.setAmbience(th.ambience.wind, th.ambience.tone, th.ambience.birdsong);
+    this.headLamp.visible = !!th.night;
+    if (th.night) this.headLamp.color.setHex(th.night.lamp);
+    this.sound.setAmbience(th.ambience.wind, th.ambience.tone, th.ambience.birdsong, !!th.night);
   }
 
   private positionBikeAtSpawn(): void {
@@ -358,10 +374,14 @@ export class GameEngine {
       return;
     }
     this.callbacks.onLoading?.(getZoneMeta(zoneId));
-    window.setTimeout(() => this.beginZone(zoneId), 60);
+    window.clearTimeout(this.pendingStart);
+    this.pendingStart = window.setTimeout(() => this.beginZone(zoneId), 60);
   }
 
   private beginZone(zoneId: ZoneId): void {
+    this.wrongWayTimer = 0;
+    this.pendHop = false;
+    this.pendBarspin = false;
     this.camera.clearViewOffset();
     this.qualityHold = 2.5;
     this.loadZoneWorld(zoneId);
@@ -401,6 +421,7 @@ export class GameEngine {
 
   /** Rewind to a safe, rolling start a little way back up the trail. */
   public respawnAtCheckpoint(): void {
+    this.wrongWayTimer = 0;
     if (!this.world) return;
     const trail = this.world.trail;
     let s = Math.max(3, this.lastSafeS);
@@ -564,6 +585,8 @@ export class GameEngine {
     if (name === 'BACKFLIP') this.runStats.backflips += 1;
     if (name === 'FRONTFLIP') this.runStats.frontflips += 1;
     if (name === 'TABLETOP') this.runStats.tabletops += 1;
+    if (name === '360' || name === '720' || name === '1080') this.runStats.spins += 1;
+    if (name === 'NO-HANDER') this.runStats.noHanders += 1;
     this.addComboTrick(name, points, color);
   }
 
@@ -597,8 +620,11 @@ export class GameEngine {
   ): void {
     const s = this.physics.state;
     this.sound.playLanding(impactSpeed / 12, s.surface);
+    // The crowd likes a big one landed well.
+    if (airHeight > 2.2 && quality !== 'sketchy') this.sound.playCheer(Math.min(0.8, airHeight / 6));
     this.camShake = Math.max(this.camShake, Math.min(0.45, impactSpeed * 0.03));
     this.camKick = Math.max(this.camKick, Math.min(0.5, impactSpeed * 0.035));
+    this.rumble(Math.min(1, impactSpeed / 11), 140);
     this.particles.burst(s.x, s.y, s.z, s.vx * 0.2, 1.0, s.vz * 0.2, s.surface, quality === 'sketchy' ? 22 : 14);
 
     if (airHeight > this.runStats.maxAirHeight) this.runStats.maxAirHeight = airHeight;
@@ -617,7 +643,9 @@ export class GameEngine {
         const banked = Math.round(this.runStats.comboScore * mult * (quality === 'stomped' ? 1.25 : 1));
         this.runStats.score += banked;
         if (banked > 0) this.checkComboChallenge(banked);
-        this.pushPopup(quality === 'stomped' ? 'STOMPED' : 'CLEAN', banked, quality === 'stomped' ? '#a3e635' : '#4ade80');
+        const tricks = this.runStats.comboTricks.filter((t) => !t.endsWith('AIR') && t !== 'DROP').length;
+        const label = (quality === 'stomped' ? 'STOMPED' : 'CLEAN') + (tricks >= 2 ? ` · ${tricks}-TRICK COMBO` : '');
+        this.pushPopup(label, banked, quality === 'stomped' ? '#a3e635' : '#4ade80');
       } else if (quality === 'stomped' && airTime > 0.5) {
         this.runStats.score += 80;
         this.pushPopup('STOMPED', 80, '#a3e635');
@@ -636,6 +664,7 @@ export class GameEngine {
     this.sound.playCrash();
     this.camShake = 0.8;
     this.flash = 1;
+    this.rumble(1, 380);
     this.runStats.crashes += 1;
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
@@ -643,6 +672,20 @@ export class GameEngine {
     const s = this.physics.state;
     this.particles.burst(s.x, s.y + 0.3, s.z, s.vx * 0.3, 2.2, s.vz * 0.3, s.surface, 34);
     this.pushPopup(reason.toUpperCase(), 0, '#f87171');
+  }
+
+  /** Controller vibration, where the browser and pad support it. */
+  private rumble(strength: number, ms: number): void {
+    if (!this.input.getLastState().usingGamepad || strength < 0.15) return;
+    try {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (const pad of pads) {
+        const act = (pad as unknown as { vibrationActuator?: { playEffect?: (type: string, params: object) => Promise<unknown> } } | null)?.vibrationActuator;
+        void act?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: strength, weakMagnitude: strength * 0.6 })?.catch(() => undefined);
+      }
+    } catch {
+      // No vibration support: nothing to do.
+    }
   }
 
   private addComboTrick(name: string, points: number, color: string): void {
@@ -682,6 +725,14 @@ export class GameEngine {
     this.sunLight.position.copy(bp).addScaledVector(this.sunDir, 220);
     this.sunLight.target.position.copy(bp);
     this.sunLight.target.updateMatrixWorld();
+    if (this.headLamp.visible) {
+      const yaw = this.bikeModel.root.rotation.y;
+      const fx = Math.sin(yaw);
+      const fz = Math.cos(yaw);
+      this.headLamp.position.set(bp.x + fx * 0.55, bp.y + 1.08, bp.z + fz * 0.55);
+      this.headLamp.target.position.set(bp.x + fx * 13, bp.y - 0.9, bp.z + fz * 13);
+      this.headLamp.target.updateMatrixWorld();
+    }
 
     this.flash = Math.max(0, this.flash - rawDt * 1.6);
     this.post.setFlash(this.flash * 0.7);
@@ -706,7 +757,10 @@ export class GameEngine {
     const avg = this.frameAccum / this.frameCount;
     this.frameAccum = 0;
     this.frameCount = 0;
-    if (avg > 1 / 43 && this.qualityLevel < 6) {
+    // Stop stepping down once a step has not bought anything (a browser capped at 30 fps would
+    // otherwise sink to the floor for no gain).
+    if (avg > 1 / 43 && this.qualityLevel < 6 && !(this.lastQualityAvg > 0 && avg > this.lastQualityAvg * 0.92)) {
+      this.lastQualityAvg = avg;
       this.qualityLevel++;
       this.applyQuality();
       this.qualityHold = 1.2;
@@ -824,14 +878,23 @@ export class GameEngine {
     const prevZ = this.physics.state.z;
     let first = true;
     if (this.world) {
+      // Edge-triggered inputs fire on exactly one sub-step. On displays faster than the physics
+      // rate some frames run no sub-step at all, so the edge is held until one does.
+      if (input.hopJustReleased) {
+        this.pendHop = true;
+        this.pendHopCharge = input.hopCharge;
+      }
+      if (input.barspinPressed) this.pendBarspin = true;
       while (this.physicsAccum >= fixedDt) {
-        // Edge-triggered inputs must only fire on the first sub-step of a frame.
-        if (!first) {
-          input.hopJustReleased = false;
-          input.barspinPressed = false;
-        }
+        input.hopJustReleased = first && this.pendHop;
+        input.barspinPressed = first && this.pendBarspin;
+        if (input.hopJustReleased) input.hopCharge = this.pendHopCharge;
         this.physics.step(fixedDt, input, this.world);
         this.physicsAccum -= fixedDt;
+        if (first) {
+          this.pendHop = false;
+          this.pendBarspin = false;
+        }
         first = false;
       }
     }
@@ -930,7 +993,7 @@ export class GameEngine {
     if (!this.runStarted) return '<kbd>W</kbd> pedal &nbsp; <kbd>A</kbd><kbd>D</kbd> steer &nbsp; <kbd>S</kbd> brake — the clock starts at the gate';
     if (!s.grounded) {
       return s.airTime > 0.35 && s.airPeakHeight > 1.2
-        ? '<kbd>←</kbd><kbd>→</kbd> whip &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip — let go before you land'
+        ? '<kbd>←</kbd><kbd>→</kbd> whip &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>H</kbd> no-hander &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip &nbsp; <kbd>A</kbd>+<kbd>←</kbd> 360'
         : '';
     }
     if (s.pivotMode === 'rear' && s.balance > 0.15) return 'Feather <kbd>↓</kbd> to hold the green zone · <kbd>S</kbd> drops the front wheel';
@@ -1047,7 +1110,8 @@ export class GameEngine {
     if (cp.isFinish) {
       this.runStats.finished = true;
       this.runStats.finishTime = this.runStats.elapsedTime;
-      this.sound.playChallengeComplete();
+      this.sound.playFinish();
+      this.sound.playCheer(1);
 
       let newRecord = false;
       const prevBest = this.profile.bestTimes[this.currentZoneId];
@@ -1159,6 +1223,12 @@ export class GameEngine {
         case 'tabletop':
           passed = rs.tabletops >= ch.target;
           break;
+        case 'spin':
+          passed = rs.spins >= ch.target;
+          break;
+        case 'nohander':
+          passed = rs.noHanders >= ch.target;
+          break;
         case 'pump_boosts':
           passed = rs.pumpBoosts >= ch.target;
           break;
@@ -1254,7 +1324,7 @@ export class GameEngine {
       const lead = Math.max(-0.3, Math.min(0.3, s.yawVel * 0.16 + s.steerAngle * 0.25));
       this.fpYawLead += (lead - this.fpYawLead) * Math.min(1, dt * 5);
 
-      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.3;
+      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.3 + s.spinAngle;
       const cosP = Math.cos(this.fpPitch);
       const sinP = Math.sin(this.fpPitch);
       const lx = Math.sin(yaw) * cosP;
