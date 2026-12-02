@@ -2,7 +2,7 @@ import { BIKES, getBikeById, getEffectiveBikeSpec, LIVERY_PRESETS, UPGRADE_COSTS
 import { getBikeLivery, getBikeUpgrades, saveProfile } from '../data/storage';
 import { getZoneMeta, ZONES } from '../data/zones';
 import { EngineMode, GameEngine, ReplayCamMode } from '../engine/GameEngine';
-import { LiveryPattern, RunStats, SavedReplay, SurfaceType, ZoneId } from '../types';
+import { LiveryPattern, RunStats, SavedReplay, ZoneId } from '../types';
 
 type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings';
 type GarageTab = 'bikes' | 'upgrades' | 'livery';
@@ -12,16 +12,6 @@ function formatTime(sec: number): string {
   const rem = sec % 60;
   return `${mins}:${rem < 10 ? '0' : ''}${rem.toFixed(2)}`;
 }
-
-const SURFACE_BADGE_COLORS: Record<SurfaceType, { bg: string; fg: string }> = {
-  dirt: { bg: '#78350f', fg: '#fde68a' },
-  mud: { bg: '#451a03', fg: '#fb923c' },
-  wood: { bg: '#713f12', fg: '#fef08a' },
-  rock: { bg: '#334155', fg: '#e2e8f0' },
-  metal: { bg: '#1e3a5f', fg: '#7dd3fc' },
-  grass: { bg: '#14532d', fg: '#86efac' },
-  concrete: { bg: '#3f3f46', fg: '#e4e4e7' },
-};
 
 export class UIManager {
   private root: HTMLElement;
@@ -33,28 +23,9 @@ export class UIManager {
   private challengesExpanded = true;
   private finishModalData: { stats: RunStats; newRecord: boolean; coinsEarned: number } | null = null;
 
-  // Cached HUD element refs for zero-thrash 20Hz riding updates
-  private hudRefs: {
-    timer?: HTMLElement;
-    score?: HTMLElement;
-    cp?: HTMLElement;
-    tags?: HTMLElement;
-    coins?: HTMLElement;
-    speedNum?: HTMLElement;
-    speedUnit?: HTMLElement;
-    surfaceBadge?: HTMLElement;
-    manualBadge?: HTMLElement;
-    forkBar?: HTMLElement;
-    shockBar?: HTMLElement;
-    hopBar?: HTMLElement;
-    attGround?: HTMLElement;
-    attBike?: HTMLElement;
-    centerFeed?: HTMLElement;
-    challengeList?: HTMLElement;
-    crashOverlay?: HTMLElement;
-    crashReason?: HTMLElement;
-    camBtn?: HTMLElement;
-  } = {};
+  // Cached HUD element refs; values are diffed so the DOM is only touched on change.
+  private hudRefs: Record<string, HTMLElement | undefined> = {};
+  private hudCache: Record<string, string> = {};
 
   private replayRefs: {
     timeLabel?: HTMLElement;
@@ -141,9 +112,9 @@ export class UIManager {
         <div class="menu-topbar">
           <div class="brand-block">
             <h1>LOAM<span>LINE</span></h1>
-            <div class="brand-tagline">3D MTB Physics · Downhill · Dirt Jumps · Freeride</div>
+            <div class="brand-tagline">Five trails · Gravity does the rest</div>
           </div>
-          <div class="coin-pill" title="Earn Credits by completing zone tasks and finding Cargo Tags">
+          <div class="coin-pill" title="Earn credits from tasks, medals and cowbells">
             <span class="coin-dot"></span>
             <span>${profile.mudCoins.toLocaleString()} CREDITS</span>
           </div>
@@ -152,7 +123,7 @@ export class UIManager {
         <nav class="menu-nav">
           <button class="nav-btn primary" data-action="open-zones">
             <span>RIDE</span>
-            <span class="nav-sub">5 ZONES · ${totalDone}/${totalChallenges} TASKS</span>
+            <span class="nav-sub">5 TRAILS · ${totalDone}/${totalChallenges} TASKS</span>
           </button>
           <button class="nav-btn" data-action="open-garage">
             <span>MY GARAGE</span>
@@ -178,7 +149,7 @@ export class UIManager {
             <span style="color:var(--accent)">${activeBike.name}</span>
             <span style="color:var(--text-dim)">(${activeBike.category})</span>
           </div>
-          <div>WASD Pedal/Brake/Steer · ↑↓ Stoppie/Manual (Air: Front/Backflip) · ←→ Lean/Whip · SPACE Hop · SHIFT Pump · F Barspin · C Cam</div>
+          <div>W pedal · S brake · A/D steer · ←/→ lean · ↓ manual · ↑+S stoppie · SPACE hop · SHIFT pump · R rewind</div>
         </div>
       </div>
       ${subModalHtml}
@@ -209,11 +180,11 @@ export class UIManager {
           <p class="zone-desc">${z.description}</p>
           <div class="zone-meta-row">
             <span>Tasks: <strong>${doneCount}/${z.challenges.length}</strong></span>
-            <span>${best !== undefined ? `Best: <strong>${formatTime(best)}</strong>` : `Par: ${formatTime(z.parTime)}`}</span>
+            <span>${best !== undefined ? `<span class="h2-medal ${this.engine.getMedalFor(z.id, best) ?? 'none'}"></span>Best <strong>${formatTime(best)}</strong>` : `<span class="h2-medal gold"></span>Gold ${formatTime(z.medals.gold)}`}</span>
           </div>
-          ${z.cargoTagCount > 0 ? `<div class="zone-meta-row"><span>Cargo Tags Found</span><strong style="color:var(--accent-gold)">${totalTags}/${z.cargoTagCount}</strong></div>` : ''}
+          ${z.cargoTagCount > 0 ? `<div class="zone-meta-row"><span>Cowbells found</span><strong style="color:var(--accent-gold)">${Math.min(totalTags, z.cargoTagCount)}/${z.cargoTagCount}</strong></div>` : ''}
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
-          <button class="btn accent" data-start-zone="${z.id}">DROP IN &amp; RIDE</button>
+          <button class="btn accent" data-start-zone="${z.id}">DROP IN</button>
         </div>
       `;
     }).join('');
@@ -222,7 +193,7 @@ export class UIManager {
       <div class="panel-backdrop pointer-auto">
         <div class="panel-window">
           <div class="panel-header">
-            <h2>SELECT ZONE</h2>
+            <h2>PICK A TRAIL</h2>
             <div style="display:flex;align-items:center;gap:12px">
               <label style="display:flex;align-items:center;gap:7px;font-size:0.82rem;cursor:pointer">
                 <input type="checkbox" id="quick-tilt-toggle" ${profile.settings.tiltSteering ? 'checked' : ''} />
@@ -294,7 +265,7 @@ export class UIManager {
               <div class="control-card">
                 <h3>PC Keyboard</h3>
                 <div class="bind-row"><span>Pedal / Accelerate</span><span class="bind-key">W</span></div>
-                <div class="bind-row"><span>Brake / Skid / Stoppie Assist</span><span class="bind-key">S</span></div>
+                <div class="bind-row"><span>Brake (with ↑: stoppie)</span><span class="bind-key">S</span></div>
                 <div class="bind-row"><span>Steer Handlebars Left / Right</span><span class="bind-key">A / D</span></div>
                 <div class="bind-row"><span>Manual (Ground) / Backflip (Air)</span><span class="bind-key">↓ / K</span></div>
                 <div class="bind-row"><span>Stoppie (Ground) / Frontflip (Air)</span><span class="bind-key">↑ / I</span></div>
@@ -303,8 +274,8 @@ export class UIManager {
                 <div class="bind-row"><span>Pump Rollers / Crouch</span><span class="bind-key">SHIFT</span></div>
                 <div class="bind-row"><span>Barspin (Mid-Air)</span><span class="bind-key">F</span></div>
                 <div class="bind-row"><span>Tabletop (Hold Mid-Air)</span><span class="bind-key">G</span></div>
-                <div class="bind-row"><span>Camera (Helmet POV / Chase / Action)</span><span class="bind-key">C</span></div>
-                <div class="bind-row"><span>Checkpoint / Full Restart</span><span class="bind-key">R / BACKSPACE</span></div>
+                <div class="bind-row"><span>Camera (helmet / chase / low)</span><span class="bind-key">C</span></div>
+                <div class="bind-row"><span>Rewind / Restart run</span><span class="bind-key">R / BACKSPACE</span></div>
                 <div class="bind-row"><span>Set / Warp Session Marker</span><span class="bind-key">T / Y</span></div>
               </div>
 
@@ -327,11 +298,13 @@ export class UIManager {
                 <div class="bind-row"><span>On-Screen Joystick</span><span class="bind-key">Default Touch</span></div>
                 <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Toggle in Settings</span></div>
                 <p style="font-size:0.81rem;color:#cbd5e1;line-height:1.5;margin-top:12px">
-                  <strong>MTB Technique:</strong><br/>
-                  • <strong>Manuals:</strong> Hold <kbd>↓</kbd> while rolling to balance on your rear wheel.<br/>
-                  • <strong>Stoppies:</strong> Hold <kbd>↑</kbd> (and tap <kbd>S</kbd>) while rolling to nose-manual on your front wheel.<br/>
-                  • <strong>Sideways Lean:</strong> Hold <kbd>←</kbd>/<kbd>→</kbd> with <kbd>A</kbd>/<kbd>D</kbd> to carve hard through berms, or whip in mid-air.<br/>
-                  • <strong>Flips:</strong> Hold <kbd>↓</kbd> in air to Backflip or <kbd>↑</kbd> to Frontflip — release before landing to spot the slope!
+                  <strong>How it rides</strong><br/>
+                  • <strong>Manual:</strong> hold <kbd>↓</kbd> to lift the front wheel, then feather it to stay in the green balance zone. <kbd>S</kbd> drops the wheel if you go too far.<br/>
+                  • <strong>Stoppie:</strong> hold <kbd>↑</kbd> and squeeze <kbd>S</kbd>. The faster you are going, the longer it lasts.<br/>
+                  • <strong>Corners:</strong> steer with <kbd>A</kbd>/<kbd>D</kbd> and lean <kbd>←</kbd>/<kbd>→</kbd> the same way for more grip. Berms hold far more speed than flat turns.<br/>
+                  • <strong>Pump:</strong> hold <kbd>SHIFT</kbd> on the way down rollers and landings, let go on the way up.<br/>
+                  • <strong>Jumps:</strong> hands off and the bike lands itself. <kbd>SPACE</kbd> on the lip adds height. Flips need big air — let go early.<br/>
+                  • <strong>Rewind:</strong> <kbd>R</kbd> puts you back a few seconds up the trail, rolling.
                 </p>
               </div>
             </div>
@@ -354,7 +327,7 @@ export class UIManager {
             <div class="setting-row">
               <div>
                 <div class="setting-label">Camera Perspective</div>
-                <div class="setting-sub">Loamline defaults to First-Person Helmet POV</div>
+                <div class="setting-sub">Helmet cam is the default; C cycles while riding</div>
               </div>
               <select id="set-camera" class="btn">
                 <option value="first_person" ${s.cameraMode === 'first_person' ? 'selected' : ''}>Helmet POV (1st Person)</option>
@@ -397,6 +370,14 @@ export class UIManager {
                 <div class="setting-sub">Wider FOV increases downhill speed sensation</div>
               </div>
               <input id="set-fov" type="range" min="65" max="95" step="1" value="${s.fov}" />
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Cinematic Effects</div>
+                <div class="setting-sub">Bloom, colour grade and speed blur. Turn off if the game runs slowly</div>
+              </div>
+              <input id="set-postfx" type="checkbox" ${s.postFx ? 'checked' : ''} style="width:20px;height:20px" />
             </div>
 
             <div class="setting-row">
@@ -537,6 +518,13 @@ export class UIManager {
     if (fov) {
       fov.addEventListener('input', () => {
         s.fov = parseInt(fov.value, 10);
+        this.engine.applySettings();
+      });
+    }
+    const postfx = this.root.querySelector<HTMLInputElement>('#set-postfx');
+    if (postfx) {
+      postfx.addEventListener('change', () => {
+        s.postFx = postfx.checked;
         this.engine.applySettings();
       });
     }
@@ -820,6 +808,7 @@ export class UIManager {
   private renderRidingShell(): void {
     const meta = getZoneMeta(this.engine.currentZoneId);
     const settings = this.engine.profile.settings;
+    const world = this.engine.world;
     const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     const showTouch = settings.touchControls === 'on' || (settings.touchControls === 'auto' && isTouchDevice);
 
@@ -827,78 +816,76 @@ export class UIManager {
     if (this.finishModalData) {
       overlayHtml = this.buildFinishModalHtml();
     } else if (this.engine.paused) {
-      overlayHtml = this.showPauseSettings
-        ? this.buildSettingsModalHtml(true)
-        : this.buildPauseModalHtml();
+      overlayHtml = this.showPauseSettings ? this.buildSettingsModalHtml(true) : this.buildPauseModalHtml();
     }
 
-    const doneCount = meta.challenges.filter((c) => this.engine.profile.completedChallenges[c.id]).length;
+    const finishS = world ? world.checkpoints[world.checkpoints.length - 1].s : 1;
+    const ticks = world
+      ? world.checkpoints
+          .filter((c) => !c.isFinish)
+          .map((c) => `<i class="h2-tick" style="left:${((c.s / finishS) * 100).toFixed(1)}%"></i>`)
+          .join('')
+      : '';
+    const best = this.engine.profile.bestTimes[this.engine.currentZoneId];
+    const medal = this.engine.getMedalFor(this.engine.currentZoneId, best);
+    const next = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
+    const targetHtml =
+      (next ? `<span class="h2-medal ${next}"></span>${next.toUpperCase()} ${formatTime(meta.medals[next])}` : `<span class="h2-medal gold"></span>GOLD`) +
+      (best !== undefined ? `<span class="h2-sep">·</span>BEST ${formatTime(best)}` : '');
+    const camLabel = (): string => (settings.cameraMode === 'first_person' ? 'HELMET' : settings.cameraMode === 'chase' ? 'CHASE' : 'LOW');
 
     this.root.innerHTML = `
-      <div class="hud-root">
-        <div class="hud-top">
-          <div class="hud-tasks-minimal pointer-auto">
-            <div class="hud-tasks-header" id="hud-ch-toggle">
-              <span>${meta.name} TASKS</span>
-              <span id="hud-task-count">${doneCount}/${meta.challenges.length}</span>
+      <div class="h2-root">
+        <div class="h2-top">
+          <div class="h2-left pointer-auto" id="h2-tasks-toggle">
+            <div class="h2-zone" style="--zone:${meta.accent}">
+              <span>${meta.name}</span>
+              <span class="h2-count" id="h2-taskcount"></span>
             </div>
-            <div id="hud-ch-list" style="display:${this.challengesExpanded ? 'block' : 'none'}"></div>
-            ${meta.cargoTagCount > 0 ? `<div style="margin-top:5px;font-size:0.72rem;color:var(--accent-gold);font-weight:700">CARGO TAGS <span id="hud-tags">0/13</span></div>` : ''}
+            <div id="h2-tasks" style="display:${this.challengesExpanded ? 'block' : 'none'}"></div>
+            ${meta.cargoTagCount > 0 ? `<div class="h2-bells">COWBELLS <strong id="h2-bells"></strong></div>` : ''}
           </div>
 
-          <div class="hud-center-feed" id="hud-center-feed"></div>
+          <div class="h2-center">
+            <div class="h2-timer"><span id="h2-time">0:00.00</span><span class="h2-delta" id="h2-delta"></span></div>
+            <div class="h2-progress">
+              <div class="h2-progress-fill" id="h2-prog"></div>
+              ${ticks}
+              <div class="h2-progress-dot" id="h2-dot"></div>
+            </div>
+            <div class="h2-target">${targetHtml}</div>
+            <div class="h2-feed" id="h2-feed"></div>
+          </div>
 
-          <div class="hud-right-stack">
-            <div class="hud-actions">
-              <button class="hud-mini-btn" id="hud-cam-btn" title="Switch Camera (C)">${settings.cameraMode === 'first_person' ? 'POV' : settings.cameraMode === 'chase' ? '3RD' : 'ACT'}</button>
-              <button class="hud-mini-btn" id="hud-reset-btn" title="Checkpoint Reset (R)">↺</button>
-              <button class="hud-mini-btn" id="hud-pause-btn" title="Pause (Esc)">❚❚</button>
-            </div>
-            <div class="minimal-compass" title="Pitch &amp; Balance Gauge">
-              <div class="attitude-ground" id="hud-att-ground"></div>
-              <div class="attitude-bike" id="hud-att-bike"></div>
-              <div class="compass-needle"></div>
-            </div>
+          <div class="h2-right pointer-auto">
+            <button class="h2-btn" id="h2-cam" title="Switch camera (C)">${camLabel()}</button>
+            <button class="h2-btn" id="h2-rewind" title="Rewind (R)">↺</button>
+            <button class="h2-btn" id="h2-pause" title="Pause (Esc)">❚❚</button>
           </div>
         </div>
 
-        <div class="crash-overlay" id="hud-crash" style="display:none">
-          <h2>WIPEOUT!</h2>
-          <div id="hud-crash-reason" style="font-size:0.95rem;margin:4px 0 8px"></div>
-          <div style="font-size:0.8rem;color:#fecaca">Press <strong>R</strong> for instant checkpoint reset</div>
-        </div>
+        <div class="h2-banner" id="h2-banner"></div>
 
-        <div class="hud-bottom">
-          <div class="hud-timer-clean">
-            <div class="timer-italic" id="hud-timer">00:00.00</div>
-            <div style="display:flex;gap:10px;align-items:center;margin-top:2px">
-              <span id="hud-cp" style="font-size:0.72rem;color:rgba(255,255,255,0.75);font-weight:700;letter-spacing:0.08em">CP 0/4</span>
-              <span class="surface-badge-sm" id="hud-surface-badge">DIRT</span>
-              <div class="hop-pill" id="hud-hop-wrap" style="display:none">
-                <span>HOP</span>
-                <div class="hop-pill-track"><div id="hud-hop-bar" style="width:0%"></div></div>
-              </div>
-            </div>
+        <div class="h2-bottom">
+          <div class="h2-score">
+            <div class="h2-score-num" id="h2-score">0</div>
+            <div class="h2-lbl">SCORE</div>
+            <div class="h2-combo" id="h2-combo"></div>
           </div>
 
-          ${
-            settings.showKeyHints
-              ? `<div class="key-hints-bar">
-                   <kbd>WASD</kbd> Pedal/Brake/Steer · <kbd>↓</kbd> Manual/Backflip · <kbd>↑</kbd> Stoppie/Frontflip · <kbd>←→</kbd> Lean/Whip · <kbd>SPACE</kbd> Hop · <kbd>F</kbd> Barspin · <kbd>C</kbd> Cam
-                 </div>`
-              : '<div></div>'
-          }
-
-          <div class="hud-speed-clean">
-            <div id="hud-manual-badge" style="display:none;color:var(--accent-gold);font-family:var(--font-display);font-weight:700;font-size:0.85rem;letter-spacing:0.06em;margin-bottom:2px">MANUAL 0.0s</div>
-            <div style="display:flex;align-items:baseline;justify-content:flex-end;gap:10px">
-              <div class="speed-italic" id="hud-speed-num">0</div>
-              <div style="text-align:right">
-                <div style="font-size:0.74rem;color:var(--accent-gold);font-weight:700">★ <span id="hud-score">0</span></div>
-                <div class="speed-unit-clean" id="hud-speed-unit">${settings.units === 'mph' ? 'MPH' : 'KM/H'}</div>
-              </div>
+          <div class="h2-mid">
+            <div class="h2-balance" id="h2-balance">
+              <div class="h2-balance-lbl" id="h2-ballbl"></div>
+              <div class="h2-balance-track"><div class="h2-balance-needle" id="h2-needle"></div></div>
             </div>
-            <div class="speed-seg-track"><div class="speed-seg-fill" id="hud-fork-bar" style="width:0%"></div></div>
+            <div class="h2-hint" id="h2-hint"></div>
+          </div>
+
+          <div class="h2-speed">
+            <div class="h2-hop" id="h2-hop"><i id="h2-hopfill"></i></div>
+            <div class="h2-speed-num" id="h2-kmh">0</div>
+            <div class="h2-lbl" id="h2-unit">${settings.units === 'mph' ? 'MPH' : 'KM/H'}</div>
+            <div class="h2-surface" id="h2-surface"></div>
           </div>
         </div>
       </div>
@@ -907,171 +894,190 @@ export class UIManager {
     `;
 
     const q = (sel: string) => this.root.querySelector<HTMLElement>(sel) ?? undefined;
-    // Cache HUD refs
     this.hudRefs = {
-      timer: q('#hud-timer'),
-      score: q('#hud-score'),
-      cp: q('#hud-cp'),
-      tags: q('#hud-tags'),
-      coins: q('#hud-task-count'),
-      speedNum: q('#hud-speed-num'),
-      speedUnit: q('#hud-speed-unit'),
-      surfaceBadge: q('#hud-surface-badge'),
-      manualBadge: q('#hud-manual-badge'),
-      forkBar: q('#hud-fork-bar'),
-      shockBar: q('#hud-hop-wrap'),
-      hopBar: q('#hud-hop-bar'),
-      attGround: q('#hud-att-ground'),
-      attBike: q('#hud-att-bike'),
-      centerFeed: q('#hud-center-feed'),
-      challengeList: q('#hud-ch-list'),
-      crashOverlay: q('#hud-crash'),
-      crashReason: q('#hud-crash-reason'),
-      camBtn: q('#hud-cam-btn'),
+      timer: q('#h2-time'),
+      delta: q('#h2-delta'),
+      prog: q('#h2-prog'),
+      dot: q('#h2-dot'),
+      score: q('#h2-score'),
+      combo: q('#h2-combo'),
+      tags: q('#h2-bells'),
+      taskCount: q('#h2-taskcount'),
+      speedNum: q('#h2-kmh'),
+      surface: q('#h2-surface'),
+      balance: q('#h2-balance'),
+      balanceLbl: q('#h2-ballbl'),
+      needle: q('#h2-needle'),
+      hop: q('#h2-hop'),
+      hopFill: q('#h2-hopfill'),
+      feed: q('#h2-feed'),
+      tasks: q('#h2-tasks'),
+      banner: q('#h2-banner'),
+      hint: q('#h2-hint'),
+      camBtn: q('#h2-cam'),
     };
+    this.hudCache = {};
 
-    // Bind HUD buttons
-    this.root.querySelector('#hud-cam-btn')?.addEventListener('click', () => {
+    this.root.querySelector('#h2-cam')?.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.engine.cycleCamera();
-      const cm = this.engine.profile.settings.cameraMode;
-      if (this.hudRefs.camBtn) {
-        this.hudRefs.camBtn.textContent = cm === 'first_person' ? 'POV' : cm === 'chase' ? '3RD' : 'ACT';
-      }
+      if (this.hudRefs.camBtn) this.hudRefs.camBtn.textContent = camLabel();
     });
-    this.root.querySelector('#hud-reset-btn')?.addEventListener('click', () => {
-      this.engine.respawnAtCheckpoint();
-    });
-    this.root.querySelector('#hud-pause-btn')?.addEventListener('click', () => {
-      this.engine.togglePause(true);
-    });
-    this.root.querySelector('#hud-ch-toggle')?.addEventListener('click', () => {
+    this.root.querySelector('#h2-rewind')?.addEventListener('click', () => this.engine.respawnAtCheckpoint());
+    this.root.querySelector('#h2-pause')?.addEventListener('click', () => this.engine.togglePause(true));
+    this.root.querySelector('#h2-tasks-toggle')?.addEventListener('click', () => {
       this.challengesExpanded = !this.challengesExpanded;
-      if (this.hudRefs.challengeList) {
-        this.hudRefs.challengeList.style.display = this.challengesExpanded ? 'block' : 'none';
-      }
+      if (this.hudRefs.tasks) this.hudRefs.tasks.style.display = this.challengesExpanded ? 'block' : 'none';
     });
 
-    if (showTouch && !this.engine.paused && !this.finishModalData) {
-      this.bindTouchControls();
-    }
+    if (showTouch && !this.engine.paused && !this.finishModalData) this.bindTouchControls();
     this.bindPauseAndFinishEvents();
   }
 
+  /** Only touch the DOM when a value actually changed. */
+  private setText(key: string, el: HTMLElement | undefined, value: string): void {
+    if (!el || this.hudCache[key] === value) return;
+    this.hudCache[key] = value;
+    el.textContent = value;
+  }
+
+  private setHtml(key: string, el: HTMLElement | undefined, value: string): void {
+    if (!el || this.hudCache[key] === value) return;
+    this.hudCache[key] = value;
+    el.innerHTML = value;
+  }
+
   private patchRidingHud(): void {
-    const s = this.engine.physics.state;
-    const rs = this.engine.runStats;
-    const settings = this.engine.profile.settings;
-    const meta = getZoneMeta(this.engine.currentZoneId);
+    const e = this.engine;
+    const s = e.physics.state;
+    const rs = e.runStats;
+    const settings = e.profile.settings;
+    const meta = getZoneMeta(e.currentZoneId);
+    const r = this.hudRefs;
 
-    const mins = Math.floor(rs.elapsedTime / 60);
-    const secs = rs.elapsedTime % 60;
-    const mm = mins < 10 ? `0${mins}` : `${mins}`;
-    const ss = secs < 10 ? `0${secs.toFixed(2)}` : secs.toFixed(2);
-    if (this.hudRefs.timer) this.hudRefs.timer.textContent = `${mm}:${ss}`;
-    if (this.hudRefs.score) this.hudRefs.score.textContent = Math.round(rs.score).toLocaleString();
-    if (this.hudRefs.cp) this.hudRefs.cp.textContent = `CP ${rs.currentCheckpoint}/${rs.totalCheckpoints}`;
-    const doneCount = meta.challenges.filter((c) => this.engine.profile.completedChallenges[c.id]).length;
-    if (this.hudRefs.coins) this.hudRefs.coins.textContent = `${doneCount}/${meta.challenges.length}`;
-    if (this.hudRefs.tags) {
-      const found = Object.keys(this.engine.profile.collectedTags).filter((k) => this.engine.profile.collectedTags[k]).length;
-      this.hudRefs.tags.textContent = `${found}/${meta.cargoTagCount}`;
-    }
+    this.setText('time', r.timer, formatTime(rs.elapsedTime));
+    if (r.timer) r.timer.classList.toggle('idle', !e.runStarted);
 
-    // Speedometer + sleek horizontal speed bar
-    const rawKmh = Math.abs(s.speed) * 3.6;
-    const dispSpd = settings.units === 'mph' ? rawKmh * 0.621371 : rawKmh;
-    if (this.hudRefs.speedNum) this.hudRefs.speedNum.textContent = String(Math.round(dispSpd));
-    if (this.hudRefs.forkBar) {
-      this.hudRefs.forkBar.style.width = `${Math.min(100, Math.round((rawKmh / 75) * 100))}%`;
-    }
-
-    // Surface badge
-    if (this.hudRefs.surfaceBadge) {
-      const col = SURFACE_BADGE_COLORS[s.surface];
-      this.hudRefs.surfaceBadge.textContent = s.grounded ? s.surface.toUpperCase() : 'AIRBORNE';
-      this.hudRefs.surfaceBadge.style.background = s.grounded ? col.bg : '#0369a1';
-      this.hudRefs.surfaceBadge.style.color = s.grounded ? col.fg : '#e0f2fe';
-    }
-
-    // Live Manual / Stoppie timer readout!
-    if (this.hudRefs.manualBadge) {
-      if (s.manualActive && s.manualTime > 0.15) {
-        this.hudRefs.manualBadge.style.display = 'block';
-        this.hudRefs.manualBadge.style.color = '#facc15';
-        this.hudRefs.manualBadge.textContent = `MANUAL ${s.manualTime.toFixed(1)}s`;
-      } else if (s.stoppieActive && s.stoppieTime > 0.15) {
-        this.hudRefs.manualBadge.style.display = 'block';
-        this.hudRefs.manualBadge.style.color = '#38bdf8';
-        this.hudRefs.manualBadge.textContent = `STOPPIE ${s.stoppieTime.toFixed(1)}s`;
+    // Split vs personal best.
+    let deltaTxt = '';
+    let deltaCls = '';
+    if (e.splitDelta) {
+      if (e.splitDelta.value === null) {
+        deltaTxt = e.splitDelta.label;
       } else {
-        this.hudRefs.manualBadge.style.display = 'none';
+        deltaTxt = `${e.splitDelta.value <= 0 ? '−' : '+'}${Math.abs(e.splitDelta.value).toFixed(2)}`;
+        deltaCls = e.splitDelta.value <= 0 ? 'ahead' : 'behind';
+      }
+    }
+    this.setText('delta', r.delta, deltaTxt);
+    if (r.delta && this.hudCache.deltaCls !== deltaCls) {
+      this.hudCache.deltaCls = deltaCls;
+      r.delta.className = `h2-delta ${deltaCls}`;
+    }
+
+    // Trail progress.
+    const world = e.world;
+    if (world && r.prog && r.dot) {
+      const finishS = world.checkpoints[world.checkpoints.length - 1].s;
+      const p = Math.max(0, Math.min(1, (s.trailS >= 0 ? s.trailS : 0) / finishS));
+      if (s.trailS >= 0) {
+        r.prog.style.width = `${(p * 100).toFixed(1)}%`;
+        r.dot.style.left = `${(p * 100).toFixed(1)}%`;
       }
     }
 
-    // Bunny Hop preload indicator
-    if (this.hudRefs.shockBar && this.hudRefs.hopBar) {
-      if (s.hopCharge > 0.05) {
-        this.hudRefs.shockBar.style.display = 'inline-flex';
-        this.hudRefs.hopBar.style.width = `${Math.round(s.hopCharge * 100)}%`;
-      } else {
-        this.hudRefs.shockBar.style.display = 'none';
+    this.setText('score', r.score, Math.round(rs.score).toLocaleString());
+    this.setText(
+      'combo',
+      r.combo,
+      rs.comboCount > 0 && rs.comboScore > 0 ? `${rs.comboTricks.slice(-3).join(' + ')}  ${rs.comboScore} ×${rs.comboCount}` : ''
+    );
+
+    const doneMap = e.profile.completedChallenges;
+    const doneCount = meta.challenges.filter((c) => doneMap[c.id]).length;
+    this.setText('taskCount', r.taskCount, `${doneCount}/${meta.challenges.length}`);
+    if (r.tags && world) {
+      const found = world.cargoTags.filter((t) => e.profile.collectedTags[t.id]).length;
+      this.setText('tags', r.tags, `${found}/${world.cargoTags.length}`);
+    }
+    if (this.challengesExpanded) {
+      const open = meta.challenges.filter((c) => !doneMap[c.id]).slice(0, 3);
+      this.setHtml(
+        'tasks',
+        r.tasks,
+        open.length
+          ? open.map((c) => `<div class="h2-task"><b>${c.title}</b><span>${c.description}</span></div>`).join('')
+          : `<div class="h2-task done"><b>All tasks complete</b><span>Chase the gold medal time.</span></div>`
+      );
+    }
+
+    // Speed.
+    const kmh = Math.abs(s.speed) * 3.6;
+    this.setText('kmh', r.speedNum, String(Math.round(settings.units === 'mph' ? kmh * 0.621371 : kmh)));
+    this.setText('surface', r.surface, s.crashed ? '' : s.grounded ? (s.onTrail ? s.surface.toUpperCase() : 'OFF TRAIL') : 'AIR');
+
+    // Hop charge.
+    if (r.hop && r.hopFill) {
+      const show = s.hopCharge > 0.04 && s.grounded;
+      if (this.hudCache.hopShow !== String(show)) {
+        this.hudCache.hopShow = String(show);
+        r.hop.classList.toggle('on', show);
+      }
+      if (show) r.hopFill.style.height = `${Math.round(s.hopCharge * 100)}%`;
+    }
+
+    // Balance meter for manuals and stoppies.
+    if (r.balance && r.needle) {
+      const manual = s.pivotMode === 'rear' && s.grounded && s.balance > 0.12;
+      const stoppie = s.pivotMode === 'front' && s.grounded && s.balance < -0.12;
+      const show = (manual || stoppie) && !s.crashed;
+      if (this.hudCache.balShow !== String(show)) {
+        this.hudCache.balShow = String(show);
+        r.balance.classList.toggle('on', show);
+      }
+      if (show) {
+        const pos = manual ? Math.min(1, s.balance / 2.5) : Math.min(1, -s.balance / 2.3);
+        r.needle.style.left = `${(pos * 100).toFixed(1)}%`;
+        const danger = pos > 0.72;
+        if (this.hudCache.balDanger !== String(danger)) {
+          this.hudCache.balDanger = String(danger);
+          r.balance.classList.toggle('danger', danger);
+        }
+        this.setText('balLbl', r.balanceLbl, manual ? `MANUAL ${s.manualTime.toFixed(1)}s` : `STOPPIE ${s.stoppieTime.toFixed(1)}s`);
       }
     }
 
-    if (this.hudRefs.attGround) {
-      this.hudRefs.attGround.style.transform = `rotate(${(-s.groundPitch * 180) / Math.PI}deg)`;
-    }
-    if (this.hudRefs.attBike) {
-      this.hudRefs.attBike.style.transform = `rotate(${(-s.pitch * 180) / Math.PI}deg)`;
+    // Trick feed + toasts.
+    if (r.feed) {
+      let html = '';
+      for (const pop of e.trickPopups) {
+        html += `<div class="h2-pop" style="--c:${pop.color};opacity:${Math.min(1, pop.timeLeft * 2).toFixed(2)}">${pop.text}${pop.points > 0 ? `<b>+${pop.points}</b>` : ''}</div>`;
+      }
+      for (const toast of e.toasts) {
+        html += `<div class="h2-toast" style="--c:${toast.accent}"><b>${toast.title}</b><span>${toast.subtitle}</span></div>`;
+      }
+      this.setHtml('feed', r.feed, html);
     }
 
-    // Center Trick & Toast Feed
-    if (this.hudRefs.centerFeed) {
-      const pieces: string[] = [];
-      if (rs.comboCount > 0 && rs.comboScore > 0) {
-        pieces.push(
-          `<div class="combo-banner">${rs.comboTricks.slice(-3).join(' + ')} · ${rs.comboScore} ×${rs.comboCount}</div>`
-        );
-      }
-      for (const pop of this.engine.trickPopups) {
-        pieces.push(
-          `<div class="trick-popup" style="color:${pop.color}">${pop.text}${pop.points > 0 ? ` +${pop.points}` : ''}</div>`
-        );
-      }
-      for (const toast of this.engine.toasts) {
-        pieces.push(
-          `<div class="toast-banner" style="border-color:${toast.accent}">
-             <div class="toast-title" style="color:${toast.accent}">${toast.title}</div>
-             <div class="toast-sub">${toast.subtitle}</div>
-           </div>`
-        );
-      }
-      this.hudRefs.centerFeed.innerHTML = pieces.join('');
+    // Banner: crash reason / wrong way / start prompt.
+    let banner = '';
+    let bannerCls = '';
+    if (s.crashed) {
+      banner = `${s.crashReason}<small>R to rewind</small>`;
+      bannerCls = 'crash';
+    } else if (e.wrongWay) {
+      banner = 'WRONG WAY';
+      bannerCls = 'crash';
+    }
+    this.setHtml('banner', r.banner, banner);
+    if (r.banner && this.hudCache.bannerCls !== bannerCls) {
+      this.hudCache.bannerCls = bannerCls;
+      r.banner.className = `h2-banner ${bannerCls} ${banner ? 'on' : ''}`;
+    } else if (r.banner) {
+      r.banner.classList.toggle('on', Boolean(banner));
     }
 
-    // Challenge checklist (crisp checkbox style matching Image 2!)
-    if (this.hudRefs.challengeList && this.challengesExpanded) {
-      const doneMap = this.engine.profile.completedChallenges;
-      const sorted = [...meta.challenges].sort((a, b) => Number(Boolean(doneMap[a.id])) - Number(Boolean(doneMap[b.id])));
-      this.hudRefs.challengeList.innerHTML = sorted
-        .slice(0, 7)
-        .map(
-          (ch) => `
-          <div class="challenge-row ${doneMap[ch.id] ? 'done' : ''}" title="${ch.description}">
-            <span>${doneMap[ch.id] ? '☑' : '☐'} ${ch.title}</span>
-          </div>
-        `
-        )
-        .join('');
-    }
-
-    // Crash Banner
-    if (this.hudRefs.crashOverlay && this.hudRefs.crashReason) {
-      this.hudRefs.crashOverlay.style.display = s.crashed ? 'block' : 'none';
-      if (s.crashed) {
-        this.hudRefs.crashReason.textContent = s.crashReason;
-      }
-    }
+    this.setHtml('hint', r.hint, settings.showKeyHints ? e.hint : '');
   }
 
   private buildPauseModalHtml(): string {
@@ -1084,11 +1090,11 @@ export class UIManager {
           </div>
           <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
             <button class="btn accent" data-pause-act="restart">RESTART RUN</button>
-            <button class="btn" data-pause-act="checkpoint">RESPAWN AT CHECKPOINT</button>
-            <button class="btn" data-pause-act="camera">SWITCH CAMERA VIEW</button>
+            <button class="btn" data-pause-act="checkpoint">REWIND A FEW SECONDS</button>
+            <button class="btn" data-pause-act="camera">SWITCH CAMERA</button>
             <button class="btn" data-pause-act="save-replay">SAVE REPLAY CLIP</button>
             <button class="btn" data-pause-act="settings">SETTINGS</button>
-            <button class="btn danger" data-pause-act="menu">EXIT TO MAIN MENU</button>
+            <button class="btn danger" data-pause-act="menu">EXIT TO MENU</button>
           </div>
         </div>
       </div>
@@ -1102,43 +1108,40 @@ export class UIManager {
     const doneCount = meta.challenges.filter((c) => this.engine.profile.completedChallenges[c.id]).length;
     const curIdx = ZONES.findIndex((z) => z.id === st.zoneId);
     const nextZone = ZONES[(curIdx + 1) % ZONES.length];
+    const medal = this.engine.getMedalFor(st.zoneId, st.finishTime);
+    const medalName = medal ? `${medal.toUpperCase()} MEDAL` : 'FINISHED';
+    const row = (m: 'gold' | 'silver' | 'bronze'): string =>
+      `<div class="fin-target ${st.finishTime <= meta.medals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span>${formatTime(meta.medals[m])}</div>`;
 
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window" style="width:min(580px,94vw)">
-          <div class="panel-header">
+        <div class="panel-window fin" style="width:min(600px,94vw)">
+          <div class="fin-head" style="--zone:${meta.accent}">
+            <div class="fin-medal ${medal ?? 'none'}"></div>
             <div>
-              <h2>${meta.name} COMPLETE!</h2>
-              ${data.newRecord ? `<div style="color:var(--accent-lime);font-size:0.8rem;font-weight:700">★ NEW PERSONAL BEST TIME!</div>` : ''}
+              <div class="fin-zone">${meta.name}</div>
+              <div class="fin-time">${formatTime(st.finishTime)}</div>
+              <div class="fin-sub">${medalName}${data.newRecord ? ' · NEW PERSONAL BEST' : ''}</div>
             </div>
-            <div class="coin-pill"><span class="coin-dot"></span> +${data.coinsEarned} CR</div>
+            <div class="coin-pill" style="margin-left:auto"><span class="coin-dot"></span> +${data.coinsEarned}</div>
           </div>
           <div class="panel-body">
-            <div class="controls-grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:16px">
-              <div class="control-card">
-                <div style="font-size:0.75rem;color:var(--text-dim)">FINISH TIME</div>
-                <div style="font-family:var(--font-display);font-size:1.75rem;font-weight:700;color:var(--accent-lime)">${formatTime(st.finishTime)}</div>
-              </div>
-              <div class="control-card">
-                <div style="font-size:0.75rem;color:var(--text-dim)">FLOW &amp; TRICK SCORE</div>
-                <div style="font-family:var(--font-display);font-size:1.75rem;font-weight:700;color:var(--accent)">${Math.round(st.score).toLocaleString()}</div>
-              </div>
-              <div class="control-card">
-                <div class="bind-row"><span>Top Speed</span><strong>${Math.round(st.maxSpeedKmh)} km/h</strong></div>
-                <div class="bind-row"><span>Biggest Air</span><strong>${st.maxAirHeight.toFixed(1)} m</strong></div>
-                <div class="bind-row"><span>Clean Landings</span><strong>${st.cleanLandings}</strong></div>
-              </div>
-              <div class="control-card">
-                <div class="bind-row"><span>Crashes</span><strong>${st.crashes}</strong></div>
-                <div class="bind-row"><span>Zone Tasks</span><strong>${doneCount}/${meta.challenges.length}</strong></div>
-                <div class="bind-row"><span>Replay Saved</span><strong style="color:var(--accent-sky)">AUTO-SAVED</strong></div>
-              </div>
+            <div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
+            <div class="fin-grid">
+              <div><span>Score</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
+              <div><span>Top speed</span><strong>${Math.round(st.maxSpeedKmh)} km/h</strong></div>
+              <div><span>Biggest air</span><strong>${st.maxAirHeight.toFixed(1)} m</strong></div>
+              <div><span>Longest air</span><strong>${st.maxAirTime.toFixed(2)} s</strong></div>
+              <div><span>Clean landings</span><strong>${st.cleanLandings}</strong></div>
+              <div><span>Crashes</span><strong>${st.crashes}</strong></div>
+              <div><span>Longest manual</span><strong>${st.maxManualTime.toFixed(1)} s</strong></div>
+              <div><span>Tasks</span><strong>${doneCount}/${meta.challenges.length}</strong></div>
             </div>
-            <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end">
+            <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:16px">
               ${this.engine.replays[0] ? `<button class="btn" data-finish-act="watch-replay">WATCH REPLAY</button>` : ''}
-              <button class="btn" data-finish-act="retry">RIDE AGAIN</button>
+              <button class="btn" data-finish-act="menu">MENU</button>
               <button class="btn accent" data-finish-act="next" data-next-zone="${nextZone.id}">NEXT: ${nextZone.name}</button>
-              <button class="btn lime" data-finish-act="menu">MAIN MENU</button>
+              <button class="btn lime" data-finish-act="retry">RIDE AGAIN</button>
             </div>
           </div>
         </div>

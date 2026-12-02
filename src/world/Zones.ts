@@ -1,0 +1,294 @@
+import { ZoneId } from '../types';
+import { Trail, TrailBuilder } from './Trail';
+
+export interface ZoneDesign {
+  theme: string;
+  seed: number;
+  build: () => Trail;
+}
+
+/**
+ * Trail scripts. Headings swing left / right of the fall line so the trail never crosses itself;
+ * grades are rise-per-metre (negative = downhill).
+ */
+export const ZONE_DESIGNS: Record<ZoneId, ZoneDesign> = {
+  // -------------------------------------------------------------------------------------------
+  // HONEY RUN — green flow trail through a golden-hour meadow. Teaches everything gently.
+  // -------------------------------------------------------------------------------------------
+  honey_run: {
+    theme: 'meadow',
+    seed: 3,
+    build: () => {
+      const t = new TrailBuilder({ y: 64, heading: 0, width: 4 });
+      t.seg(12, { grade: -0.01, width: 4 });
+      t.seg(20, { grade: -0.17 }); // roll-in
+      t.seg(40, { grade: -0.04 }); // manual straight
+      t.log(0.15, { side: 1 });
+      t.seg(22);
+      t.log(0.25, { side: -1 });
+      t.seg(24);
+      t.log(0.35, { side: 1 });
+      t.seg(20, { grade: -0.05 });
+      t.seg(30, { turn: 70, grade: -0.06 });
+      t.seg(16, { grade: -0.05 });
+      t.rollers(4, 0.42, 8.5, { grade: -0.03 });
+      t.seg(10, { grade: -0.05 });
+      t.seg(34, { turn: -140, grade: -0.06 });
+      t.seg(18, { grade: -0.07 });
+      t.table(1.15, { lip: 24, deck: 3.2, grade: -0.03 });
+      t.seg(24, { grade: -0.06 });
+      t.checkpoint('Split 1');
+      t.seg(32, { turn: 130, grade: -0.06 });
+      t.seg(14, { grade: -0.05 });
+      t.seg(30, { turn: -110, grade: -0.06 });
+      t.seg(22, { grade: -0.08 });
+      t.table(1.5, { lip: 27, deck: 4.2, grade: -0.04 });
+      t.seg(20, { grade: -0.06 });
+      t.rollers(3, 0.5, 9.5, { grade: -0.03 });
+      t.seg(8, { grade: -0.05 });
+      t.seg(28, { turn: 100, grade: -0.06 });
+      t.ledge(0.75, { grade: -0.02, buildLen: 8 });
+      t.seg(20, { grade: -0.13 });
+      t.seg(28, { turn: -90, grade: -0.06 });
+      t.checkpoint('Split 2');
+      t.seg(22, { grade: -0.08 });
+      t.table(1.85, { lip: 29, deck: 5, grade: -0.04 });
+      t.seg(30, { grade: -0.05 });
+      t.seg(26, { turn: 40, grade: -0.04 });
+      t.seg(26, { grade: -0.02, width: 6 });
+      t.finish();
+      t.seg(40, { grade: 0.0, width: 8 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
+  // RED MESA — desert jump line at sunset: tables, gaps, a step-down and hip berms.
+  // -------------------------------------------------------------------------------------------
+  red_mesa: {
+    theme: 'mesa',
+    seed: 17,
+    build: () => {
+      const t = new TrailBuilder({ y: 96, heading: 0, width: 4.8 });
+      t.seg(12, { grade: -0.01 });
+      t.seg(26, { grade: -0.22 }); // start ramp
+      t.seg(18, { grade: -0.05 });
+      t.table(1.6, { lip: 28, deck: 4.4, grade: -0.04 });
+      t.seg(20, { grade: -0.07 });
+      t.table(2.0, { lip: 30, deck: 5.4, grade: -0.04 });
+      t.seg(22, { grade: -0.07 });
+      t.double(1.8, 5.6, { lip: 30, grade: -0.05 });
+      t.seg(22, { grade: -0.06 });
+      t.seg(30, { turn: 105, grade: -0.05 });
+      t.seg(16, { grade: -0.08 });
+      t.rollers(3, 0.55, 10, { grade: -0.03 });
+      t.seg(8, { grade: -0.07 });
+      t.table(2.3, { lip: 32, deck: 6, grade: -0.04 });
+      t.seg(22, { grade: -0.07 });
+      t.checkpoint('Split 1');
+      t.double(2.1, 6.6, { lip: 31, grade: -0.05 });
+      t.seg(22, { grade: -0.06 });
+      t.seg(34, { turn: -150, grade: -0.05 });
+      t.seg(18, { grade: -0.09 });
+      t.ledge(1.6, { grade: -0.02, buildLen: 10 });
+      t.seg(24, { grade: -0.2 });
+      t.seg(16, { grade: -0.04 });
+      t.double(2.5, 7.4, { lip: 33, grade: -0.05 });
+      t.seg(26, { grade: -0.06 });
+      t.seg(30, { turn: 110, grade: -0.05 });
+      t.checkpoint('Split 2');
+      t.seg(12, { grade: -0.08 });
+      t.table(2.4, { lip: 32, deck: 6.4, grade: -0.04 });
+      t.seg(20, { grade: -0.07 });
+      t.double(2.0, 6.2, { lip: 30, grade: -0.05 });
+      t.seg(22, { grade: -0.06 });
+      t.seg(28, { turn: -65, grade: -0.05 });
+      t.seg(26, { grade: -0.02, width: 8 });
+      t.finish();
+      t.seg(42, { grade: 0.0, width: 10 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
+  // MOSSBACK — tight, technical old-growth singletrack: roots, rocks, mud and timber.
+  // -------------------------------------------------------------------------------------------
+  mossback: {
+    theme: 'forest',
+    seed: 29,
+    build: () => {
+      const t = new TrailBuilder({ y: 78, heading: 0, width: 3.2 });
+      t.seg(10, { grade: -0.02 });
+      t.seg(22, { grade: -0.14, sideSlope: 0.12 });
+      t.roots(14, 0.08, { grade: -0.07 });
+      t.seg(26, { turn: 80, grade: -0.07, sideSlope: 0.2 });
+      t.seg(12, { grade: -0.06 });
+      t.bridge(30, 1.4, { grade: -0.05, deck: 2.4 });
+      t.seg(10, { grade: -0.07 });
+      t.seg(30, { turn: -130, grade: -0.07, sideSlope: -0.18 });
+      t.mud(18, { grade: -0.03 });
+      t.seg(14, { grade: -0.08 });
+      t.rocks(22, 0.15, { grade: -0.1 });
+      t.seg(12, { grade: -0.06 });
+      t.checkpoint('Split 1');
+      t.seg(28, { turn: 120, grade: -0.07, sideSlope: 0.22 });
+      t.seg(10, { grade: -0.05 });
+      t.bridge(20, 1.8, { grade: -0.02, deck: 2.6, rampIn: 10, rampOut: 0 }); // ride off the end
+      t.seg(22, { grade: -0.16 });
+      t.rollers(3, 0.45, 8, { grade: -0.04 });
+      t.seg(26, { turn: -100, grade: -0.07, sideSlope: -0.2 });
+      t.roots(16, 0.09, { grade: -0.08 });
+      t.log(0.3);
+      t.seg(14, { grade: -0.06 });
+      t.table(1.4, { lip: 27, deck: 3.6, grade: -0.04 });
+      t.seg(16, { grade: -0.07 });
+      t.seg(26, { turn: 95, grade: -0.07, sideSlope: 0.16 });
+      t.checkpoint('Split 2');
+      t.mud(22, { grade: -0.03 });
+      t.seg(12, { grade: -0.09 });
+      t.rocks(18, 0.17, { grade: -0.11 });
+      t.seg(10, { grade: -0.05 });
+      t.woodKicker(5.2, 26, { grade: -0.03, deck: 3 });
+      t.seg(3.6, { grade: -0.06 });
+      t.mound(1.25, { grade: -0.05, land: 26 });
+      t.seg(14, { grade: -0.07 });
+      t.seg(26, { turn: -85, grade: -0.07, sideSlope: -0.14 });
+      t.bridge(32, 1.3, { grade: -0.05, deck: 2.2 });
+      t.seg(12, { grade: -0.07 });
+      t.ledge(1.2, { grade: -0.02, buildLen: 8 });
+      t.seg(22, { grade: -0.15 });
+      t.seg(24, { turn: 60, grade: -0.05, sideSlope: 0 });
+      t.seg(22, { grade: -0.02, width: 6.5 });
+      t.finish();
+      t.seg(36, { grade: 0.0, width: 8 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
+  // SLATE WORKS — freeride lines through an abandoned quarry. Big drops, hidden cowbells.
+  // -------------------------------------------------------------------------------------------
+  slate_works: {
+    theme: 'quarry',
+    seed: 41,
+    build: () => {
+      const t = new TrailBuilder({ y: 110, heading: 0, width: 4.8 });
+      const bell = (label: string, lat: number, up: number, at = 0): void => {
+        t.mark('token', { label, lat, up, at });
+      };
+      t.seg(12, { grade: -0.01 });
+      bell('Gatehouse', 0, 1.3, -4);
+      t.seg(24, { grade: -0.18 });
+      t.seg(16, { grade: -0.05 });
+      t.ledge(1.3, { grade: -0.02, buildLen: 9 });
+      bell('First Bench', 0, 2.6, 1.5);
+      t.seg(22, { grade: -0.17 });
+      t.seg(30, { turn: 95, grade: -0.05 });
+      bell('High Line', 2.6, 1.8, -12);
+      t.rocks(22, 0.16, { grade: -0.09 });
+      t.seg(12, { grade: -0.05 });
+      t.woodKicker(6.2, 30, { grade: -0.03, deck: 3.6 });
+      bell('Scaffold Air', 0, 4.2, 3.5);
+      t.seg(4.4, { grade: -0.07 });
+      t.mound(1.9, { grade: -0.05, land: 29 });
+      t.seg(18, { grade: -0.07 });
+      t.checkpoint('Split 1');
+      t.seg(34, { turn: -150, grade: -0.05 });
+      bell('Crusher Corner', -2.8, 1.5, -16);
+      t.seg(14, { grade: -0.08 });
+      t.ledge(2.2, { grade: -0.02, buildLen: 11 });
+      bell('Second Bench', 0, 3.4, 2);
+      t.seg(26, { grade: -0.24 });
+      t.seg(14, { grade: -0.04 });
+      t.table(2.1, { lip: 30, deck: 5.6, grade: -0.04 });
+      bell('Table Top', 0, 4.4, -9);
+      t.seg(20, { grade: -0.07 });
+      t.seg(30, { turn: 120, grade: -0.05 });
+      t.bridge(30, 2.2, { grade: -0.03, deck: 2.8, rampIn: 12, rampOut: 0 });
+      bell('Gantry', 0, 3.6, -14);
+      t.seg(26, { grade: -0.2 });
+      t.checkpoint('Split 2');
+      t.rollers(3, 0.55, 10, { grade: -0.03 });
+      bell('Pump House', 2.2, 1.6, -15);
+      t.seg(10, { grade: -0.07 });
+      t.double(2.3, 7.4, { lip: 32, grade: -0.05 });
+      bell('Slate Gap', 0, 4.6, -9);
+      t.seg(22, { grade: -0.06 });
+      t.seg(32, { turn: -110, grade: -0.05 });
+      bell('Inside Line', 2.9, 1.5, -14);
+      t.rocks(18, 0.18, { grade: -0.1 });
+      t.seg(12, { grade: -0.05 });
+      t.ledge(3.0, { grade: -0.02, buildLen: 12 });
+      bell('The Big Bench', 0, 4.2, 2.5);
+      t.seg(30, { grade: -0.27 });
+      t.seg(20, { grade: -0.03 });
+      t.seg(26, { turn: 45, grade: -0.04 });
+      bell('Weighbridge', -3.2, 1.5, -10);
+      t.seg(26, { grade: -0.02, width: 8.5 });
+      t.finish();
+      t.seg(42, { grade: 0.0, width: 10 });
+      return t.build();
+    },
+  },
+
+  // -------------------------------------------------------------------------------------------
+  // FIRST LIGHT — a long ridge-line descent at dawn. Fast, exposed, everything at once.
+  // -------------------------------------------------------------------------------------------
+  first_light: {
+    theme: 'alpine',
+    seed: 53,
+    build: () => {
+      const t = new TrailBuilder({ y: 150, heading: 0, width: 3.8 });
+      t.seg(12, { grade: -0.01 });
+      t.seg(30, { grade: -0.2 });
+      t.seg(40, { grade: -0.08, sideSlope: 0.25 });
+      t.rocks(26, 0.15, { grade: -0.1 });
+      t.seg(34, { turn: 60, grade: -0.08, sideSlope: 0.3 });
+      t.seg(24, { grade: -0.09 });
+      t.table(1.9, { lip: 28, deck: 5.2, grade: -0.05 });
+      t.seg(26, { grade: -0.09 });
+      t.seg(34, { turn: -125, grade: -0.07, sideSlope: -0.3 });
+      t.seg(20, { grade: -0.1 });
+      t.ledge(1.8, { grade: -0.03, buildLen: 10 });
+      t.seg(26, { grade: -0.22 });
+      t.rollers(4, 0.5, 9.5, { grade: -0.04 });
+      t.checkpoint('Split 1');
+      t.seg(30, { turn: 110, grade: -0.07, sideSlope: 0.28 });
+      t.seg(30, { grade: -0.11 });
+      t.double(2.4, 8, { lip: 32, grade: -0.06 });
+      t.seg(26, { grade: -0.08 });
+      t.rocks(24, 0.18, { grade: -0.12 });
+      t.seg(30, { turn: -95, grade: -0.07, sideSlope: -0.26 });
+      t.bridge(34, 1.6, { grade: -0.05, deck: 2.6 });
+      t.seg(18, { grade: -0.1 });
+      t.checkpoint('Split 2');
+      t.table(2.4, { lip: 31, deck: 6.2, grade: -0.05 });
+      t.seg(24, { grade: -0.09 });
+      t.seg(32, { turn: 105, grade: -0.07, sideSlope: 0.24 });
+      t.mud(20, { grade: -0.03 });
+      t.seg(16, { grade: -0.12 });
+      t.ledge(2.6, { grade: -0.03, buildLen: 12 });
+      t.seg(30, { grade: -0.26 });
+      t.seg(18, { grade: -0.05 });
+      t.checkpoint('Split 3');
+      t.seg(30, { turn: -120, grade: -0.06, sideSlope: -0.22 });
+      t.seg(26, { grade: -0.15 });
+      t.double(2.9, 8.8, { lip: 34, grade: -0.06 }); // The Notch
+      t.seg(30, { grade: -0.08 });
+      t.rollers(3, 0.55, 10.5, { grade: -0.04 });
+      t.seg(30, { turn: 95, grade: -0.06, sideSlope: 0.2 });
+      t.roots(14, 0.08, { grade: -0.08 });
+      t.woodKicker(6, 30, { grade: -0.04, deck: 3.4 });
+      t.seg(4.6, { grade: -0.08 });
+      t.mound(1.8, { grade: -0.06, land: 29 });
+      t.seg(20, { grade: -0.08 });
+      t.seg(28, { turn: -70, grade: -0.05, sideSlope: 0 });
+      t.table(2.0, { lip: 29, deck: 5.4, grade: -0.04 });
+      t.seg(26, { grade: -0.05 });
+      t.seg(26, { grade: -0.02, width: 8 });
+      t.finish();
+      t.seg(44, { grade: 0.0, width: 10 });
+      return t.build();
+    },
+  },
+};

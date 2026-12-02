@@ -1,9 +1,4 @@
-export type ZoneId =
-  | 'training_hall'
-  | 'jump_park'
-  | 'timber_shore'
-  | 'harbour_yard'
-  | 'dream_track';
+export type ZoneId = 'honey_run' | 'red_mesa' | 'mossback' | 'slate_works' | 'first_light';
 
 export type SurfaceType =
   | 'dirt'
@@ -57,6 +52,7 @@ export interface BikeSpec {
 
 export interface GameSettings {
   cameraMode: CameraMode;
+  postFx: boolean;
   steeringSensitivity: number;
   tiltSteering: boolean;
   touchControls: 'auto' | 'on' | 'off';
@@ -117,6 +113,7 @@ export interface CheckpointDef {
   width: number;
   isFinish?: boolean;
   label?: string;
+  s: number; // distance along the trail
 }
 
 export interface HopLogDef {
@@ -126,8 +123,11 @@ export interface HopLogDef {
   z: number;
   yaw: number;
   width: number;
-  height: number; // 0.12, 0.22, 0.34 etc.
+  height: number; // metres
   label: string;
+  s: number;
+  side: number; // which side is left open (+1 = rider's right)
+  edge: number; // lateral offset where the log ends
 }
 
 export interface ZoneMeta {
@@ -138,6 +138,7 @@ export interface ZoneMeta {
   accent: string;
   description: string;
   parTime: number;
+  medals: { gold: number; silver: number; bronze: number }; // finish times in seconds
   challenges: ChallengeDef[];
   cargoTagCount: number;
 }
@@ -150,8 +151,10 @@ export interface GroundInfo {
   surface: SurfaceType;
   grip: number;
   drag: number;
-  isRampLip?: boolean;
-  bankAngle?: number;
+  onTrail: boolean;
+  trailS: number;   // distance along the trail centreline (-1 when far from it)
+  trailLat: number; // signed sideways offset from the centreline
+  onStructure: boolean;
 }
 
 export interface InputState {
@@ -226,6 +229,14 @@ export interface BikePhysicsState {
   crashReason: string;
   crashTimer: number;
   mudVisorAmount: number;
+  weightShift: number;      // smoothed fore/aft body position: -1 = hips far back (manual), +1 = far forward (stoppie)
+  pedalCadence: number;     // 0..1 how hard the rider is pedalling right now (0 = coasting, level pedals)
+  brakeInput: number;       // 0..1 brake lever squeeze
+  suspensionVel: number;    // signed chassis heave velocity for rider body absorption (m/s)
+  balance: number;          // manual (+) / stoppie (-) balance read-out: 0 = wheels down, 1 = sweet spot
+  trailS: number;           // distance along the trail (-1 = far off course)
+  onTrail: boolean;
+  sliding: number;          // 0..1 tyre slide amount (cornering past the grip limit / skidding)
 }
 
 export interface TrickPopup {
@@ -290,6 +301,10 @@ export interface ReplayFrame {
   gnd: boolean;
   crash: boolean;
   pm: number; // 0=center, 1=rear(manual), 2=front(stoppie)
+  ca?: number; // crank angle
+  wsf?: number; // weight shift
+  pc?: number; // pedal cadence
+  ct?: number; // crash timer
 }
 
 export interface SavedReplay {
@@ -314,6 +329,7 @@ export interface PlayerProfile {
   completedChallenges: Record<string, boolean>;
   bestTimes: Partial<Record<ZoneId, number>>;
   bestScores: Partial<Record<ZoneId, number>>;
+  bestSplits?: Partial<Record<ZoneId, number[]>>;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

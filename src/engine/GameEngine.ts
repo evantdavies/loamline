@@ -20,6 +20,7 @@ import {
   BikePhysicsState,
   CameraMode,
   ChallengeDef,
+  InputState,
   PlayerProfile,
   RunStats,
   SavedReplay,
@@ -28,9 +29,12 @@ import {
 } from '../types';
 import { buildWorld } from '../world/WorldBuilder';
 import { WorldData } from '../world/ZoneStructures';
+import { PostFx } from './PostFx';
+import { Sky } from './Sky';
 
 export type EngineMode = 'menu' | 'garage' | 'riding' | 'replay';
 export type ReplayCamMode = 'chase' | 'orbit' | 'helmet' | 'trackside';
+export type Medal = 'gold' | 'silver' | 'bronze' | null;
 
 export interface ToastNotice {
   id: number;
@@ -49,6 +53,16 @@ export interface EngineCallbacks {
   onReplaysChange: (replays: SavedReplay[]) => void;
 }
 
+const smoothstep = (a: number, b: number, x: number): number => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+const wrapPi = (a: number): number => {
+  let r = (a + Math.PI) % (Math.PI * 2);
+  if (r < 0) r += Math.PI * 2;
+  return r - Math.PI;
+};
+
 export class GameEngine {
   public profile: PlayerProfile;
   public replays: SavedReplay[];
@@ -59,10 +73,19 @@ export class GameEngine {
   public sound: SoundEngine;
   public physics: BikePhysics;
   public world: WorldData | null = null;
-  public currentZoneId: ZoneId = 'training_hall';
+  public currentZoneId: ZoneId = 'honey_run';
   public runStats: RunStats;
   public trickPopups: TrickPopup[] = [];
   public toasts: ToastNotice[] = [];
+
+  /** False until the rider rolls through the start gate. */
+  public runStarted = false;
+  /** Latest split vs personal best (seconds, negative = ahead), shown briefly on the HUD. */
+  public splitDelta: { value: number | null; label: string; timeLeft: number } | null = null;
+  public lastMedal: Medal = null;
+  public wrongWay = false;
+  /** Context-sensitive coaching line for the HUD (HTML with <kbd> tags). */
+  public hint = '';
 
   // Replay playback state
   public activeReplay: SavedReplay | null = null;
@@ -71,13 +94,12 @@ export class GameEngine {
   public replaySpeed = 1.0;
   public replayCam: ReplayCamMode = 'chase';
 
-  // Garage interactive orbit (starts at crisp side profile matching workshop reference!)
-  public garageYaw = Math.PI * 0.5;
-  public garagePitch = 0.08;
+  // Garage orbit
+  public garageYaw = -Math.PI * 0.58;
+  public garagePitch = 0.14;
   private garageDragging = false;
   private garageLastX = 0;
   private garageLastY = 0;
-  private clearedLogIds = new Set<string>();
 
   private canvas: HTMLCanvasElement;
   private visorMudEl: HTMLElement | null;
@@ -85,17 +107,15 @@ export class GameEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private sunLight: THREE.DirectionalLight;
-  private ambientLight: THREE.HemisphereLight;
-  private skyDome: THREE.Mesh;
-  private skyUniforms: {
-    topColor: { value: THREE.Color };
-    bottomColor: { value: THREE.Color };
-  };
+  private hemi: THREE.HemisphereLight;
+  private sky: Sky;
+  private post: PostFx;
+  private sunDir = new THREE.Vector3(0.4, 0.6, 0.4);
 
   private bikeModel: BikeModel;
   private particles: ParticleSystem;
   private recorder = new ReplayRecorder();
-  private garagePedestal: THREE.Group;
+  private modelState: BikePhysicsState;
 
   private callbacks: EngineCallbacks;
   private rafId = 0;
@@ -105,25 +125,31 @@ export class GameEngine {
   private nextPopupId = 1;
   private nextToastId = 1;
 
-  // Smooth camera tracking vectors
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
   private camInitialized = false;
   private camShake = 0;
-  private fpRollSmooth = 0;
-  private fpPitchSmooth = 0;
+  private camKick = 0;
+  private fpRoll = 0;
+  private fpPitch = 0;
+  private fpYawLead = 0;
+  private fpBlend = 1; // 1 = helmet view, 0 = pulled out (crash)
+  private chaseYaw = 0;
+  private flash = 0;
   private replayState: BikePhysicsState;
+  private headPos = new THREE.Vector3();
+  private headQuat = new THREE.Quaternion();
 
-  // Session marker for practicing jumps/sections
   private sessionMarker: { x: number; y: number; z: number; yaw: number } | null = null;
-  private lastCheckpointPose: { x: number; y: number; z: number; yaw: number } = {
-    x: 0,
-    y: 1,
-    z: 0,
-    yaw: 0,
-  };
+  private lastSafeS = 3;
+  private splitTimes: number[] = [];
+  private clearedLogIds = new Set<string>();
+  private logState = new Map<string, number>();
   private hudTickAccum = 0;
   private runCoinsEarned = 0;
+  private prevTrailS = 0;
+  private wrongWayTimer = 0;
+  private dustAccum = 0;
 
   constructor(canvas: HTMLCanvasElement, visorMudEl: HTMLElement | null, callbacks: EngineCallbacks) {
     this.canvas = canvas;
@@ -137,78 +163,42 @@ export class GameEngine {
     this.sound = new SoundEngine();
     this.sound.setVolume(this.profile.settings.volume);
 
-    // Three.js Renderer
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = this.profile.settings.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.0;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(
-      this.profile.settings.fov,
-      window.innerWidth / window.innerHeight,
-      0.08,
-      650
-    );
+    this.camera = new THREE.PerspectiveCamera(this.profile.settings.fov, window.innerWidth / window.innerHeight, 0.1, 9000);
 
-    // Gradient Sky Dome
-    this.skyUniforms = {
-      topColor: { value: new THREE.Color(0x0c4a6e) },
-      bottomColor: { value: new THREE.Color(0xfde68a) },
-    };
-    const skyGeo = new THREE.SphereGeometry(520, 24, 16);
-    const skyMat = new THREE.ShaderMaterial({
-      uniforms: this.skyUniforms,
-      vertexShader: `
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 topColor;
-        uniform vec3 bottomColor;
-        varying vec3 vWorldPos;
-        void main() {
-          float h = normalize(vWorldPos).y;
-          float t = pow(max(h, 0.0), 0.55);
-          gl_FragColor = vec4(mix(bottomColor, topColor, t), 1.0);
-        }
-      `,
-      side: THREE.BackSide,
-      depthWrite: false,
-    });
-    this.skyDome = new THREE.Mesh(skyGeo, skyMat);
-    this.scene.add(this.skyDome);
+    this.sky = new Sky();
+    this.scene.add(this.sky.group);
 
-    // Lighting
-    this.ambientLight = new THREE.HemisphereLight(0xdbeafe, 0x3b2f26, 0.85);
-    this.scene.add(this.ambientLight);
+    this.hemi = new THREE.HemisphereLight(0xdbeafe, 0x3b2f26, 0.9);
+    this.scene.add(this.hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff5e1, 2.0);
+    this.sunLight = new THREE.DirectionalLight(0xfff5e1, 2.6);
     this.sunLight.castShadow = this.profile.settings.shadows;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 260;
-    const d = 62;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 520;
+    const d = 58;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.12;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Bike & Physics
     const spec = this.getActiveBikeSpec();
     const upgrades = getBikeUpgrades(this.profile, this.profile.selectedBikeId);
     const livery = getBikeLivery(this.profile, this.profile.selectedBikeId);
@@ -223,24 +213,23 @@ export class GameEngine {
       onManualComplete: (timeSec, dist) => this.handleManualComplete(timeSec, dist),
       onStoppieComplete: (timeSec) => this.handleStoppieComplete(timeSec),
       onCrash: (reason) => this.handleCrash(reason),
+      onBump: (sev) => this.handleBump(sev),
     });
     this.replayState = { ...this.physics.state };
+    this.modelState = { ...this.physics.state };
 
     this.particles = new ParticleSystem();
-    this.scene.add(this.particles.points);
+    this.scene.add(this.particles.object);
 
-    // Warm Wooden Workshop Garage Backdrop (matching Image 1!)
-    this.garagePedestal = this.createGarageWorkshop();
-    this.garagePedestal.visible = false;
-    this.scene.add(this.garagePedestal);
+    this.post = new PostFx(this.renderer, this.scene, this.camera);
+    this.post.enabled = this.profile.settings.postFx;
+    this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
 
-    this.runStats = this.createEmptyRunStats('training_hall');
+    this.runStats = this.createEmptyRunStats('honey_run');
 
-    // Load Ground Park (Alpine Valley) as default 3D backdrop!
-    this.loadZoneWorld('training_hall');
+    this.loadZoneWorld('honey_run');
     this.positionBikeAtSpawn();
 
-    // Pointer events for interactive garage orbit + audio unlock
     window.addEventListener('resize', this.onResize);
     window.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
@@ -250,91 +239,7 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
-  private createGarageWorkshop(): THREE.Group {
-    const g = new THREE.Group();
-    const woodWallMat = new THREE.MeshStandardMaterial({ color: 0x6b3a17, roughness: 0.88, flatShading: true });
-    const woodSlatMat = new THREE.MeshStandardMaterial({ color: 0x572e11, roughness: 0.9, flatShading: true });
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0x523620, roughness: 0.92, flatShading: true });
-    const pegboardMat = new THREE.MeshStandardMaterial({ color: 0xd9853b, roughness: 0.78, flatShading: true });
-    const benchMat = new THREE.MeshStandardMaterial({ color: 0x854d1e, roughness: 0.85, flatShading: true });
-    const redBoxMat = new THREE.MeshStandardMaterial({ color: 0xdc3b3b, roughness: 0.45, flatShading: true });
-    const darkTireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9, flatShading: true });
-
-    // Workshop floor
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(9.5, 0.2, 8.5), floorMat);
-    floor.position.y = -0.1;
-    floor.receiveShadow = true;
-    g.add(floor);
-
-    // Wood-slat back wall on -X side (behind bike when viewed from +X!)
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.25, 4.8, 9.0), woodWallMat);
-    backWall.position.set(-2.2, 2.3, 0);
-    backWall.receiveShadow = true;
-    g.add(backWall);
-
-    for (let i = -9; i <= 9; i++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.05, 4.8, 0.04), woodSlatMat);
-      slat.position.set(-2.06, 2.3, i * 0.45);
-      g.add(slat);
-    }
-
-    // Orange Tool Pegboard + hanging low-poly tools (hammer, wrenches, pliers!)
-    const peg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.35, 2.2), pegboardMat);
-    peg.position.set(-2.02, 2.05, -1.65);
-    g.add(peg);
-
-    const toolHandleMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.7, flatShading: true });
-    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xec4899, roughness: 0.6, flatShading: true });
-    const blueMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.6, flatShading: true });
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.7, flatShading: true });
-
-    // Hammer
-    const hammerHandle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.52, 0.06), toolHandleMat);
-    hammerHandle.position.set(-1.95, 2.08, -2.05);
-    const hammerHead = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.09, 0.24), steelMat);
-    hammerHead.position.set(-1.95, 2.35, -2.05);
-    // Pliers & Wrenches
-    const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.42, 0.05), pinkMat);
-    p1.position.set(-1.95, 2.08, -1.65);
-    const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.42, 0.05), blueMat);
-    p2.position.set(-1.95, 2.08, -1.35);
-    const wrench = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.08, 0.85), steelMat);
-    wrench.position.set(-1.95, 1.62, -1.55);
-    g.add(hammerHandle, hammerHead, p1, p2, wrench);
-
-    // Wooden Workbench + Red Toolbox
-    const benchTop = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.1, 2.8), benchMat);
-    benchTop.position.set(-1.62, 1.05, -1.55);
-    benchTop.castShadow = true;
-    const redBox = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.38, 0.68), redBoxMat);
-    redBox.position.set(-1.62, 1.29, -1.32);
-    redBox.castShadow = true;
-    g.add(benchTop, redBox);
-
-    // Spare tires hanging on the right side of the wall
-    for (let i = 0; i < 2; i++) {
-      const spareTire = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.085, 8, 18), darkTireMat);
-      spareTire.rotation.y = Math.PI / 2;
-      spareTire.position.set(-1.95, 1.75 - i * 0.32, 1.9 + i * 0.42);
-      spareTire.castShadow = true;
-      g.add(spareTire);
-    }
-
-    // Warm overhead workshop point light + green metal shade
-    const shade = new THREE.Mesh(
-      new THREE.ConeGeometry(0.32, 0.2, 8),
-      new THREE.MeshStandardMaterial({ color: 0x164e3f, roughness: 0.4, flatShading: true })
-    );
-    shade.position.set(-0.9, 3.05, -1.2);
-    const warmLight = new THREE.PointLight(0xffbe76, 8.5, 12, 1.6);
-    warmLight.position.set(1.2, 2.6, 0.8);
-    g.add(shade, warmLight);
-
-    return g;
-  }
-
   private createEmptyRunStats(zoneId: ZoneId): RunStats {
-    const worldCps = this.world?.checkpoints.length ?? 4;
     return {
       zoneId,
       elapsedTime: 0,
@@ -364,7 +269,7 @@ export class GameEngine {
       finished: false,
       finishTime: 0,
       currentCheckpoint: 0,
-      totalCheckpoints: worldCps,
+      totalCheckpoints: this.world?.checkpoints.length ?? 3,
       collectedTagIds: Object.keys(this.profile.collectedTags).filter((k) => this.profile.collectedTags[k]),
     };
   }
@@ -381,80 +286,84 @@ export class GameEngine {
     const liv = getBikeLivery(this.profile, this.profile.selectedBikeId);
     this.physics.setSpec(spec);
     this.bikeModel.rebuild(spec, upg, liv);
-    this.bikeModel.setFirstPerson(
-      this.mode === 'riding' && this.profile.settings.cameraMode === 'first_person'
-    );
+    this.bikeModel.setFirstPerson(this.mode === 'riding' && this.profile.settings.cameraMode === 'first_person');
   }
 
   public applySettings(): void {
     this.renderer.shadowMap.enabled = this.profile.settings.shadows;
     this.sunLight.castShadow = this.profile.settings.shadows;
+    this.post.enabled = this.profile.settings.postFx;
     this.camera.fov = this.profile.settings.fov;
     this.camera.updateProjectionMatrix();
     this.sound.setVolume(this.profile.settings.volume);
     this.input.setTiltEnabled(this.profile.settings.tiltSteering);
-    this.bikeModel.setFirstPerson(
-      this.mode === 'riding' && this.profile.settings.cameraMode === 'first_person'
-    );
+    this.bikeModel.setFirstPerson(this.mode === 'riding' && this.profile.settings.cameraMode === 'first_person');
     saveProfile(this.profile);
     this.callbacks.onProfileChange(this.profile);
   }
 
   public loadZoneWorld(zoneId: ZoneId): void {
+    if (this.world && this.world.zoneId === zoneId) return;
     if (this.world) {
       this.scene.remove(this.world.group);
+      this.world.dispose();
     }
     this.currentZoneId = zoneId;
     this.world = buildWorld(zoneId);
     this.scene.add(this.world.group);
 
-    // Hide already-collected Harbour Yard Cargo Tags? Actually let's keep them visible with lower glow OR hide collected ones so collection is crystal clear!
     for (const tag of this.world.cargoTags) {
       const mesh = this.world.cargoTagMeshes.get(tag.id);
-      if (mesh) {
-        mesh.visible = !this.profile.collectedTags[tag.id];
-      }
+      if (mesh) mesh.visible = !this.profile.collectedTags[tag.id];
     }
 
-    // Apply zone atmosphere
-    this.skyUniforms.topColor.value.setHex(this.world.skyTopColor);
-    this.skyUniforms.bottomColor.value.setHex(this.world.skyBottomColor);
-    this.scene.fog = new THREE.Fog(this.world.fogColor, this.world.fogNear, this.world.fogFar);
-    this.sunLight.color.setHex(this.world.sunColor);
-    this.sunLight.intensity = this.world.sunIntensity;
-    this.ambientLight.color.setHex(this.world.ambientColor);
-    this.ambientLight.intensity = this.world.ambientIntensity;
+    const th = this.world.theme;
+    const trail = this.world.trail;
+    this.sky.apply(th, trail.pts[trail.pts.length - 1].y);
+    this.scene.fog = new THREE.Fog(th.fogColor, th.fogNear, th.fogFar);
+    this.sunDir.set(...th.sunDir).normalize();
+    this.sunLight.color.setHex(th.sunColor);
+    this.sunLight.intensity = th.sunIntensity;
+    this.hemi.color.setHex(th.hemiSky);
+    this.hemi.groundColor.setHex(th.hemiGround);
+    this.hemi.intensity = th.hemiIntensity;
+    this.renderer.toneMappingExposure = th.exposure;
   }
 
   private positionBikeAtSpawn(): void {
     if (!this.world) return;
     const sp = this.world.spawn;
     this.physics.reset(sp.x, sp.y, sp.z, sp.yaw);
-    this.lastCheckpointPose = { ...sp };
-    this.bikeModel.applyPhysicsState(this.physics.state);
+    this.applyToModel(this.physics.state);
     this.camInitialized = false;
   }
 
   public startZone(zoneId: ZoneId): void {
+    this.camera.clearViewOffset();
     this.sound.unlock();
     this.loadZoneWorld(zoneId);
     this.refreshBikeAppearance();
     this.mode = 'riding';
     this.paused = false;
-    this.garagePedestal.visible = false;
     this.sessionMarker = null;
     this.clearedLogIds.clear();
+    this.logState.clear();
     this.runCoinsEarned = 0;
     this.trickPopups = [];
     this.particles.clear();
     this.recorder.reset();
     this.positionBikeAtSpawn();
     this.runStats = this.createEmptyRunStats(zoneId);
+    this.runStarted = false;
+    this.splitTimes = [];
+    this.splitDelta = null;
+    this.lastMedal = null;
+    this.lastSafeS = 3;
+    this.prevTrailS = 3;
+    this.wrongWay = false;
+    this.fpBlend = 1;
 
-    // Calibrate tilt steering neutral angle on run start (signature MudRider World feature!)
-    if (this.profile.settings.tiltSteering) {
-      this.input.calibrateTilt();
-    }
+    if (this.profile.settings.tiltSteering) this.input.calibrateTilt();
 
     this.bikeModel.setFirstPerson(this.profile.settings.cameraMode === 'first_person');
     this.callbacks.onModeChange('riding');
@@ -466,22 +375,41 @@ export class GameEngine {
     this.startZone(this.currentZoneId);
   }
 
+  /** Rewind to a safe, rolling start a little way back up the trail. */
   public respawnAtCheckpoint(): void {
-    const p = this.lastCheckpointPose;
-    this.physics.reset(p.x, p.y + 0.12, p.z, p.yaw);
+    if (!this.world) return;
+    const trail = this.world.trail;
+    let s = Math.max(3, this.lastSafeS);
+    // Never drop the rider in the middle of a feature: back up to its run-in.
+    for (let pass = 0; pass < 3; pass++) {
+      for (const f of trail.feats) {
+        if (s > f.s0 - 12 && s < f.s0 + f.len + 4) s = Math.max(3, f.s0 - 14);
+      }
+      for (const st of this.world.structures) {
+        if (st.id === 'start_deck') continue;
+        const m = trail.locate(st.x, st.z, 20);
+        if (m && s > m.s - st.length * 0.5 - 10 && s < m.s + st.length * 0.5 + 4) s = Math.max(3, m.s - st.length * 0.5 - 12);
+      }
+    }
+    const pose = trail.poseAt(s);
+    const g = this.world.sampleGround(pose.x, pose.z, 1e6);
+    this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, s > 14 ? 7.5 : 0);
+    this.prevTrailS = s;
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
     this.runStats.comboTricks = [];
     this.camInitialized = false;
-    this.pushPopup('CHECKPOINT RESET', 0, '#38bdf8');
+    this.fpBlend = 1;
+    this.pushPopup('REWIND', 0, '#93c5fd');
   }
 
   public openMenu(): void {
+    this.camera.clearViewOffset();
     this.mode = 'menu';
     this.paused = false;
-    this.garagePedestal.visible = false;
     this.sound.silenceContinuous();
     this.setVisorMud(0);
+    this.post.setSpeed(0);
     this.refreshBikeAppearance();
     this.bikeModel.setFirstPerson(false);
     this.positionBikeAtSpawn();
@@ -494,19 +422,15 @@ export class GameEngine {
     this.paused = false;
     this.sound.silenceContinuous();
     this.setVisorMud(0);
+    this.post.setSpeed(0);
     this.refreshBikeAppearance();
     this.bikeModel.setFirstPerson(false);
-    if (this.world) {
-      const sp = this.world.spawn;
-      this.physics.reset(sp.x, sp.y + 0.02, sp.z, 0);
-      this.bikeModel.applyPhysicsState(this.physics.state);
-      this.garagePedestal.position.set(sp.x, sp.y, sp.z);
-      this.garagePedestal.visible = true;
-    }
+    this.positionBikeAtSpawn();
     this.callbacks.onModeChange('garage');
   }
 
   public startReplay(replay: SavedReplay): void {
+    this.camera.clearViewOffset();
     this.sound.unlock();
     this.loadZoneWorld(replay.zoneId);
     const spec = getBikeById(replay.bikeId);
@@ -519,16 +443,18 @@ export class GameEngine {
     this.replayCam = 'chase';
     this.mode = 'replay';
     this.paused = false;
-    this.garagePedestal.visible = false;
     this.sound.silenceContinuous();
     this.setVisorMud(0);
+    this.post.setSpeed(0);
     this.camInitialized = false;
+    this.bikeModel.setFirstPerson(false);
     this.callbacks.onModeChange('replay');
   }
 
   public setReplayCam(cam: ReplayCamMode): void {
     this.replayCam = cam;
     this.bikeModel.setFirstPerson(cam === 'helmet');
+    this.camInitialized = false;
   }
 
   public saveCurrentRunReplay(): SavedReplay | null {
@@ -558,9 +484,7 @@ export class GameEngine {
   public togglePause(force?: boolean): void {
     if (this.mode !== 'riding') return;
     this.paused = force !== undefined ? force : !this.paused;
-    if (this.paused) {
-      this.sound.silenceContinuous();
-    }
+    if (this.paused) this.sound.silenceContinuous();
     this.callbacks.onPauseChange(this.paused);
   }
 
@@ -570,45 +494,46 @@ export class GameEngine {
     const next = order[(idx + 1) % order.length];
     this.profile.settings.cameraMode = next;
     this.bikeModel.setFirstPerson(this.mode === 'riding' && next === 'first_person');
+    this.camInitialized = false;
     saveProfile(this.profile);
     this.callbacks.onProfileChange(this.profile);
     const names: Record<CameraMode, string> = {
-      first_person: 'HELMET POV',
+      first_person: 'HELMET CAM',
       chase: 'CHASE CAM',
-      action: 'FORK ACTION CAM',
+      action: 'LOW CHASE',
     };
     this.pushPopup(names[next], 0, '#e2e8f0');
+  }
+
+  public getMedalFor(zoneId: ZoneId, time: number | undefined): Medal {
+    if (time === undefined) return null;
+    const m = getZoneMeta(zoneId).medals;
+    if (time <= m.gold) return 'gold';
+    if (time <= m.silver) return 'silver';
+    if (time <= m.bronze) return 'bronze';
+    return null;
   }
 
   // ============== PHYSICS EVENT HANDLERS ==============
   private handleHop(charge: number): void {
     this.sound.playHop();
     this.runStats.bunnyHops += 1;
-    const pts = Math.round(60 + charge * 90);
-    this.addComboTrick('BUNNY HOP', pts, '#a3e635');
-    this.particles.emit(
-      this.physics.state.x,
-      this.physics.state.y,
-      this.physics.state.z,
-      -this.physics.state.vx * 0.15,
-      0.5,
-      -this.physics.state.vz * 0.15,
-      this.physics.state.surface,
-      7
-    );
+    const s = this.physics.state;
+    this.particles.burst(s.x, s.y, s.z, -s.vx * 0.15, 0.6, -s.vz * 0.15, s.surface, 8);
+    void charge;
   }
 
   private handlePumpBoost(gain: number): void {
     this.sound.playPumpBoost();
     this.runStats.pumpBoosts += 1;
-    this.runStats.score += 120;
-    this.pushPopup(`PUMP BOOST +${Math.round(gain * 3.6)} KM/H`, 120, '#38bdf8');
+    this.runStats.score += 100;
+    this.pushPopup(`PUMP +${Math.max(1, Math.round(gain * 3.6))} KM/H`, 100, '#38bdf8');
   }
 
   private handleTrick(name: string, points: number, color: string): void {
     this.sound.playTrick();
     if (name === 'BARSPIN') this.runStats.barspins += 1;
-    if (name === 'AIR WHIP') this.runStats.whips += 1;
+    if (name === 'WHIP') this.runStats.whips += 1;
     if (name === 'BACKFLIP') this.runStats.backflips += 1;
     if (name === 'FRONTFLIP') this.runStats.frontflips += 1;
     if (name === 'TABLETOP') this.runStats.tabletops += 1;
@@ -618,16 +543,22 @@ export class GameEngine {
   private handleManualComplete(timeSec: number, dist: number): void {
     if (timeSec > this.runStats.maxManualTime) this.runStats.maxManualTime = timeSec;
     if (dist > this.runStats.maxManualDist) this.runStats.maxManualDist = dist;
-    const pts = Math.round(timeSec * 140 + dist * 8);
+    const pts = Math.round(timeSec * 140 + dist * 6);
     this.runStats.score += pts;
     this.pushPopup(`MANUAL ${timeSec.toFixed(1)}s`, pts, '#fbbf24');
   }
 
   private handleStoppieComplete(timeSec: number): void {
     if (timeSec > this.runStats.maxStoppieTime) this.runStats.maxStoppieTime = timeSec;
-    const pts = Math.round(timeSec * 220);
+    const pts = Math.round(timeSec * 240);
     this.runStats.score += pts;
     this.pushPopup(`STOPPIE ${timeSec.toFixed(1)}s`, pts, '#38bdf8');
+  }
+
+  private handleBump(severity: number): void {
+    this.camShake = Math.max(this.camShake, Math.min(0.5, severity * 1.6));
+    this.camKick = Math.max(this.camKick, severity * 0.5);
+    if (severity > 0.1) this.sound.playLanding(Math.min(1, severity * 2.5), this.physics.state.surface);
   }
 
   private handleLanding(
@@ -639,45 +570,36 @@ export class GameEngine {
   ): void {
     const s = this.physics.state;
     this.sound.playLanding(impactSpeed / 12, s.surface);
-    this.camShake = Math.min(0.42, impactSpeed * 0.028);
-
-    this.particles.emit(s.x, s.y, s.z, 0, 0.8, 0, s.surface, quality === 'sketchy' ? 18 : 11);
+    this.camShake = Math.max(this.camShake, Math.min(0.45, impactSpeed * 0.03));
+    this.camKick = Math.max(this.camKick, Math.min(0.5, impactSpeed * 0.035));
+    this.particles.burst(s.x, s.y, s.z, s.vx * 0.2, 1.0, s.vz * 0.2, s.surface, quality === 'sketchy' ? 22 : 14);
 
     if (airHeight > this.runStats.maxAirHeight) this.runStats.maxAirHeight = airHeight;
     if (airTime > this.runStats.maxAirTime) this.runStats.maxAirTime = airTime;
 
-    if (airHeight > 1.8) {
-      this.addComboTrick(`BIG AIR ${airHeight.toFixed(1)}m`, Math.round(airHeight * 75), '#fb923c');
-    }
+    if (airHeight > 1.6) this.addComboTrick(`${airHeight.toFixed(1)} m AIR`, Math.round(airHeight * 80), '#fb923c');
 
-    if (quality === 'stomped' || quality === 'clean') {
+    if (quality !== 'sketchy') {
       this.runStats.cleanLandings += 1;
       if (isDrop) {
         this.runStats.dropStomps += 1;
-        this.addComboTrick('DROP STOMP', 220, '#f97316');
+        this.addComboTrick('DROP', 200, '#f97316');
       }
-
       if (this.runStats.comboScore > 0) {
         const mult = Math.min(4, 1 + (this.runStats.comboCount - 1) * 0.35);
-        const qualityMult = quality === 'stomped' ? 1.25 : 1.0;
-        const banked = Math.round(this.runStats.comboScore * mult * qualityMult);
+        const banked = Math.round(this.runStats.comboScore * mult * (quality === 'stomped' ? 1.25 : 1));
         this.runStats.score += banked;
-        if (banked > 0) {
-          this.checkComboChallenge(banked);
-        }
-        const label = quality === 'stomped' ? 'STOMPED!' : 'CLEAN LANDING';
-        this.pushPopup(label, banked, quality === 'stomped' ? '#a3e635' : '#4ade80');
-      } else if (quality === 'stomped' && airHeight > 0.9) {
-        this.runStats.score += 120;
-        this.pushPopup('STOMPED!', 120, '#a3e635');
+        if (banked > 0) this.checkComboChallenge(banked);
+        this.pushPopup(quality === 'stomped' ? 'STOMPED' : 'CLEAN', banked, quality === 'stomped' ? '#a3e635' : '#4ade80');
+      } else if (quality === 'stomped' && airTime > 0.5) {
+        this.runStats.score += 80;
+        this.pushPopup('STOMPED', 80, '#a3e635');
       }
     } else {
-      // Sketchy landing halves combo
-      const banked = Math.round(this.runStats.comboScore * 0.45);
+      const banked = Math.round(this.runStats.comboScore * 0.4);
       this.runStats.score += banked;
-      this.pushPopup('SKETCHY LANDING', banked, '#f59e0b');
+      this.pushPopup('SKETCHY', banked, '#f59e0b');
     }
-
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
     this.runStats.comboTricks = [];
@@ -685,14 +607,15 @@ export class GameEngine {
 
   private handleCrash(reason: string): void {
     this.sound.playCrash();
-    this.camShake = 0.7;
+    this.camShake = 0.8;
+    this.flash = 1;
     this.runStats.crashes += 1;
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
     this.runStats.comboTricks = [];
     const s = this.physics.state;
-    this.particles.emit(s.x, s.y + 0.3, s.z, 0, 1.8, 0, s.surface, 26);
-    this.pushPopup(`WIPEOUT · ${reason}`, 0, '#ef4444');
+    this.particles.burst(s.x, s.y + 0.3, s.z, s.vx * 0.3, 2.2, s.vz * 0.3, s.surface, 34);
+    this.pushPopup(reason.toUpperCase(), 0, '#f87171');
   }
 
   private addComboTrick(name: string, points: number, color: string): void {
@@ -703,24 +626,12 @@ export class GameEngine {
   }
 
   private pushPopup(text: string, points: number, color: string): void {
-    this.trickPopups.unshift({
-      id: this.nextPopupId++,
-      text,
-      points,
-      color,
-      timeLeft: 2.0,
-    });
+    this.trickPopups.unshift({ id: this.nextPopupId++, text, points, color, timeLeft: 2.2 });
     if (this.trickPopups.length > 4) this.trickPopups.pop();
   }
 
   private pushToast(title: string, subtitle: string, accent: string): void {
-    this.toasts.unshift({
-      id: this.nextToastId++,
-      title,
-      subtitle,
-      accent,
-      timeLeft: 3.8,
-    });
+    this.toasts.unshift({ id: this.nextToastId++, title, subtitle, accent, timeLeft: 3.8 });
     if (this.toasts.length > 3) this.toasts.pop();
   }
 
@@ -731,35 +642,83 @@ export class GameEngine {
     this.lastFrameTime = now;
     this.worldTime += rawDt;
 
-    if (this.world) {
-      this.world.updateVisuals(this.worldTime, rawDt);
-    }
+    if (this.mode === 'riding') this.updateRiding(rawDt);
+    else if (this.mode === 'menu') this.updateMenuCamera(rawDt);
+    else if (this.mode === 'garage') this.updateGarageCamera(rawDt);
+    else if (this.mode === 'replay') this.updateReplay(rawDt);
 
-    if (this.mode === 'riding') {
-      this.updateRiding(rawDt);
-    } else if (this.mode === 'menu') {
-      this.updateMenuCamera(rawDt);
-    } else if (this.mode === 'garage') {
-      this.updateGarageCamera(rawDt);
-    } else if (this.mode === 'replay') {
-      this.updateReplay(rawDt);
-    }
-
-    // Keep sky dome & sun shadow frustum centered around bike!
     const bp = this.bikeModel.root.position;
-    this.skyDome.position.copy(bp);
-    if (this.world) {
-      this.sunLight.position.copy(bp).add(this.world.sunPosition);
-      this.sunLight.target.position.copy(bp);
-      this.sunLight.target.updateMatrixWorld();
-    }
+    if (this.world) this.world.updateVisuals(this.worldTime, rawDt, bp);
+    this.sky.update(this.camera.position, this.worldTime);
+    this.sunLight.position.copy(bp).addScaledVector(this.sunDir, 220);
+    this.sunLight.target.position.copy(bp);
+    this.sunLight.target.updateMatrixWorld();
 
+    this.flash = Math.max(0, this.flash - rawDt * 1.6);
+    this.post.setFlash(this.flash * 0.7);
     this.particles.update(rawDt);
-    this.renderer.render(this.scene, this.camera);
+    this.post.render();
   };
 
-  private updateRiding(dt: number): void {
+  /** Hand a physics state to the model, shifting the root so each pivot mode sits on its wheel. */
+  private applyToModel(s: BikePhysicsState): void {
+    const m = this.modelState;
+    Object.assign(m, s);
+    if (s.grounded && !s.crashed) {
+      const halfWB = this.physics_wheelbase() * 0.5;
+      if (s.pivotMode === 'rear') m.y = s.y - Math.sin(s.pitch) * halfWB;
+      else if (s.pivotMode === 'front') m.y = s.y + Math.sin(s.pitch) * halfWB;
+    }
+    this.bikeModel.applyPhysicsState(m);
+  }
+
+  private physics_wheelbase(): number {
+    return this.getActiveBikeSpec().wheelbase;
+  }
+
+  /** Test hook: run the ride forward without rendering, with optional scripted input. */
+  public debugSim(seconds: number, override: Partial<InputState> = {}, autopilotCap = 0): void {
+    const steps = Math.round(seconds * 60);
+    for (let i = 0; i < steps; i++) {
+      const o: Partial<InputState> = { ...override };
+      if (autopilotCap > 0 && this.world) {
+        const st = this.physics.state;
+        const look = this.world.trail.poseAt(Math.max(0, st.trailS) + 6 + Math.abs(st.speed) * 0.55);
+        const err = wrapPi(Math.atan2(look.x - st.x, look.z - st.z) - st.yaw);
+        o.steer = Math.max(-1, Math.min(1, err * 2.6));
+        o.lean = Math.abs(o.steer) > 0.35 ? o.steer : 0;
+        o.throttle = st.speed < autopilotCap ? 1 : 0;
+        for (const lg of this.world.hopLogs) {
+          const tHit = (lg.s - st.trailS) / Math.max(1, st.speed);
+          if (tHit > 0.22 && tHit < 0.75) {
+            this.debugHop = Math.min(1, this.debugHop + 2.6 / 60);
+            o.hopHeld = true;
+            o.hopCharge = this.debugHop;
+          } else if (tHit <= 0.22 && tHit > 0.08 && this.debugHop > 0) {
+            o.hopJustReleased = true;
+            o.hopCharge = this.debugHop;
+            this.debugHop = 0;
+          }
+        }
+      }
+      this.updateRiding(1 / 60, o);
+    }
+  }
+
+  /** Test hook: put the rider on the trail at distance s. */
+  public debugWarp(s: number, speed = 8): void {
+    if (!this.world) return;
+    const pose = this.world.trail.poseAt(s);
+    const g = this.world.sampleGround(pose.x, pose.z, 1e6);
+    this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, speed);
+    this.prevTrailS = s;
+    this.lastSafeS = s;
+    this.camInitialized = false;
+  }
+
+  private updateRiding(dt: number, override?: Partial<InputState>): void {
     const input = this.input.poll(dt, this.profile.settings);
+    if (override) Object.assign(input, override);
 
     if (input.pausePressed) {
       this.togglePause();
@@ -774,98 +733,96 @@ export class GameEngine {
       return;
     }
     if (input.setMarkerPressed) {
-      const s = this.physics.state;
-      this.sessionMarker = { x: s.x, y: s.y, z: s.z, yaw: s.yaw };
-      this.pushPopup('SESSION MARKER SET', 0, '#a3e635');
+      const st = this.physics.state;
+      if (st.grounded && !st.crashed) {
+        this.sessionMarker = { x: st.x, y: st.y, z: st.z, yaw: st.yaw };
+        this.pushPopup('MARKER SET', 0, '#a3e635');
+      }
     }
     if (input.gotoMarkerPressed && this.sessionMarker) {
       const m = this.sessionMarker;
-      this.physics.reset(m.x, m.y + 0.15, m.z, m.yaw);
+      this.physics.reset(m.x, m.y + 0.05, m.z, m.yaw);
       this.camInitialized = false;
-      this.pushPopup('WARPED TO MARKER', 0, '#38bdf8');
+      this.pushPopup('BACK TO MARKER', 0, '#38bdf8');
     }
 
-    // Fixed-timestep 120Hz physics!
     const fixedDt = 1 / 120;
     this.physicsAccum = Math.min(0.1, this.physicsAccum + dt);
     const prevX = this.physics.state.x;
     const prevZ = this.physics.state.z;
-
+    let first = true;
     if (this.world) {
       while (this.physicsAccum >= fixedDt) {
+        // Edge-triggered inputs must only fire on the first sub-step of a frame.
+        if (!first) {
+          input.hopJustReleased = false;
+          input.barspinPressed = false;
+        }
         this.physics.step(fixedDt, input, this.world);
         this.physicsAccum -= fixedDt;
+        first = false;
       }
     }
 
     const s = this.physics.state;
 
-    // Auto-respawn 1.75s after wipeout if player doesn't press R sooner
-    if (s.crashed && s.crashTimer > 1.85) {
-      this.respawnAtCheckpoint();
+    if (s.crashed && s.crashTimer > 2.1) this.respawnAtCheckpoint();
+
+    // ---- start gate & timer ------------------------------------------------------------------
+    if (!this.runStarted && this.world && !s.crashed) {
+      if (s.trailS >= this.world.startS || Math.hypot(s.x - this.world.spawn.x, s.z - this.world.spawn.z) > 16) {
+        this.runStarted = true;
+        this.sound.playCheckpoint();
+        this.pushPopup('GO', 0, '#a3e635');
+      }
+    }
+    if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime += dt;
+
+    // ---- progress, wrong way, safe respawn point ---------------------------------------------
+    if (s.trailS >= 0 && !s.crashed) {
+      if (s.grounded && s.onTrail && s.speed > 3) {
+        if (s.trailS > this.lastSafeS + 1) this.lastSafeS = s.trailS - 16;
+      }
+      const ds = s.trailS - this.prevTrailS;
+      if (ds < -0.02 && s.speed > 2.5 && !this.runStats.finished) this.wrongWayTimer += dt;
+      else if (ds > 0.01) this.wrongWayTimer = 0;
+      this.wrongWay = this.wrongWayTimer > 1.2;
+      this.prevTrailS = s.trailS;
     }
 
-    // Track Run Stats
-    if (!this.runStats.finished) {
-      this.runStats.elapsedTime += dt;
-    }
     const kmh = Math.abs(s.speed) * 3.6;
     if (kmh > this.runStats.maxSpeedKmh) this.runStats.maxSpeedKmh = kmh;
     if (s.manualActive) {
       if (s.manualDist > this.runStats.maxManualDist) this.runStats.maxManualDist = s.manualDist;
       if (s.manualTime > this.runStats.maxManualTime) this.runStats.maxManualTime = s.manualTime;
     }
-    if (s.stoppieActive && s.stoppieTime > this.runStats.maxStoppieTime) {
-      this.runStats.maxStoppieTime = s.stoppieTime;
+    if (s.stoppieActive && s.stoppieTime > this.runStats.maxStoppieTime) this.runStats.maxStoppieTime = s.stoppieTime;
+    if (!s.grounded && !s.crashed) {
+      if (s.airTime > this.runStats.maxAirTime) this.runStats.maxAirTime = s.airTime;
+      if (s.airPeakHeight > this.runStats.maxAirHeight) this.runStats.maxAirHeight = s.airPeakHeight;
     }
 
-    // Check Hop Log clearances (Ground Park 15cm / 25cm / 35cm logs!)
     this.checkHopLogs(s);
 
     const stepDist = Math.hypot(s.x - prevX, s.z - prevZ);
-    if (s.grounded && !s.crashed && stepDist > 0.001) {
+    if (s.grounded && !s.crashed && stepDist > 0.001 && stepDist < 3) {
       if (s.surface === 'mud') this.runStats.mudDistance += stepDist;
       if (s.surface === 'wood') this.runStats.woodDistance += stepDist;
     }
 
-    // Continuous surface trail particles (mud spray, dirt rooster tail, skid dust!)
-    if (s.grounded && !s.crashed && Math.abs(s.speed) > 4.5) {
-      const rate = s.surface === 'mud' ? 0.65 : s.skidding ? 0.85 : 0.24;
-      if (Math.random() < rate) {
-        const fwdX = Math.sin(s.yaw);
-        const fwdZ = Math.cos(s.yaw);
-        this.particles.emit(
-          s.x - fwdX * 0.6,
-          s.y + 0.08,
-          s.z - fwdZ * 0.6,
-          -s.vx * 0.2,
-          s.surface === 'mud' ? 2.4 : 0.9,
-          -s.vz * 0.2,
-          s.surface,
-          s.surface === 'mud' ? 4 : 2
-        );
-      }
-    }
-
-    // Check Checkpoints & Finish Arch
+    this.emitTrailParticles(dt, s);
     this.checkCheckpoints(s);
-
-    // Check Harbour Yard Cargo Tags!
     this.checkCargoTags(s);
-
-    // Evaluate Zone Challenges in real time
     this.evaluateZoneChallenges();
 
-    // Update Bike 3D Model, Sound, Replay Recorder, Visor Mud
-    this.bikeModel.applyPhysicsState(s);
-    this.sound.updateContinuous(s, input.throttle > 0.1 && s.grounded);
-    this.recorder.record(this.runStats.elapsedTime, dt, s);
+    this.applyToModel(s);
+    (this.bikeModel as unknown as { update?: (dt: number) => void }).update?.(dt);
+    this.sound.updateContinuous(s, s.pedalCadence > 0.3 && s.grounded);
+    if (this.runStarted) this.recorder.record(this.runStats.elapsedTime, dt, this.modelState);
     this.setVisorMud(this.profile.settings.cameraMode === 'first_person' ? s.mudVisorAmount : 0);
 
-    // Update Camera
-    this.updateRidingCamera(dt, s);
+    this.updateRidingCamera(dt, s, this.profile.settings.cameraMode);
 
-    // Decay popups & toasts
     for (let i = this.trickPopups.length - 1; i >= 0; i--) {
       this.trickPopups[i].timeLeft -= dt;
       if (this.trickPopups[i].timeLeft <= 0) this.trickPopups.splice(i, 1);
@@ -874,95 +831,170 @@ export class GameEngine {
       this.toasts[i].timeLeft -= dt;
       if (this.toasts[i].timeLeft <= 0) this.toasts.splice(i, 1);
     }
+    if (this.splitDelta) {
+      this.splitDelta.timeLeft -= dt;
+      if (this.splitDelta.timeLeft <= 0) this.splitDelta = null;
+    }
 
-    // Notify HUD ~20Hz for smooth lightweight DOM updates
     this.hudTickAccum += dt;
-    if (this.hudTickAccum >= 0.05) {
+    if (this.hudTickAccum >= 0.033) {
       this.hudTickAccum = 0;
+      this.hint = this.computeHint(s);
       this.callbacks.onHudUpdate();
     }
   }
 
+  /** Coaching: say the one thing that matters for what is coming up in the next couple of seconds. */
+  private computeHint(s: BikePhysicsState): string {
+    if (!this.world || !this.profile.settings.showKeyHints) return '';
+    if (s.crashed || this.runStats.finished) return '';
+    if (!this.runStarted) return '<kbd>W</kbd> pedal &nbsp; <kbd>A</kbd><kbd>D</kbd> steer &nbsp; <kbd>S</kbd> brake — the clock starts at the gate';
+    if (!s.grounded) {
+      return s.airTime > 0.35 && s.airPeakHeight > 1.2
+        ? '<kbd>←</kbd><kbd>→</kbd> whip &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip — let go before you land'
+        : '';
+    }
+    if (s.pivotMode === 'rear' && s.balance > 0.15) return 'Feather <kbd>↓</kbd> to hold the green zone · <kbd>S</kbd> drops the front wheel';
+    if (s.pivotMode === 'front' && s.balance < -0.15) return 'Ease off <kbd>S</kbd> if the rear climbs too high';
+    if (s.trailS < 0) return '';
+    const trail = this.world.trail;
+    const ahead = 10 + Math.abs(s.speed) * 1.9;
+    for (const f of trail.feats) {
+      const d = f.s0 - s.trailS;
+      if (d < -f.len || d > ahead) continue;
+      if (d < -2 && f.kind !== 'rollers' && f.kind !== 'mud' && f.kind !== 'rocks' && f.kind !== 'roots') continue;
+      switch (f.kind) {
+        case 'log':
+          return 'Hold <kbd>SPACE</kbd> to crouch, release just before the log to hop it — or take the gap beside it';
+        case 'rollers':
+          return 'Hold <kbd>SHIFT</kbd> down the back of each roller to pump for free speed';
+        case 'table':
+          return 'Tabletop — stay off the brakes and land on the far slope';
+        case 'double':
+          return 'Gap jump — commit. Too slow and you will come up short';
+        case 'ledge':
+          return 'Drop — keep your speed, stay level, land both wheels together';
+        case 'mud':
+          return 'Mud — slow and slippery, keep it straight';
+        case 'rocks':
+          return 'Rock garden — stay loose and off the brakes';
+        case 'roots':
+          return 'Roots — light on the bars, no sudden steering';
+        case 'mound':
+          return '';
+      }
+    }
+    for (const st of this.world.structures) {
+      if (st.id === 'start_deck') continue;
+      const d = Math.hypot(st.x - s.x, st.z - s.z) - st.length * 0.5;
+      if (d < ahead && d > -2) return st.kind === 'kicker' ? 'Wooden kicker — hit it straight' : 'Timber bridge — it is narrow, look where you want to go';
+    }
+    const i = Math.min(trail.pts.length - 1, Math.max(0, Math.round(s.trailS + ahead * 0.6)));
+    if (Math.abs(trail.pts[i].curv) > 0.045) return 'Berm — steer with <kbd>A</kbd><kbd>D</kbd> and lean <kbd>←</kbd><kbd>→</kbd> into it for more grip';
+    if (s.speed > 5 && this.runStats.maxManualTime < 2) return 'Clear straight: hold <kbd>↓</kbd> to lift the front wheel into a manual';
+    if (s.speed > 6 && this.runStats.maxStoppieTime < 1) return 'Try a stoppie: hold <kbd>↑</kbd> and squeeze <kbd>S</kbd>';
+    return '';
+  }
+
+  private emitTrailParticles(dt: number, s: BikePhysicsState): void {
+    if (!s.grounded || s.crashed) return;
+    const v = Math.abs(s.speed);
+    if (v < 3) return;
+    const fwdX = Math.sin(s.yaw);
+    const fwdZ = Math.cos(s.yaw);
+    const rate = s.surface === 'mud' ? 46 : s.sliding > 0.25 ? 60 * s.sliding : s.surface === 'wood' ? 0 : 3 + v * 0.7;
+    this.dustAccum += rate * dt;
+    while (this.dustAccum >= 1) {
+      this.dustAccum -= 1;
+      const back = this.physics_wheelbase() * 0.5;
+      this.particles.emit(
+        s.x - fwdX * back,
+        s.y + 0.06,
+        s.z - fwdZ * back,
+        -s.vx * 0.12,
+        s.surface === 'mud' ? 2.6 : 0.7 + s.sliding * 1.2,
+        -s.vz * 0.12,
+        s.surface,
+        s.sliding > 0.25 || s.surface === 'mud' ? 1.4 : 1
+      );
+    }
+  }
+
   private checkHopLogs(s: BikePhysicsState): void {
-    if (!this.world || this.world.hopLogs.length === 0 || s.crashed) return;
+    if (!this.world || this.world.hopLogs.length === 0 || s.crashed || s.trailS < 0) return;
     for (const log of this.world.hopLogs) {
       if (this.clearedLogIds.has(log.id)) continue;
-      const dx = s.x - log.x;
-      const dz = s.z - log.z;
-      const sinY = Math.sin(log.yaw);
-      const cosY = Math.cos(log.yaw);
-      const localZ = dx * sinY + dz * cosY;
-      const localX = dx * cosY - dz * sinY;
-
-      if (Math.abs(localX) < log.width * 0.55 && Math.abs(localZ) < 0.95) {
+      const d = s.trailS - log.s;
+      // Track the lowest wheel clearance while passing over the log (going round it does not count).
+      if (d > -0.9 && d < 0.9) {
+        const loc = this.world.trail.locate(s.x, s.z, 12);
+        if (!loc || loc.lat * log.side > log.edge - 0.1) {
+          this.logState.set(log.id, -1);
+          continue;
+        }
         const clearance = s.y - log.y;
-        if (!s.grounded && clearance >= log.height * 0.72) {
-          this.clearedLogIds.add(log.id);
-          this.runStats.logsCleared += 1;
-          this.runStats.score += 220;
-          this.sound.playTrick();
-          this.pushPopup(`CLEARED ${log.label.toUpperCase()}!`, 220, '#a3e635');
-        } else if (s.grounded && Math.abs(localZ) < 0.35 && s.speed > 5.0 && log.height >= 0.24) {
-          // Bumping a tall log without hopping slows you down realistically!
-          s.vx *= 0.62;
-          s.vz *= 0.62;
-          s.frontCompression = 0.85;
-          this.camShake = 0.25;
+        const prev = this.logState.get(log.id);
+        this.logState.set(log.id, prev === undefined ? clearance : Math.min(prev, clearance));
+      } else if (d >= 0.9 && d < 6) {
+        const min = this.logState.get(log.id);
+        if (min !== undefined) {
+          this.logState.delete(log.id);
+          if (min >= log.height * 0.9) {
+            this.clearedLogIds.add(log.id);
+            this.runStats.logsCleared += 1;
+            this.runStats.score += 220;
+            this.sound.playTrick();
+            this.pushPopup(`CLEARED ${log.label.toUpperCase()}`, 220, '#a3e635');
+          }
         }
       }
     }
   }
 
   private checkCheckpoints(s: BikePhysicsState): void {
-    if (!this.world || this.runStats.finished) return;
+    if (!this.world || this.runStats.finished || s.crashed) return;
     const cpIdx = this.runStats.currentCheckpoint;
     if (cpIdx >= this.world.checkpoints.length) return;
-
     const cp = this.world.checkpoints[cpIdx];
-    const dx = s.x - cp.x;
-    const dz = s.z - cp.z;
-    const dist = Math.hypot(dx, dz);
+    if (s.trailS < cp.s || s.trailS > cp.s + 30) return;
+    if (Math.hypot(s.x - cp.x, s.z - cp.z) > cp.width + 28) return;
 
-    if (dist < cp.width * 0.65) {
-      this.runStats.currentCheckpoint += 1;
-      this.lastCheckpointPose = { x: cp.x, y: cp.y + 0.1, z: cp.z, yaw: cp.yaw };
+    this.runStats.currentCheckpoint += 1;
+    this.splitTimes.push(this.runStats.elapsedTime);
+    const best = this.profile.bestSplits?.[this.currentZoneId];
+    const delta = best && best[cpIdx] !== undefined ? this.runStats.elapsedTime - best[cpIdx] : null;
+    this.splitDelta = { value: delta, label: cp.label ?? '', timeLeft: 3.2 };
 
-      if (cp.isFinish) {
-        this.runStats.finished = true;
-        this.runStats.finishTime = this.runStats.elapsedTime;
-        this.sound.playChallengeComplete();
+    if (cp.isFinish) {
+      this.runStats.finished = true;
+      this.runStats.finishTime = this.runStats.elapsedTime;
+      this.sound.playChallengeComplete();
 
-        // Check best time & best score
-        let newRecord = false;
-        const prevBest = this.profile.bestTimes[this.currentZoneId];
-        if (prevBest === undefined || this.runStats.finishTime < prevBest) {
-          this.profile.bestTimes[this.currentZoneId] = Math.round(this.runStats.finishTime * 100) / 100;
-          newRecord = true;
-        }
-        const prevScore = this.profile.bestScores[this.currentZoneId] ?? 0;
-        if (this.runStats.score > prevScore) {
-          this.profile.bestScores[this.currentZoneId] = Math.round(this.runStats.score);
-        }
-
-        // Base completion Mud Coins payout
-        const finishCoins = 50 + Math.round(this.runStats.score * 0.02);
-        this.awardMudCoins(finishCoins);
-        this.runCoinsEarned += finishCoins;
-
-        // Re-evaluate finish challenges immediately
-        this.evaluateZoneChallenges();
-
-        // Auto-save replay of completed run!
-        this.saveCurrentRunReplay();
-
-        saveProfile(this.profile);
-        this.callbacks.onProfileChange(this.profile);
-        this.callbacks.onRunFinished({ ...this.runStats }, newRecord, this.runCoinsEarned);
-      } else {
-        this.sound.playCheckpoint();
-        this.pushPopup(`CHECKPOINT ${cpIdx + 1}/${this.world.checkpoints.length - 1}`, 150, '#38bdf8');
-        this.runStats.score += 150;
+      let newRecord = false;
+      const prevBest = this.profile.bestTimes[this.currentZoneId];
+      if (prevBest === undefined || this.runStats.finishTime < prevBest) {
+        this.profile.bestTimes[this.currentZoneId] = Math.round(this.runStats.finishTime * 100) / 100;
+        if (!this.profile.bestSplits) this.profile.bestSplits = {};
+        this.profile.bestSplits[this.currentZoneId] = this.splitTimes.slice();
+        newRecord = true;
       }
+      const prevScore = this.profile.bestScores[this.currentZoneId] ?? 0;
+      if (this.runStats.score > prevScore) this.profile.bestScores[this.currentZoneId] = Math.round(this.runStats.score);
+
+      this.lastMedal = this.getMedalFor(this.currentZoneId, this.runStats.finishTime);
+      const medalBonus = this.lastMedal === 'gold' ? 150 : this.lastMedal === 'silver' ? 90 : this.lastMedal === 'bronze' ? 50 : 0;
+      const finishCoins = 40 + medalBonus + Math.round(this.runStats.score * 0.02);
+      this.awardMudCoins(finishCoins);
+      this.runCoinsEarned += finishCoins;
+
+      this.evaluateZoneChallenges();
+      this.saveCurrentRunReplay();
+      saveProfile(this.profile);
+      this.callbacks.onProfileChange(this.profile);
+      this.callbacks.onRunFinished({ ...this.runStats }, newRecord, this.runCoinsEarned);
+    } else {
+      this.sound.playCheckpoint();
+      this.runStats.score += 150;
     }
   }
 
@@ -971,21 +1003,20 @@ export class GameEngine {
     for (const tag of this.world.cargoTags) {
       if (this.profile.collectedTags[tag.id]) continue;
       const dx = s.x - tag.x;
-      const dy = s.y + 0.7 - tag.y;
+      const dy = s.y + 0.8 - tag.y;
       const dz = s.z - tag.z;
-      if (dx * dx + dy * dy + dz * dz < 2.35 * 2.35) {
+      if (dx * dx + dy * dy * 0.6 + dz * dz < 2.3 * 2.3) {
         this.profile.collectedTags[tag.id] = true;
         this.runStats.collectedTagIds.push(tag.id);
         const mesh = this.world.cargoTagMeshes.get(tag.id);
         if (mesh) mesh.visible = false;
-
         this.sound.playCargoTag();
-        this.particles.emit(tag.x, tag.y, tag.z, 0, 2.0, 0, 'sparkle', 24);
+        this.particles.burst(tag.x, tag.y, tag.z, 0, 2.0, 0, 'sparkle', 26);
         this.awardMudCoins(45);
         this.runCoinsEarned += 45;
         this.runStats.score += 350;
-        const count = Object.keys(this.profile.collectedTags).filter((k) => this.profile.collectedTags[k]).length;
-        this.pushToast('CARGO TAG FOUND!', `${tag.label} (${count}/13) · +45 Credits`, '#facc15');
+        const count = this.world.cargoTags.filter((t) => this.profile.collectedTags[t.id]).length;
+        this.pushToast('COWBELL', `${tag.label} (${count}/${this.world.cargoTags.length}) · +45 credits`, '#facc15');
         saveProfile(this.profile);
         this.callbacks.onProfileChange(this.profile);
       }
@@ -1004,10 +1035,7 @@ export class GameEngine {
   private evaluateZoneChallenges(): void {
     const meta = getZoneMeta(this.currentZoneId);
     const rs = this.runStats;
-    const totalCollectedTags = Object.keys(this.profile.collectedTags).filter(
-      (k) => this.profile.collectedTags[k]
-    ).length;
-
+    const tags = Object.keys(this.profile.collectedTags).filter((k) => this.profile.collectedTags[k]).length;
     for (const ch of meta.challenges) {
       if (this.profile.completedChallenges[ch.id]) continue;
       let passed = false;
@@ -1070,7 +1098,7 @@ export class GameEngine {
           passed = rs.score >= ch.target;
           break;
         case 'cargo_tags':
-          passed = totalCollectedTags >= ch.target;
+          passed = tags >= ch.target;
           break;
         case 'finish_run':
           passed = rs.finished;
@@ -1084,9 +1112,7 @@ export class GameEngine {
         case 'combo_score':
           break;
       }
-      if (passed) {
-        this.completeChallenge(ch);
-      }
+      if (passed) this.completeChallenge(ch);
     }
   }
 
@@ -1095,7 +1121,7 @@ export class GameEngine {
     this.awardMudCoins(ch.reward);
     this.runCoinsEarned += ch.reward;
     this.sound.playChallengeComplete();
-    this.pushToast(`CHALLENGE COMPLETE`, `${ch.title} · +${ch.reward} Credits`, '#a3e635');
+    this.pushToast('CHALLENGE COMPLETE', `${ch.title} · +${ch.reward} credits`, '#a3e635');
     saveProfile(this.profile);
     this.callbacks.onProfileChange(this.profile);
   }
@@ -1105,177 +1131,182 @@ export class GameEngine {
   }
 
   // ============== CAMERA SYSTEMS ==============
-  private updateRidingCamera(dt: number, s: BikePhysicsState): void {
-    const mode = this.profile.settings.cameraMode;
-    this.camShake = Math.max(0, this.camShake - dt * 2.2);
-    const shakeX = (Math.random() - 0.5) * this.camShake * 0.25;
-    const shakeY = (Math.random() - 0.5) * this.camShake * 0.25;
+  private updateRidingCamera(dt: number, s: BikePhysicsState, mode: CameraMode): void {
+    this.camShake = Math.max(0, this.camShake - dt * 2.4);
+    this.camKick = Math.max(0, this.camKick - dt * 3.2);
+    const v = Math.abs(s.speed);
+    const rough = s.grounded && !s.crashed ? (s.surface === 'rock' ? 0.03 : s.surface === 'wood' ? 0.012 : 0.006) * smoothstep(2, 14, v) : 0;
+    const shake = this.camShake * 0.07 + rough;
+    const shakeX = (Math.random() - 0.5) * shake;
+    const shakeY = (Math.random() - 0.5) * shake - this.camKick * 0.12;
 
-    // Dynamic speed FOV (gives electrifying downhill speed sensation!)
-    const speedFovBoost = Math.min(16, Math.max(0, (Math.abs(s.speed) - 8) * 0.85));
-    const targetFov = this.profile.settings.fov + speedFovBoost;
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    const baseFov = mode === 'first_person' ? this.profile.settings.fov : this.profile.settings.fov - 22;
+    const targetFov = baseFov + Math.min(13, Math.max(0, (v - 7) * 0.85));
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5);
     this.camera.updateProjectionMatrix();
+    this.post.setSpeed(smoothstep(11, 24, v) * (mode === 'first_person' ? 0.7 : 0.4));
 
     const fwdX = Math.sin(s.yaw);
     const fwdZ = Math.cos(s.yaw);
 
-    if (mode === 'first_person') {
-      // Exact Image 2 First-Person Helmet POV!
-      const hPos = new THREE.Vector3();
-      const hQuat = new THREE.Quaternion();
-      this.bikeModel.getHelmetWorldTransform(hPos, hQuat);
+    // Thrown off the bike: pull the camera out of the helmet so the crash is watchable.
+    const fpTarget = mode === 'first_person' && !s.crashed ? 1 : 0;
+    this.fpBlend += (fpTarget - this.fpBlend) * Math.min(1, dt * (fpTarget ? 12 : 5));
 
-      const bumpAmp = s.grounded && !s.crashed ? Math.min(0.018, Math.abs(s.speed) * 0.001) : 0;
-      const chatter = Math.sin(this.worldTime * 34) * bumpAmp;
+    if (mode === 'first_person' && !s.crashed) {
+      this.bikeModel.getHelmetWorldTransform(this.headPos, this.headQuat);
 
-      this.camera.position.set(hPos.x + shakeX, hPos.y + chatter + shakeY, hPos.z);
+      const flipping = Math.abs(s.flipAccumulator) > 0.7 || (!s.grounded && Math.abs(wrapPi(s.pitch)) > 1.0);
+      const rel = s.grounded ? s.pitch - s.groundPitch : 0;
+      const pitchTarget = flipping
+        ? s.pitch - 0.1
+        : s.grounded
+          ? s.groundPitch * 0.72 + rel * 0.42 - 0.17
+          : wrapPi(s.pitch) * 0.55 - 0.2;
+      // Unwrap so a full flip doesn't snap the view.
+      let dp = pitchTarget - this.fpPitch;
+      if (flipping) dp = wrapPi(dp);
+      this.fpPitch += dp * Math.min(1, dt * (flipping ? 18 : 9));
+      if (!flipping) this.fpPitch = wrapPi(this.fpPitch);
+      const rollTarget = s.roll * 0.5 + s.whipAngle * 0.22 + s.tabletopAmount * 0.35;
+      this.fpRoll += (rollTarget - this.fpRoll) * Math.min(1, dt * 9);
+      // Eyes lead into the turn.
+      const lead = Math.max(-0.3, Math.min(0.3, s.yawVel * 0.16 + s.steerAngle * 0.25));
+      this.fpYawLead += (lead - this.fpYawLead) * Math.min(1, dt * 5);
 
-      // Follow bike pitch cleanly on Manuals, Stoppies, Backflips & Frontflips, while keeping horizon crisp!
-      const isFlipping = Math.abs(s.flipAccumulator) > 0.65 || Math.abs(s.pitch) > 0.95;
-      const baseLookDown = -0.21; // frames handlebars, upper crown, arms & trail identically to reference Image 2!
-      const targetPitch = isFlipping
-        ? s.pitch + baseLookDown * 0.4
-        : s.pitch * 0.78 + baseLookDown;
-      const targetRoll = s.roll * 0.56;
-      this.fpPitchSmooth += (targetPitch - this.fpPitchSmooth) * Math.min(1, dt * 15);
-      this.fpRollSmooth += (targetRoll - this.fpRollSmooth) * Math.min(1, dt * 12);
-
-      const cosP = Math.cos(this.fpPitchSmooth);
-      const sinP = Math.sin(this.fpPitchSmooth);
-      const lookDirX = fwdX * cosP;
-      const lookDirY = sinP;
-      const lookDirZ = fwdZ * cosP;
-
-      const cosR = Math.cos(this.fpRollSmooth);
-      const sinR = Math.sin(this.fpRollSmooth);
-      const rightX = -Math.cos(s.yaw);
-      const rightZ = Math.sin(s.yaw);
-
-      const upX = -fwdX * sinP * cosR + rightX * sinR;
-      const upY = cosP * cosR;
-      const upZ = -fwdZ * sinP * cosR + rightZ * sinR;
-
-      this.camera.up.set(upX, upY, upZ).normalize();
-      this.camera.lookAt(
-        this.camera.position.x + lookDirX * 12,
-        this.camera.position.y + lookDirY * 12,
-        this.camera.position.z + lookDirZ * 12
-      );
+      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.3;
+      const cosP = Math.cos(this.fpPitch);
+      const sinP = Math.sin(this.fpPitch);
+      const lx = Math.sin(yaw) * cosP;
+      const ly = sinP;
+      const lz = Math.cos(yaw) * cosP;
+      const rx = -Math.cos(yaw);
+      const rz = Math.sin(yaw);
+      const cosR = Math.cos(this.fpRoll);
+      const sinR = Math.sin(this.fpRoll);
+      this.camera.position.set(this.headPos.x + shakeX, this.headPos.y + 0.04 + shakeY, this.headPos.z);
+      this.camera.up.set(-Math.sin(yaw) * sinP * cosR + rx * sinR, cosP * cosR, -Math.cos(yaw) * sinP * cosR + rz * sinR).normalize();
+      this.camera.lookAt(this.camera.position.x + lx * 10, this.camera.position.y + ly * 10, this.camera.position.z + lz * 10);
+      this.camPos.copy(this.camera.position);
+      this.camLook.set(s.x + fwdX * 4, s.y + 1, s.z + fwdZ * 4);
+      this.chaseYaw = s.yaw;
+      this.camInitialized = true;
       return;
     }
 
-    // Reset standard camera up for Chase & Action views
     this.camera.up.set(0, 1, 0);
+    const low = mode === 'action';
+    const crashView = s.crashed;
+    const dist = crashView ? 5.2 : low ? 2.9 : 5.0;
+    const height = crashView ? 2.4 : low ? 1.25 : 2.3;
+    const lookAhead = crashView ? 0 : low ? 3.5 : 4.5;
 
-    const dist = mode === 'chase' ? 4.35 : 2.35;
-    const height = mode === 'chase' ? 2.15 : 1.32;
-    const lookAhead = mode === 'chase' ? 5.5 : 4.2;
+    // Follow the direction of travel, not the handlebars, so whips and slides read on screen.
+    const travel = v > 2 && !s.crashed ? Math.atan2(s.vx, s.vz) : s.yaw;
+    if (!this.camInitialized) this.chaseYaw = s.yaw;
+    this.chaseYaw += wrapPi(travel * 0.6 + s.yaw * 0.4 - this.chaseYaw + (Math.abs(wrapPi(travel - s.yaw)) > 2 ? 0 : 0)) * Math.min(1, dt * 4.5);
+    const cx = Math.sin(this.chaseYaw);
+    const cz = Math.cos(this.chaseYaw);
 
-    const desiredPos = new THREE.Vector3(
-      s.x - fwdX * dist,
-      s.y + height + (s.grounded ? 0 : 0.35),
-      s.z - fwdZ * dist
-    );
-    // Keep chase camera above terrain
+    const desiredPos = new THREE.Vector3(s.x - cx * dist, s.y + height + (s.grounded ? 0 : 0.4), s.z - cz * dist);
     if (this.world) {
-      const camGround = this.world.sampleGround(desiredPos.x, desiredPos.z).height;
-      if (desiredPos.y < camGround + 0.75) desiredPos.y = camGround + 0.75;
+      const camGround = this.world.sampleGround(desiredPos.x, desiredPos.z, desiredPos.y + 3).height;
+      if (desiredPos.y < camGround + 0.9) desiredPos.y = camGround + 0.9;
     }
-
-    const desiredLook = new THREE.Vector3(
-      s.x + fwdX * lookAhead,
-      s.y + 0.85,
-      s.z + fwdZ * lookAhead
-    );
+    const desiredLook = new THREE.Vector3(s.x + cx * lookAhead, s.y + 0.95, s.z + cz * lookAhead);
 
     if (!this.camInitialized) {
       this.camPos.copy(desiredPos);
       this.camLook.copy(desiredLook);
       this.camInitialized = true;
     } else {
-      const followRate = mode === 'chase' ? 9.5 : 14.0;
-      this.camPos.lerp(desiredPos, Math.min(1, dt * followRate));
-      this.camLook.lerp(desiredLook, Math.min(1, dt * 13));
+      this.camPos.x += (desiredPos.x - this.camPos.x) * Math.min(1, dt * (low ? 11 : 7.5));
+      this.camPos.z += (desiredPos.z - this.camPos.z) * Math.min(1, dt * (low ? 11 : 7.5));
+      this.camPos.y += (desiredPos.y - this.camPos.y) * Math.min(1, dt * 5.5);
+      this.camLook.lerp(desiredLook, Math.min(1, dt * 12));
     }
-
     this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
     this.camera.lookAt(this.camLook);
   }
 
-  private updateMenuCamera(_dt: number): void {
+  private updateMenuCamera(dt: number): void {
     const bp = this.bikeModel.root.position;
-    // Gentle side-3/4 showcase orbit so rider & dual-crown bike look sharp right on the menu!
-    const angle = Math.PI * 0.44 + Math.sin(this.worldTime * 0.25) * 0.28;
-    const radius = 3.15;
+    this.applyToModel(this.physics.state);
+    (this.bikeModel as unknown as { update?: (dt: number) => void }).update?.(dt);
+    const yaw = this.physics.state.yaw;
+    const angle = yaw + Math.PI * 0.78 + Math.sin(this.worldTime * 0.16) * 0.38;
+    const radius = 4.6;
+    this.camera.fov += (48 - this.camera.fov) * Math.min(1, dt * 4);
+    this.camera.updateProjectionMatrix();
     this.camera.up.set(0, 1, 0);
-    this.camera.position.set(
-      bp.x + Math.sin(angle) * radius,
-      bp.y + 1.15 + Math.sin(this.worldTime * 0.4) * 0.08,
-      bp.z + Math.cos(angle) * radius
-    );
-    this.camera.lookAt(bp.x, bp.y + 0.85, bp.z - 0.15);
+    this.camera.position.set(bp.x + Math.sin(angle) * radius, bp.y + 1.25 + Math.sin(this.worldTime * 0.23) * 0.12, bp.z + Math.cos(angle) * radius);
+    this.camera.lookAt(bp.x - Math.cos(yaw) * 0.9, bp.y + 1.0, bp.z + Math.sin(yaw) * 0.9);
   }
 
-  private updateGarageCamera(_dt: number): void {
+  private updateGarageCamera(dt: number): void {
     const bp = this.bikeModel.root.position;
-    // Side-profile workshop framing (drag to orbit 360°!)
-    const radius = 2.85;
+    this.applyToModel(this.physics.state);
+    (this.bikeModel as unknown as { update?: (dt: number) => void }).update?.(dt);
+    const radius = 3.3;
+    const yaw = this.physics.state.yaw + this.garageYaw;
     const horiz = radius * Math.cos(this.garagePitch);
-    const vert = radius * Math.sin(this.garagePitch);
+    this.camera.fov += (40 - this.camera.fov) * Math.min(1, dt * 4);
+    // Slide the picture left so the bike sits clear of the garage panel.
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (w > 760) this.camera.setViewOffset(w, h, w * 0.19, 0, w, h);
+    else this.camera.clearViewOffset();
+    this.camera.updateProjectionMatrix();
     this.camera.up.set(0, 1, 0);
-    this.camera.position.set(
-      bp.x + Math.sin(this.garageYaw) * horiz,
-      bp.y + 0.92 + vert,
-      bp.z + Math.cos(this.garageYaw) * horiz
-    );
-    this.camera.lookAt(bp.x, bp.y + 0.9, bp.z + 0.05);
+    this.camera.position.set(bp.x + Math.sin(yaw) * horiz, bp.y + 0.85 + radius * Math.sin(this.garagePitch), bp.z + Math.cos(yaw) * horiz);
+    this.camera.lookAt(bp.x, bp.y + 0.82, bp.z);
   }
 
   private updateReplay(dt: number): void {
     if (!this.activeReplay || this.activeReplay.frames.length === 0) return;
     const frames = this.activeReplay.frames;
     const maxT = frames[frames.length - 1].t;
-
     if (this.replayPlaying) {
       this.replayTime += dt * this.replaySpeed;
-      if (this.replayTime > maxT) {
-        this.replayTime = 0;
-      }
+      if (this.replayTime > maxT) this.replayTime = frames[0].t;
     }
+    if (this.replayTime < frames[0].t) this.replayTime = frames[0].t;
 
     interpolateReplayFrame(frames, this.replayTime, this.replayState);
     this.bikeModel.applyPhysicsState(this.replayState);
+    (this.bikeModel as unknown as { update?: (dt: number) => void }).update?.(dt);
     const s = this.replayState;
 
     if (this.replayCam === 'helmet') {
-      this.bikeModel.setFirstPerson(true);
-      const prevMode = this.profile.settings.cameraMode;
-      this.profile.settings.cameraMode = 'first_person';
-      this.updateRidingCamera(dt, s);
-      this.profile.settings.cameraMode = prevMode;
+      this.updateRidingCamera(dt, s, 'first_person');
     } else if (this.replayCam === 'orbit') {
-      this.bikeModel.setFirstPerson(false);
       this.camera.up.set(0, 1, 0);
-      const a = this.worldTime * 0.65;
-      this.camera.position.set(s.x + Math.sin(a) * 4.5, s.y + 2.2, s.z + Math.cos(a) * 4.5);
-      this.camera.lookAt(s.x, s.y + 0.8, s.z);
+      const a = this.worldTime * 0.5;
+      this.camera.position.set(s.x + Math.sin(a) * 5, s.y + 2.1, s.z + Math.cos(a) * 5);
+      this.camera.lookAt(s.x, s.y + 0.9, s.z);
     } else if (this.replayCam === 'trackside') {
-      this.bikeModel.setFirstPerson(false);
       this.camera.up.set(0, 1, 0);
-      const fwdX = Math.sin(s.yaw);
-      const fwdZ = Math.cos(s.yaw);
-      const sideX = -Math.cos(s.yaw);
-      const sideZ = Math.sin(s.yaw);
-      this.camera.position.set(s.x + fwdX * 7 + sideX * 5.2, s.y + 2.4, s.z + fwdZ * 7 + sideZ * 5.2);
+      // Leapfrog a fixed camera down the trail every few seconds.
+      const slot = Math.floor(this.replayTime / 3.2);
+      const anchor = this.replayState;
+      if (!this.camInitialized || this.tracksideSlot !== slot) {
+        this.tracksideSlot = slot;
+        const ahead = 16 + Math.abs(s.speed) * 1.1;
+        const sideSign = slot % 2 === 0 ? 1 : -1;
+        const px = anchor.x + Math.sin(anchor.yaw) * ahead - Math.cos(anchor.yaw) * 5.5 * sideSign;
+        const pz = anchor.z + Math.cos(anchor.yaw) * ahead + Math.sin(anchor.yaw) * 5.5 * sideSign;
+        const gy = this.world ? this.world.sampleGround(px, pz, 1e6).height : anchor.y;
+        this.camPos.set(px, gy + 1.5, pz);
+        this.camInitialized = true;
+      }
+      this.camera.position.copy(this.camPos);
+      this.camera.fov += (38 - this.camera.fov) * Math.min(1, dt * 6);
+      this.camera.updateProjectionMatrix();
       this.camera.lookAt(s.x, s.y + 0.9, s.z);
     } else {
-      this.bikeModel.setFirstPerson(false);
-      const prevMode = this.profile.settings.cameraMode;
-      this.profile.settings.cameraMode = 'chase';
-      this.updateRidingCamera(dt, s);
-      this.profile.settings.cameraMode = prevMode;
+      this.updateRidingCamera(dt, s, 'chase');
     }
+    this.post.setSpeed(0);
 
     this.hudTickAccum += dt;
     if (this.hudTickAccum >= 0.06) {
@@ -1283,6 +1314,8 @@ export class GameEngine {
       this.callbacks.onHudUpdate();
     }
   }
+  private tracksideSlot = -1;
+  private debugHop = 0;
 
   private setVisorMud(amount: number): void {
     if (!this.visorMudEl) return;
@@ -1293,6 +1326,7 @@ export class GameEngine {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
   };
 
   private onPointerDown = (e: PointerEvent): void => {
@@ -1311,7 +1345,7 @@ export class GameEngine {
     this.garageLastX = e.clientX;
     this.garageLastY = e.clientY;
     this.garageYaw -= dx * 0.01;
-    this.garagePitch = Math.max(0.06, Math.min(0.85, this.garagePitch + dy * 0.008));
+    this.garagePitch = Math.max(0.04, Math.min(0.9, this.garagePitch + dy * 0.008));
   };
 
   private onPointerUp = (): void => {

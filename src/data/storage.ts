@@ -1,11 +1,13 @@
 import { BIKES, getBikeById } from './bikes';
 import { BikeUpgrades, GameSettings, LiveryConfig, PlayerProfile, SavedReplay } from '../types';
 
-const PROFILE_KEY = 'loamline_profile_v2';
-const REPLAYS_KEY = 'loamline_replays_v1';
+const PROFILE_KEY = 'loamline_profile_v3';
+const LEGACY_PROFILE_KEY = 'loamline_profile_v2';
+const REPLAYS_KEY = 'loamline_replays_v2';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   cameraMode: 'first_person',
+  postFx: true,
   steeringSensitivity: 1.0,
   tiltSteering: false,
   touchControls: 'auto',
@@ -32,6 +34,7 @@ export function createDefaultProfile(): PlayerProfile {
     completedChallenges: {},
     bestTimes: {},
     bestScores: {},
+    bestSplits: {},
     collectedTags: {},
     settings: { ...DEFAULT_SETTINGS },
   };
@@ -40,7 +43,25 @@ export function createDefaultProfile(): PlayerProfile {
 export function loadProfile(): PlayerProfile {
   try {
     const raw = localStorage.getItem(PROFILE_KEY);
-    if (!raw) return createDefaultProfile();
+    if (!raw) {
+      // The trails were rebuilt from scratch: old times and tasks no longer apply, but credits,
+      // bikes, upgrades and liveries carry over.
+      const def = createDefaultProfile();
+      try {
+        const old = JSON.parse(localStorage.getItem(LEGACY_PROFILE_KEY) ?? 'null') as Partial<PlayerProfile> | null;
+        if (old) {
+          def.mudCoins = Math.max(def.mudCoins, old.mudCoins ?? 0);
+          if (old.unlockedBikes?.length) def.unlockedBikes = old.unlockedBikes.filter((id) => BIKES.some((b) => b.id === id));
+          if (!def.unlockedBikes.length) def.unlockedBikes = [BIKES[0].id];
+          if (old.selectedBikeId && def.unlockedBikes.includes(old.selectedBikeId)) def.selectedBikeId = old.selectedBikeId;
+          def.upgrades = { ...def.upgrades, ...(old.upgrades ?? {}) };
+          // Bikes were redesigned, so liveries reset to the new defaults.
+        }
+      } catch {
+        // ignore unreadable legacy data
+      }
+      return def;
+    }
     const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
     const def = createDefaultProfile();
     const merged: PlayerProfile = {
@@ -52,6 +73,7 @@ export function loadProfile(): PlayerProfile {
       completedChallenges: parsed.completedChallenges ?? {},
       bestTimes: parsed.bestTimes ?? {},
       bestScores: parsed.bestScores ?? {},
+      bestSplits: parsed.bestSplits ?? {},
       collectedTags: parsed.collectedTags ?? {},
       unlockedBikes: parsed.unlockedBikes?.length ? parsed.unlockedBikes : ['camber_ht'],
     };
@@ -93,13 +115,13 @@ export function loadReplays(): SavedReplay[] {
 
 export function saveReplay(replay: SavedReplay): SavedReplay[] {
   const existing = loadReplays().filter((r) => r.id !== replay.id);
-  const next = [replay, ...existing].slice(0, 6);
+  const next = [replay, ...existing].slice(0, 4);
   try {
     localStorage.setItem(REPLAYS_KEY, JSON.stringify(next));
   } catch {
     // If localStorage is tight, keep only the 3 most recent replays
     try {
-      localStorage.setItem(REPLAYS_KEY, JSON.stringify(next.slice(0, 3)));
+      localStorage.setItem(REPLAYS_KEY, JSON.stringify(next.slice(0, 2)));
     } catch {
       // ignore
     }

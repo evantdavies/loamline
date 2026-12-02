@@ -3,8 +3,8 @@ import { BikePhysicsState, LiveryConfig, ReplayFrame, SavedReplay, ZoneId } from
 export class ReplayRecorder {
   private frames: ReplayFrame[] = [];
   private sampleAccum = 0;
-  private readonly sampleInterval = 1 / 25;
-  private readonly maxFrames = 25 * 140;
+  private readonly sampleInterval = 1 / 20;
+  private readonly maxFrames = 20 * 150;
 
   public reset(): void {
     this.frames = [];
@@ -44,6 +44,10 @@ export class ReplayRecorder {
       gnd: s.grounded,
       crash: s.crashed,
       pm: s.pivotMode === 'rear' ? 1 : s.pivotMode === 'front' ? 2 : 0,
+      ca: r2(s.crankAngle),
+      wsf: r2(s.weightShift),
+      pc: r2(s.pedalCadence),
+      ct: s.crashed ? r2(s.crashTimer) : 0,
     });
   }
 
@@ -127,8 +131,14 @@ export function interpolateReplayFrame(frames: ReplayFrame[], time: number, out:
   out.speed = lerp(a.spd, b.spd);
   out.grounded = a.gnd;
   out.crashed = a.crash;
-  out.crashTimer = a.crash ? 0.5 : 0;
+  out.crashTimer = a.crash ? lerp(a.ct ?? 0.5, b.crash ? (b.ct ?? 0.5) : (a.ct ?? 0.5)) : 0;
   out.pivotMode = a.pm === 1 ? 'rear' : a.pm === 2 ? 'front' : 'center';
+  out.crankAngle = lerp(a.ca ?? 0, b.ca ?? 0);
+  out.weightShift = lerp(a.wsf ?? 0, b.wsf ?? 0);
+  out.pedalCadence = lerp(a.pc ?? 0, b.pc ?? 0);
+  out.manualActive = a.pm === 1;
+  out.stoppieActive = a.pm === 2;
+  out.airTime = a.gnd ? 0 : 0.5;
 }
 
 function applyFrame(f: ReplayFrame, out: BikePhysicsState): void {
@@ -150,6 +160,9 @@ function applyFrame(f: ReplayFrame, out: BikePhysicsState): void {
   out.speed = f.spd;
   out.grounded = f.gnd;
   out.crashed = f.crash;
-  out.crashTimer = f.crash ? 0.5 : 0;
+  out.crashTimer = f.crash ? (f.ct ?? 0.5) : 0;
   out.pivotMode = f.pm === 1 ? 'rear' : f.pm === 2 ? 'front' : 'center';
+  out.crankAngle = f.ca ?? 0;
+  out.weightShift = f.wsf ?? 0;
+  out.pedalCadence = f.pc ?? 0;
 }
