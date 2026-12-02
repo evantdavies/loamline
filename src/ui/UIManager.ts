@@ -24,6 +24,7 @@ export class UIManager {
   private challengesExpanded = true;
   private finishModalData: { stats: RunStats; newRecord: boolean; coinsEarned: number } | null = null;
 
+  private touchHud = false;
   // Cached HUD element refs; values are diffed so the DOM is only touched on change.
   private hudRefs: Record<string, HTMLElement | undefined> = {};
   private hudCache: Record<string, string> = {};
@@ -163,7 +164,7 @@ export class UIManager {
             <span style="color:var(--accent)">${activeBike.name}</span>
             <span style="color:var(--text-dim)">(${activeBike.category})</span>
           </div>
-          <div>W pedal · S brake · A/D steer · ←/→ lean · ↓ manual · ↑+S stoppie · SPACE hop · SHIFT pump · R rewind</div>
+          <div>${this.touchActive() ? 'Left thumb steers · stick down to manual, up + BRAKE to stoppie · right thumb pedals, hops and pumps' : 'W pedal · S brake · A/D steer · ←/→ lean · ↓ manual · ↑+S stoppie · SPACE hop · SHIFT pump · R rewind'}</div>
         </div>
       </div>
       ${subModalHtml}
@@ -238,13 +239,21 @@ export class UIManager {
             <h2>BEFORE YOU DROP IN</h2>
           </div>
           <div class="panel-body">
-            ${row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake and steer the bars.')}
-            ${row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into corners with ← →. Lean back with ↓ to manual, forward with ↑ (plus brake) to stoppie. In the air the same keys whip and flip.')}
-            ${row('<kbd>SPACE</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.')}
-            ${row('<kbd>SHIFT</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.')}
-            ${row('<kbd>R</kbd>', 'Rewind', 'Crashed, or just want that jump again? R puts you back up the trail, rolling.')}
+            ${
+              this.touchActive()
+                ? row('<kbd>STICK</kbd>', 'Left thumb steers', 'Slide sideways to steer. Pull it down to lift the front wheel into a manual, push it up while braking to stoppie. In the air the same moves whip and flip.') +
+                  row('<kbd>PEDAL</kbd><kbd>BRAKE</kbd>', 'Right thumb rides', 'Rest your thumb on PEDAL. You can slide between buttons without lifting.') +
+                  row('<kbd>HOP</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.') +
+                  row('<kbd>PUMP</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.') +
+                  row('<kbd>↺</kbd>', 'Rewind', 'Crashed, or just want that jump again? The arrow at the top puts you back up the trail, rolling.')
+                : row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake and steer the bars.') +
+                  row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into corners with ← →. Lean back with ↓ to manual, forward with ↑ (plus brake) to stoppie. In the air the same keys whip and flip.') +
+                  row('<kbd>SPACE</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.') +
+                  row('<kbd>SHIFT</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.') +
+                  row('<kbd>R</kbd>', 'Rewind', 'Crashed, or just want that jump again? R puts you back up the trail, rolling.')
+            }
             <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:12px">
-              <span style="font-size:0.78rem;color:var(--text-dim)">Tips pop up as you ride. Gamepad and touch work too — see Controls.</span>
+              <span style="font-size:0.78rem;color:var(--text-dim)">Tips pop up as you ride. ${this.touchActive() ? 'A keyboard or gamepad works too.' : 'Gamepad and touch work too — see Controls.'}</span>
               <button class="btn lime" data-action="intro-go">LET'S RIDE</button>
             </div>
           </div>
@@ -338,7 +347,10 @@ export class UIManager {
 
               <div class="control-card">
                 <h3>Mobile Touch &amp; Riding Tips</h3>
-                <div class="bind-row"><span>On-Screen Joystick</span><span class="bind-key">Default Touch</span></div>
+                <div class="bind-row"><span>Steer</span><span class="bind-key">Left stick ◄ ►</span></div>
+                <div class="bind-row"><span>Manual / Stoppie / Flips</span><span class="bind-key">Left stick ▼ ▲</span></div>
+                <div class="bind-row"><span>Pedal, Brake, Hop, Pump</span><span class="bind-key">Right-thumb buttons</span></div>
+                <div class="bind-row"><span>Barspin / Tabletop</span><span class="bind-key">SPIN / TABLE</span></div>
                 <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Toggle in Settings</span></div>
                 <p style="font-size:0.81rem;color:#cbd5e1;line-height:1.5;margin-top:12px">
                   <strong>How it rides</strong><br/>
@@ -879,8 +891,8 @@ export class UIManager {
     const meta = getZoneMeta(this.engine.currentZoneId);
     const settings = this.engine.profile.settings;
     const world = this.engine.world;
-    const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-    const showTouch = settings.touchControls === 'on' || (settings.touchControls === 'auto' && isTouchDevice);
+    const showTouch = this.touchActive();
+    this.touchHud = showTouch;
 
     let overlayHtml = '';
     if (this.finishModalData) {
@@ -905,7 +917,7 @@ export class UIManager {
     const camLabel = (): string => (settings.cameraMode === 'first_person' ? 'HELMET' : settings.cameraMode === 'chase' ? 'CHASE' : 'LOW');
 
     this.root.innerHTML = `
-      <div class="h2-root">
+      <div class="h2-root${showTouch ? ' touch-on' : ''}">
         <div class="h2-top">
           <div class="h2-left pointer-auto" id="h2-tasks-toggle">
             <div class="h2-zone" style="--zone:${meta.accent}">
@@ -1076,7 +1088,7 @@ export class UIManager {
         'tasks',
         r.tasks,
         open.length
-          ? open.map((c) => `<div class="h2-task"><b>${c.title}</b><span>${c.description}</span></div>`).join('')
+          ? open.map((c) => `<div class="h2-task"><b>${c.title}</b><span>${this.touchHud ? this.touchTask(c.description) : c.description}</span></div>`).join('')
           : `<div class="h2-task done"><b>All tasks complete</b><span>Chase the gold medal time.</span></div>`
       );
     }
@@ -1133,7 +1145,7 @@ export class UIManager {
     let banner = '';
     let bannerCls = '';
     if (s.crashed) {
-      banner = `${s.crashReason}<small>R to rewind</small>`;
+      banner = `${s.crashReason}<small>${this.touchHud ? 'Tap ↺ to rewind' : 'R to rewind'}</small>`;
       bannerCls = 'crash';
     } else if (e.wrongWay) {
       banner = 'WRONG WAY';
@@ -1147,7 +1159,7 @@ export class UIManager {
       r.banner.classList.toggle('on', Boolean(banner));
     }
 
-    this.setHtml('hint', r.hint, settings.showKeyHints ? e.hint : '');
+    this.setHtml('hint', r.hint, settings.showKeyHints ? (this.touchHud ? this.touchHint(e.hint) : e.hint) : '');
   }
 
   private buildPauseModalHtml(): string {
@@ -1269,19 +1281,63 @@ export class UIManager {
   }
 
   // ==================== TOUCH CONTROLS ====================
+  /** Phones and tablets get the on-screen controls; a laptop that merely has a touchscreen does not. */
+  private touchActive(): boolean {
+    const mode = this.engine.profile.settings.touchControls;
+    if (mode === 'on') return true;
+    if (mode === 'off') return false;
+    const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    return hasTouch && window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  /** Coaching lines are written for a keyboard; reword them for the on-screen controls. */
+  private touchHint(html: string): string {
+    if (!html) return html;
+    const k = (label: string): string => `<kbd>${label}</kbd>`;
+    return html
+      .replace('steer with <kbd>A</kbd><kbd>D</kbd> and lean <kbd>←</kbd><kbd>→</kbd> into it for more grip', 'steer into it early and let the bank hold you')
+      .replace(/<kbd>←<\/kbd><kbd>→<\/kbd>/g, k('STICK ◄ ►'))
+      .replace(/<kbd>↓<\/kbd><kbd>↑<\/kbd>/g, k('STICK ▲ ▼'))
+      .replace(/<kbd>A<\/kbd><kbd>D<\/kbd>/g, k('STICK'))
+      .replace(/<kbd>↓<\/kbd>/g, k('STICK ▼'))
+      .replace(/<kbd>↑<\/kbd>/g, k('STICK ▲'))
+      .replace(/<kbd>W<\/kbd>/g, k('PEDAL'))
+      .replace(/<kbd>S<\/kbd>/g, k('BRAKE'))
+      .replace(/<kbd>SPACE<\/kbd>/g, k('HOP'))
+      .replace(/<kbd>SHIFT<\/kbd>/g, k('PUMP'))
+      .replace(/<kbd>F<\/kbd>/g, k('SPIN'))
+      .replace(/<kbd>G<\/kbd>/g, k('TABLE'))
+      .replace(/<kbd>R<\/kbd>/g, k('↺'));
+  }
+
+  /** Task descriptions name keys too. */
+  private touchTask(text: string): string {
+    return text
+      .replace('Hold ↓ to lean back', 'Pull the stick down')
+      .replace('feather ↓', 'feather the stick')
+      .replace('Hold ↑ and brake (S)', 'Push the stick up and hold BRAKE')
+      .replace('hold Space', 'hold HOP')
+      .replace('hold Shift', 'hold PUMP')
+      .replace('hold G', 'hold TABLE')
+      .replace('hold ↓ in the air', 'stick down in the air')
+      .replace('hold ↑ in the air', 'stick up in the air');
+  }
+
   private buildTouchControlsHtml(): string {
     return `
       <div class="touch-layer">
         <div class="touch-joystick-zone" id="touch-joy">
+          <span class="touch-joy-lbl up">STOPPIE</span>
+          <span class="touch-joy-lbl down">MANUAL</span>
           <div class="touch-joystick-knob" id="touch-joy-knob"></div>
         </div>
-        <div class="touch-actions-pad">
-          <button class="touch-btn" data-tbtn="pitchBack">LEAN<br/>BACK</button>
-          <button class="touch-btn" data-tbtn="barspin">BAR<br/>SPIN</button>
-          <button class="touch-btn" data-tbtn="hop">BUNNY<br/>HOP</button>
-          <button class="touch-btn" data-tbtn="brake">BRAKE</button>
-          <button class="touch-btn" data-tbtn="pump">PUMP</button>
-          <button class="touch-btn" data-tbtn="pedal" style="border-color:var(--accent-lime)">PEDAL</button>
+        <div class="touch-actions-pad" id="touch-pad">
+          <div class="touch-btn small" data-tbtn="barspin">SPIN</div>
+          <div class="touch-btn small" data-tbtn="tabletop">TABLE</div>
+          <div class="touch-btn" data-tbtn="hop">HOP</div>
+          <div class="touch-btn" data-tbtn="pump">PUMP</div>
+          <div class="touch-btn" data-tbtn="brake">BRAKE</div>
+          <div class="touch-btn pedal" data-tbtn="pedal">PEDAL</div>
         </div>
       </div>
     `;
@@ -1291,9 +1347,13 @@ export class UIManager {
     const joy = this.root.querySelector('#touch-joy') as HTMLElement | null;
     const knob = this.root.querySelector('#touch-joy-knob') as HTMLElement | null;
     const touch = this.engine.input.touch;
+    // Start clean: a finger that was down when the HUD was rebuilt must not leave a control stuck on.
+    touch.steer = touch.pitch = touch.lean = touch.throttle = touch.brake = 0;
+    touch.hopHeld = touch.pumpHeld = touch.tabletopHeld = false;
 
     if (joy && knob) {
       let activeId: number | null = null;
+      const PITCH_DEAD = 0.45;
       const updateStick = (clientX: number, clientY: number) => {
         const rect = joy.getBoundingClientRect();
         const cx = rect.left + rect.width * 0.5;
@@ -1307,10 +1367,20 @@ export class UIManager {
           dy = (dy / dist) * maxR;
         }
         knob.style.transform = `translate(${dx}px, ${dy}px)`;
-        touch.steer = -(dx / maxR);
+        const nx = dx / maxR;
+        const ny = dy / maxR;
+        // Sideways steers, and the rider's body follows the bars a little (grip in berms, whips in the air).
+        touch.steer = -nx;
+        touch.lean = -nx * 0.4;
+        // Up and down only count past a wide dead zone, so steering never lifts a wheel by accident.
+        const a = Math.abs(ny);
+        touch.pitch = a > PITCH_DEAD ? Math.sign(ny) * Math.min(1, (a - PITCH_DEAD) / (0.9 - PITCH_DEAD)) : 0;
+        joy.classList.toggle('pitch-back', touch.pitch > 0);
+        joy.classList.toggle('pitch-fwd', touch.pitch < 0);
       };
 
       joy.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
         activeId = e.pointerId;
         joy.setPointerCapture(e.pointerId);
         updateStick(e.clientX, e.clientY);
@@ -1323,30 +1393,69 @@ export class UIManager {
         activeId = null;
         knob.style.transform = 'translate(0,0)';
         touch.steer = 0;
+        touch.lean = 0;
+        touch.pitch = 0;
+        joy.classList.remove('pitch-back', 'pitch-fwd');
       };
       joy.addEventListener('pointerup', resetStick);
       joy.addEventListener('pointercancel', resetStick);
+      joy.addEventListener('contextmenu', (e) => e.preventDefault());
     }
 
-    this.root.querySelectorAll('[data-tbtn]').forEach((btn) => {
-      const name = (btn as HTMLElement).dataset.tbtn!;
-      const setPressed = (down: boolean) => {
-        btn.classList.toggle('active', down);
-        if (name === 'pedal') touch.throttle = down ? 1 : 0;
-        if (name === 'brake') touch.brake = down ? 1 : 0;
-        if (name === 'hop') touch.hopHeld = down;
-        if (name === 'pump') touch.pumpHeld = down;
-        if (name === 'pitchBack') touch.pitch = down ? 1 : 0;
-        if (name === 'barspin' && down) touch.barspinQueued = true;
-      };
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        setPressed(true);
-      });
-      btn.addEventListener('pointerup', () => setPressed(false));
-      btn.addEventListener('pointercancel', () => setPressed(false));
-      btn.addEventListener('pointerleave', () => setPressed(false));
+    // Buttons are hit-tested per finger rather than bound one by one, so a thumb can roll from
+    // PEDAL up to HOP and back without lifting, and two fingers can hold two buttons.
+    const pad = this.root.querySelector('#touch-pad') as HTMLElement | null;
+    if (!pad) return;
+    const buttons = Array.from(pad.querySelectorAll<HTMLElement>('[data-tbtn]'));
+    const fingers = new Map<number, string>();
+    const buttonAt = (x: number, y: number): string | null => {
+      let best: string | null = null;
+      let bestD = 26; // forgiving edge: a touch just outside a button still counts
+      for (const b of buttons) {
+        const r = b.getBoundingClientRect();
+        const dx = Math.max(r.left - x, 0, x - r.right);
+        const dy = Math.max(r.top - y, 0, y - r.bottom);
+        const d = Math.hypot(dx, dy);
+        if (d < bestD) {
+          bestD = d;
+          best = b.dataset.tbtn ?? null;
+        }
+      }
+      return best;
+    };
+    const apply = () => {
+      const held = new Set(fingers.values());
+      for (const b of buttons) b.classList.toggle('active', held.has(b.dataset.tbtn ?? ''));
+      touch.throttle = held.has('pedal') ? 1 : 0;
+      touch.brake = held.has('brake') ? 1 : 0;
+      touch.hopHeld = held.has('hop');
+      touch.pumpHeld = held.has('pump');
+      touch.tabletopHeld = held.has('tabletop');
+    };
+    const track = (e: PointerEvent) => {
+      const name = buttonAt(e.clientX, e.clientY);
+      const prev = fingers.get(e.pointerId);
+      if (name === prev) return;
+      if (name) fingers.set(e.pointerId, name);
+      else fingers.delete(e.pointerId);
+      if (name === 'barspin') touch.barspinQueued = true;
+      apply();
+    };
+    pad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      pad.setPointerCapture(e.pointerId);
+      track(e);
     });
+    pad.addEventListener('pointermove', (e) => {
+      if (pad.hasPointerCapture(e.pointerId)) track(e);
+    });
+    const release = (e: PointerEvent) => {
+      fingers.delete(e.pointerId);
+      apply();
+    };
+    pad.addEventListener('pointerup', release);
+    pad.addEventListener('pointercancel', release);
+    pad.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
   // ==================== REPLAY VIEWER ====================

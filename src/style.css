@@ -901,17 +901,21 @@ body,
   inset: 0;
   pointer-events: none;
   z-index: 15;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .touch-joystick-zone {
   position: absolute;
-  left: 22px;
-  bottom: 92px;
-  width: 132px;
-  height: 132px;
+  left: max(20px, env(safe-area-inset-left));
+  bottom: max(84px, calc(env(safe-area-inset-bottom) + 70px));
+  width: 148px;
+  height: 148px;
   border-radius: 50%;
-  background: rgba(15, 23, 42, 0.55);
-  border: 2px solid rgba(255, 255, 255, 0.25);
+  background: rgba(10, 14, 20, 0.42);
+  border: 2px solid rgba(255, 255, 255, 0.3);
   pointer-events: auto;
   touch-action: none;
   display: flex;
@@ -919,40 +923,77 @@ body,
   justify-content: center;
 }
 
+.touch-joy-lbl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+.touch-joy-lbl.up {
+  top: 9px;
+}
+.touch-joy-lbl.down {
+  bottom: 9px;
+}
+.touch-joystick-zone.pitch-fwd .touch-joy-lbl.up,
+.touch-joystick-zone.pitch-back .touch-joy-lbl.down {
+  color: var(--accent-lime);
+}
+
 .touch-joystick-knob {
-  width: 52px;
-  height: 52px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
-  background: rgba(249, 115, 22, 0.85);
+  background: rgba(249, 115, 22, 0.88);
   border: 2px solid #fff;
+  pointer-events: none;
 }
 
 .touch-actions-pad {
   position: absolute;
-  right: 22px;
-  bottom: 92px;
+  right: max(18px, env(safe-area-inset-right));
+  bottom: max(96px, calc(env(safe-area-inset-bottom) + 82px));
   display: grid;
-  grid-template-columns: repeat(3, 62px);
-  gap: 8px;
+  grid-template-columns: repeat(3, 68px);
+  grid-template-rows: 46px 68px;
+  gap: 9px;
+  /* The padding is part of the touch target: near misses still land on the nearest button. */
+  padding: 14px;
+  margin: -14px;
   pointer-events: auto;
   touch-action: none;
 }
 
 .touch-btn {
-  height: 58px;
-  border-radius: 12px;
-  border: 2px solid rgba(255, 255, 255, 0.26);
-  background: rgba(15, 23, 42, 0.68);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  background: rgba(10, 14, 20, 0.5);
   color: #fff;
   font-family: var(--font-display);
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   font-weight: 700;
-  text-transform: uppercase;
-  touch-action: none;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+}
+.touch-btn.small {
+  font-size: 0.66rem;
+  border-radius: 11px;
+}
+.touch-btn.pedal {
+  border-color: var(--accent-lime);
 }
 
 .touch-btn.active {
-  background: rgba(249, 115, 22, 0.88);
+  background: rgba(249, 115, 22, 0.9);
   border-color: #fff;
 }
 
@@ -1705,5 +1746,143 @@ body,
   .intro-row {
     grid-template-columns: 1fr;
     gap: 6px;
+  }
+}
+
+/* ==================== SMALL SCREENS + NOTCHES ==================== */
+.h2-root {
+  padding-left: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-left));
+  padding-right: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-right));
+  padding-bottom: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-bottom));
+}
+.menu-shell {
+  overflow-y: auto;
+  padding-left: max(36px, env(safe-area-inset-left));
+  padding-right: max(36px, env(safe-area-inset-right));
+}
+.h2-btn {
+  touch-action: manipulation;
+}
+.touch-on .h2-btn {
+  min-width: 44px;
+  height: 40px;
+}
+
+/* A phone held sideways: very little height, so the HUD sheds everything optional. */
+@media (max-height: 520px) {
+  #h2-tasks {
+    display: none !important;
+  }
+  .h2-feed {
+    margin-top: 6px;
+    gap: 3px;
+  }
+  .h2-pop {
+    font-size: 0.92rem;
+  }
+  .h2-toast {
+    padding: 4px 10px;
+  }
+  .h2-toast b {
+    display: none;
+  }
+  .h2-toast span::before {
+    content: '\2713\00a0';
+    color: var(--c);
+    font-weight: 700;
+  }
+  .h2-speed-num {
+    font-size: 2.6rem;
+  }
+  .h2-mid {
+    width: min(420px, 44vw);
+    gap: 6px;
+  }
+  .touch-on .h2-mid {
+    width: min(360px, 40vw);
+  }
+  .menu-shell {
+    padding-top: 14px;
+    padding-bottom: 12px;
+    gap: 10px;
+  }
+  .brand-tagline {
+    margin-top: 4px;
+    font-size: 0.7rem;
+  }
+  .menu-nav {
+    gap: 6px;
+    margin: 0;
+    width: min(320px, 60vw);
+  }
+  .nav-btn {
+    padding: 9px 16px;
+    font-size: 1rem;
+  }
+  .panel-backdrop {
+    padding: 8px;
+  }
+  .panel-window {
+    max-height: 96vh;
+  }
+  .panel-body {
+    padding: 12px 16px;
+  }
+  .intro-row {
+    padding: 6px 0;
+  }
+  .fin-head {
+    padding: 10px 16px;
+    gap: 12px;
+  }
+  .fin-medal {
+    width: 44px;
+    height: 44px;
+  }
+  .fin-time {
+    font-size: 1.8rem;
+  }
+}
+
+/* A phone held upright: the trick feed sits under the timer, so keep it narrow and short. */
+@media (max-width: 560px) {
+  .h2-pop {
+    font-size: 0.9rem;
+  }
+  .h2-toast b {
+    display: none;
+  }
+  .h2-target {
+    font-size: 0.62rem;
+  }
+  .touch-actions-pad {
+    grid-template-columns: repeat(3, 62px);
+    grid-template-rows: 42px 62px;
+    gap: 7px;
+  }
+  .touch-joystick-zone {
+    width: 132px;
+    height: 132px;
+  }
+}
+@media (max-width: 560px) {
+  .fin-head {
+    gap: 12px;
+    padding: 14px 16px;
+  }
+  .fin-head > div:nth-child(2) {
+    min-width: 0;
+    flex: 1;
+  }
+  .fin-medal {
+    width: 46px;
+    height: 46px;
+  }
+  .fin-time {
+    font-size: 1.9rem;
+  }
+  .fin-head .coin-pill {
+    flex: none;
+    padding: 7px 11px;
   }
 }
