@@ -838,11 +838,11 @@ export class BikePhysics {
         airLeft = fall(s.y - g.height);
       }
       // 1.12: the spin takes a moment to wind up and eases into the last few degrees.
-      if (airLeft > (Math.PI * 2 * 1.12) / (8.4 * spec.agility)) this.spinDir = Math.sign(input.lean);
+      if (airLeft > (Math.PI * 2 * 1.12) / (9.4 * spec.agility)) this.spinDir = Math.sign(input.lean);
     }
     if (this.spinDir !== 0) {
       const TAU = Math.PI * 2;
-      const rate = 8.4 * spec.agility;
+      const rate = 9.4 * spec.agility;
       const turns = (s.spinAngle * this.spinDir) / TAU;
       const remaining = (Math.floor(turns + 1e-4) + 1 - turns) * TAU;
       const target = clamp(remaining * 16, 3.2, rate);
