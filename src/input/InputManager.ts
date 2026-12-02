@@ -20,6 +20,8 @@ export class InputManager {
   private prevGamepadButtons: boolean[] = [];
   private prevRightStickDown = false;
   private rightStickDownCharge = 0;
+  private keySteer = 0;
+  private keyLean = 0;
 
   // Tilt steering
   private tiltEnabled = false;
@@ -97,6 +99,8 @@ export class InputManager {
   };
 
   private onBlur = (): void => {
+    this.keySteer = 0;
+    this.keyLean = 0;
     this.keys.clear();
     this.justPressed.clear();
   };
@@ -165,7 +169,12 @@ export class InputManager {
 
     let throttle = Math.max(keyThrottle, this.touch.throttle);
     let brake = Math.max(keyBrake, this.touch.brake);
-    let steer = keySteerLeft - keySteerRight;
+    // Keys are all-or-nothing, so ease them in: a tap is a nudge, a hold is full lock, and
+    // reversing direction is quicker than building up.
+    const steerKeyTarget = keySteerLeft - keySteerRight;
+    const sRate = steerKeyTarget === 0 ? 9 : Math.sign(steerKeyTarget) !== Math.sign(this.keySteer) && this.keySteer !== 0 ? 16 : 5.5;
+    this.keySteer += Math.max(-sRate * dt, Math.min(sRate * dt, steerKeyTarget - this.keySteer));
+    let steer = this.keySteer;
     if (Math.abs(this.touch.steer) > Math.abs(steer)) {
       steer = this.touch.steer;
     }
@@ -178,7 +187,10 @@ export class InputManager {
       pitch = this.touch.pitch;
     }
 
-    let lean = keyLeanLeft - keyLeanRight; // +1 = Lean Left, -1 = Lean Right
+    const leanKeyTarget = keyLeanLeft - keyLeanRight; // +1 = Lean Left, -1 = Lean Right
+    const lRate = leanKeyTarget === 0 ? 10 : 8;
+    this.keyLean += Math.max(-lRate * dt, Math.min(lRate * dt, leanKeyTarget - this.keyLean));
+    let lean = this.keyLean;
     if (Math.abs(this.touch.lean) > Math.abs(lean)) {
       lean = this.touch.lean;
     }

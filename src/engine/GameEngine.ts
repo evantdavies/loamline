@@ -26,9 +26,11 @@ import {
   SavedReplay,
   TrickPopup,
   ZoneId,
+  ZoneMeta,
 } from '../types';
 import { buildWorld } from '../world/WorldBuilder';
 import { WorldData } from '../world/ZoneStructures';
+import { Ghost, saveGhost } from './Ghost';
 import { PostFx } from './PostFx';
 import { Sky } from './Sky';
 
@@ -51,6 +53,7 @@ export interface EngineCallbacks {
   onPauseChange: (paused: boolean) => void;
   onProfileChange: (profile: PlayerProfile) => void;
   onReplaysChange: (replays: SavedReplay[]) => void;
+  onLoading?: (zone: ZoneMeta) => void;
 }
 
 const smoothstep = (a: number, b: number, x: number): number => {
@@ -113,6 +116,7 @@ export class GameEngine {
   private sunDir = new THREE.Vector3(0.4, 0.6, 0.4);
 
   private bikeModel: BikeModel;
+  private ghost: Ghost;
   private particles: ParticleSystem;
   private recorder = new ReplayRecorder();
   private modelState: BikePhysicsState;
@@ -168,7 +172,8 @@ export class GameEngine {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
+    this.renderer.setPixelRatio(this.basePixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = this.profile.settings.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -200,6 +205,7 @@ export class GameEngine {
     this.scene.add(this.sunLight.target);
 
     const spec = this.getActiveBikeSpec();
+    this.activeWheelbase = spec.wheelbase;
     const upgrades = getBikeUpgrades(this.profile, this.profile.selectedBikeId);
     const livery = getBikeLivery(this.profile, this.profile.selectedBikeId);
     this.bikeModel = new BikeModel(spec, upgrades, livery);
@@ -217,6 +223,9 @@ export class GameEngine {
     });
     this.replayState = { ...this.physics.state };
     this.modelState = { ...this.physics.state };
+
+    this.ghost = new Ghost(spec, upgrades, livery, this.physics.state);
+    this.scene.add(this.ghost.model.root);
 
     this.particles = new ParticleSystem();
     this.scene.add(this.particles.object);
@@ -285,14 +294,16 @@ export class GameEngine {
     const upg = getBikeUpgrades(this.profile, this.profile.selectedBikeId);
     const liv = getBikeLivery(this.profile, this.profile.selectedBikeId);
     this.physics.setSpec(spec);
+    this.activeWheelbase = spec.wheelbase;
     this.bikeModel.rebuild(spec, upg, liv);
+    this.ghost.rebuild(spec, upg, liv);
     this.bikeModel.setFirstPerson(this.mode === 'riding' && this.profile.settings.cameraMode === 'first_person');
   }
 
   public applySettings(): void {
-    this.renderer.shadowMap.enabled = this.profile.settings.shadows;
-    this.sunLight.castShadow = this.profile.settings.shadows;
-    this.post.enabled = this.profile.settings.postFx;
+    this.renderer.shadowMap.enabled = this.profile.settings.shadows && this.qualityLevel < 6;
+    this.sunLight.castShadow = this.profile.settings.shadows && this.qualityLevel < 6;
+    this.post.enabled = this.profile.settings.postFx && this.qualityLevel < 5;
     this.camera.fov = this.profile.settings.fov;
     this.camera.updateProjectionMatrix();
     this.sound.setVolume(this.profile.settings.volume);
@@ -328,6 +339,7 @@ export class GameEngine {
     this.hemi.groundColor.setHex(th.hemiGround);
     this.hemi.intensity = th.hemiIntensity;
     this.renderer.toneMappingExposure = th.exposure;
+    this.sound.setAmbience(th.ambience.wind, th.ambience.tone, th.ambience.birdsong);
   }
 
   private positionBikeAtSpawn(): void {
@@ -338,9 +350,20 @@ export class GameEngine {
     this.camInitialized = false;
   }
 
+  /** Start a run. Building a new world takes a moment, so let the UI paint a loading card first. */
   public startZone(zoneId: ZoneId): void {
-    this.camera.clearViewOffset();
     this.sound.unlock();
+    if (this.world && this.world.zoneId === zoneId) {
+      this.beginZone(zoneId);
+      return;
+    }
+    this.callbacks.onLoading?.(getZoneMeta(zoneId));
+    window.setTimeout(() => this.beginZone(zoneId), 60);
+  }
+
+  private beginZone(zoneId: ZoneId): void {
+    this.camera.clearViewOffset();
+    this.qualityHold = 2.5;
     this.loadZoneWorld(zoneId);
     this.refreshBikeAppearance();
     this.mode = 'riding';
@@ -354,6 +377,7 @@ export class GameEngine {
     this.recorder.reset();
     this.positionBikeAtSpawn();
     this.runStats = this.createEmptyRunStats(zoneId);
+    this.ghost.load(zoneId);
     this.runStarted = false;
     this.splitTimes = [];
     this.splitDelta = null;
@@ -404,6 +428,7 @@ export class GameEngine {
   }
 
   public openMenu(): void {
+    this.ghost.model.root.visible = false;
     this.camera.clearViewOffset();
     this.mode = 'menu';
     this.paused = false;
@@ -418,6 +443,7 @@ export class GameEngine {
   }
 
   public openGarage(): void {
+    this.ghost.model.root.visible = false;
     this.mode = 'garage';
     this.paused = false;
     this.sound.silenceContinuous();
@@ -430,6 +456,7 @@ export class GameEngine {
   }
 
   public startReplay(replay: SavedReplay): void {
+    this.ghost.model.root.visible = false;
     this.camera.clearViewOffset();
     this.sound.unlock();
     this.loadZoneWorld(replay.zoneId);
@@ -642,6 +669,8 @@ export class GameEngine {
     this.lastFrameTime = now;
     this.worldTime += rawDt;
 
+    this.watchFrameRate(rawDt);
+
     if (this.mode === 'riding') this.updateRiding(rawDt);
     else if (this.mode === 'menu') this.updateMenuCamera(rawDt);
     else if (this.mode === 'garage') this.updateGarageCamera(rawDt);
@@ -660,6 +689,49 @@ export class GameEngine {
     this.post.render();
   };
 
+  /**
+   * Keep the game smooth on slower machines: if frames run long for a sustained stretch, step the
+   * render cost down (resolution first, then bloom, then shadows). It never steps back up within a
+   * session, so it cannot oscillate.
+   */
+  private watchFrameRate(dt: number): void {
+    if (document.hidden || this.paused) return;
+    if (this.qualityHold > 0) {
+      this.qualityHold -= dt;
+      return;
+    }
+    this.frameAccum += dt;
+    this.frameCount++;
+    if (this.frameAccum < 1.6) return;
+    const avg = this.frameAccum / this.frameCount;
+    this.frameAccum = 0;
+    this.frameCount = 0;
+    if (avg > 1 / 43 && this.qualityLevel < 6) {
+      this.qualityLevel++;
+      this.applyQuality();
+      this.qualityHold = 1.2;
+    }
+  }
+
+  private applyQuality(): void {
+    const q = this.qualityLevel;
+    const ratio = [1, 0.8, 0.66, 0.66, 0.55, 0.55, 0.45][q] * this.basePixelRatio;
+    this.renderer.setPixelRatio(Math.max(0.5, ratio));
+    this.post.setBloom(q < 3);
+    if (q >= 4) this.sunLight.shadow.mapSize.set(1024, 1024);
+    if (q >= 4 && this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
+    this.post.enabled = this.profile.settings.postFx && q < 5;
+    if (q >= 6) {
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+    }
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
+  }
+
   /** Hand a physics state to the model, shifting the root so each pivot mode sits on its wheel. */
   private applyToModel(s: BikePhysicsState): void {
     const m = this.modelState;
@@ -673,7 +745,7 @@ export class GameEngine {
   }
 
   private physics_wheelbase(): number {
-    return this.getActiveBikeSpec().wheelbase;
+    return this.activeWheelbase;
   }
 
   /** Test hook: run the ride forward without rendering, with optional scripted input. */
@@ -822,6 +894,13 @@ export class GameEngine {
     this.setVisorMud(this.profile.settings.cameraMode === 'first_person' ? s.mudVisorAmount : 0);
 
     this.updateRidingCamera(dt, s, this.profile.settings.cameraMode);
+    this.ghost.update(
+      this.runStats.elapsedTime,
+      dt,
+      this.runStarted && !this.runStats.finished && this.profile.settings.ghost,
+      s.x,
+      s.z
+    );
 
     for (let i = this.trickPopups.length - 1; i >= 0; i--) {
       this.trickPopups[i].timeLeft -= dt;
@@ -976,6 +1055,7 @@ export class GameEngine {
         this.profile.bestTimes[this.currentZoneId] = Math.round(this.runStats.finishTime * 100) / 100;
         if (!this.profile.bestSplits) this.profile.bestSplits = {};
         this.profile.bestSplits[this.currentZoneId] = this.splitTimes.slice();
+        saveGhost(this.currentZoneId, this.runStats.finishTime, this.recorder.getFrames());
         newRecord = true;
       }
       const prevScore = this.profile.bestScores[this.currentZoneId] ?? 0;
@@ -1035,7 +1115,7 @@ export class GameEngine {
   private evaluateZoneChallenges(): void {
     const meta = getZoneMeta(this.currentZoneId);
     const rs = this.runStats;
-    const tags = Object.keys(this.profile.collectedTags).filter((k) => this.profile.collectedTags[k]).length;
+    const tags = this.world ? this.world.cargoTags.filter((t) => this.profile.collectedTags[t.id]).length : 0;
     for (const ch of meta.challenges) {
       if (this.profile.completedChallenges[ch.id]) continue;
       let passed = false;
@@ -1315,6 +1395,12 @@ export class GameEngine {
     }
   }
   private tracksideSlot = -1;
+  private activeWheelbase = 1.2;
+  private qualityLevel = 0;
+  private frameAccum = 0;
+  private frameCount = 0;
+  private qualityHold = 3;
+  private basePixelRatio = 1;
   private debugHop = 0;
 
   private setVisorMud(amount: number): void {

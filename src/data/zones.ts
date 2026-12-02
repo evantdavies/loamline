@@ -10,9 +10,10 @@ export const ZONES: ZoneMeta[] = [
     description:
       'A mellow flow line through wildflower meadows. Logs to hop, rollers to pump, friendly tabletops and one small drop — everything you need to learn the bike.',
     parTime: 61,
-    medals: { gold: 53, silver: 61, bronze: 74 },
-    cargoTagCount: 0,
+    medals: { gold: 53, silver: 61, bronze: 73 },
+    cargoTagCount: 5,
     challenges: [
+      { id: 'hr_bells', title: 'Meadow bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
       { id: 'hr_1', title: 'Front wheel up', description: 'Hold ↓ to lean back and manual for 2 seconds', reward: 70, type: 'manual_time', target: 2 },
       { id: 'hr_2', title: 'Find the balance point', description: 'Manual for 5 seconds — feather ↓ to stay in the sweet spot', reward: 130, type: 'manual_time', target: 5 },
       { id: 'hr_3', title: 'Nose heavy', description: 'Hold ↑ and brake (S) to stoppie for 1 second', reward: 95, type: 'stoppie_time', target: 1 },
@@ -35,8 +36,9 @@ export const ZONES: ZoneMeta[] = [
       'Sculpted red-dirt tabletops, gap jumps and a step-down on the rim of a canyon. Carry speed, stay loose, and throw shapes.',
     parTime: 60,
     medals: { gold: 54, silver: 60, bronze: 72 },
-    cargoTagCount: 0,
+    cargoTagCount: 5,
     challenges: [
+      { id: 'rm_bells', title: 'Desert bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
       { id: 'rm_1', title: 'Send it', description: 'Get 2.5 m of air', reward: 90, type: 'air_height', target: 2.5 },
       { id: 'rm_2', title: 'Hang time', description: 'Stay airborne for 1.3 seconds', reward: 110, type: 'air_time', target: 1.3 },
       { id: 'rm_3', title: 'Sideways', description: 'Throw 2 whips (← / → in the air)', reward: 110, type: 'whip', target: 2 },
@@ -58,10 +60,11 @@ export const ZONES: ZoneMeta[] = [
     accent: '#7bd66a',
     description:
       'Tight, damp and awkward. Root webs, rock gardens, mud bogs and timber ladder bridges between very solid trees.',
-    parTime: 59,
-    medals: { gold: 52, silver: 59, bronze: 71 },
-    cargoTagCount: 0,
+    parTime: 60,
+    medals: { gold: 53, silver: 60, bronze: 72 },
+    cargoTagCount: 5,
     challenges: [
+      { id: 'mb_bells', title: 'Forest bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
       { id: 'mb_1', title: 'Mud season', description: 'Ride 30 m of mud', reward: 90, type: 'mud_traverse', target: 30 },
       { id: 'mb_2', title: 'Carpenter', description: 'Ride 60 m of timber', reward: 110, type: 'wood_ride', target: 60 },
       { id: 'mb_3', title: 'Step off', description: 'Land 2 drops cleanly', reward: 130, type: 'drop_stomp', target: 2 },
@@ -70,7 +73,7 @@ export const ZONES: ZoneMeta[] = [
       { id: 'mb_6', title: 'Wet brakes', description: 'Stoppie for 1.2 seconds', reward: 120, type: 'stoppie_time', target: 1.2 },
       { id: 'mb_7', title: 'Light feet', description: 'Land cleanly 5 times', reward: 130, type: 'clean_landings', target: 5 },
       { id: 'mb_8', title: 'Mossback', description: 'Reach the finish arch', reward: 170, type: 'finish_run', target: 1 },
-      { id: 'mb_9', title: 'No time to look', description: 'Finish in under 59 seconds (silver medal pace)', reward: 230, type: 'finish_time', target: 59 },
+      { id: 'mb_9', title: 'No time to look', description: 'Finish in under 60 seconds (silver medal pace)', reward: 230, type: 'finish_time', target: 60 },
       { id: 'mb_10', title: 'Bark untouched', description: 'Finish without crashing', reward: 280, type: 'no_crash_finish', target: 1 },
     ],
   },
@@ -82,8 +85,8 @@ export const ZONES: ZoneMeta[] = [
     accent: '#ff5a4a',
     description:
       'Quarry benches make big drops. Scaffold kickers, a gantry bridge to nowhere, and 13 lost cowbells hanging in awkward places.',
-    parTime: 57,
-    medals: { gold: 52, silver: 57, bronze: 68 },
+    parTime: 58,
+    medals: { gold: 52, silver: 58, bronze: 69 },
     cargoTagCount: 13,
     challenges: [
       { id: 'sw_1', title: 'Ring one', description: 'Collect 3 cowbells', reward: 100, type: 'cargo_tags', target: 3 },
@@ -96,7 +99,7 @@ export const ZONES: ZoneMeta[] = [
       { id: 'sw_8', title: 'Slate flip', description: 'Land a backflip', reward: 220, type: 'backflip', target: 1 },
       { id: 'sw_9', title: 'Whip it', description: 'Throw 3 whips in one run', reward: 140, type: 'whip', target: 3 },
       { id: 'sw_10', title: 'Big bank', description: 'Bank a 1,500 point combo', reward: 200, type: 'combo_score', target: 1500 },
-      { id: 'sw_11', title: 'Shift change', description: 'Finish in under 57 seconds (silver medal pace)', reward: 240, type: 'finish_time', target: 57 },
+      { id: 'sw_11', title: 'Shift change', description: 'Finish in under 58 seconds (silver medal pace)', reward: 240, type: 'finish_time', target: 58 },
       { id: 'sw_12', title: 'Health and safety', description: 'Finish without crashing', reward: 300, type: 'no_crash_finish', target: 1 },
     ],
   },
@@ -109,9 +112,10 @@ export const ZONES: ZoneMeta[] = [
     description:
       'A kilometre of exposed ridge at sunrise: fast, loose and long, with rock gardens, three big drops and a gap called The Notch.',
     parTime: 90,
-    medals: { gold: 81, silver: 90, bronze: 108 },
-    cargoTagCount: 0,
+    medals: { gold: 82, silver: 90, bronze: 108 },
+    cargoTagCount: 5,
     challenges: [
+      { id: 'fl_bells', title: 'Summit bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
       { id: 'fl_1', title: 'Wake up', description: 'Reach 60 km/h', reward: 100, type: 'speed', target: 60 },
       { id: 'fl_2', title: 'Wide awake', description: 'Reach 72 km/h', reward: 170, type: 'speed', target: 72 },
       { id: 'fl_3', title: 'Thin air', description: 'Get 4 m of air', reward: 150, type: 'air_height', target: 4 },

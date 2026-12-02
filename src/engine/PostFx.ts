@@ -83,6 +83,10 @@ export class PostFx {
     this.composer.setSize(w, h);
   }
 
+  public setBloom(on: boolean): void {
+    this.bloom.enabled = on;
+  }
+
   public setSpeed(amount: number): void {
     this.grade.uniforms.uSpeed.value = amount;
   }

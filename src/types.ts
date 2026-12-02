@@ -53,6 +53,7 @@ export interface BikeSpec {
 export interface GameSettings {
   cameraMode: CameraMode;
   postFx: boolean;
+  ghost: boolean;
   steeringSensitivity: number;
   tiltSteering: boolean;
   touchControls: 'auto' | 'on' | 'off';
@@ -330,6 +331,7 @@ export interface PlayerProfile {
   bestTimes: Partial<Record<ZoneId, number>>;
   bestScores: Partial<Record<ZoneId, number>>;
   bestSplits?: Partial<Record<ZoneId, number[]>>;
+  seenIntro?: boolean;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

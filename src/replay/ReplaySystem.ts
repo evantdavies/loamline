@@ -51,6 +51,10 @@ export class ReplayRecorder {
     });
   }
 
+  public getFrames(): ReplayFrame[] {
+    return this.frames;
+  }
+
   public hasFrames(): boolean {
     return this.frames.length >= 15;
   }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CargoTagDef, CheckpointDef, GroundInfo, HopLogDef, ZoneId } from '../types';
+import { Birds, buildSpectators, buildTrailDressing, Motes } from './Life';
 import { hash2 } from './noise';
 import { buildScenery, KeepOut, merge, part, windUniforms } from './Scenery';
 import { buildTerrain } from './Terrain';
@@ -66,14 +67,17 @@ export function buildWorld(zoneId: ZoneId): WorldData {
     if (m.kind !== 'bridge' && m.kind !== 'kicker') continue;
     const pose = trail.poseAt(m.s);
     const len = m.data.len;
+    // Anchor the deck line to the trail at both ends so the ramp starts flush with the dirt.
+    const yIn = trail.poseAt(m.s - len / 2).y;
+    const yOut = trail.poseAt(m.s + len / 2).y;
     addStructure({
       id: `${m.kind}_${Math.round(m.s)}`,
       kind: m.kind,
       x: pose.x,
-      y: pose.y,
+      y: (yIn + yOut) / 2,
       z: pose.z,
       yaw: pose.yaw,
-      grade: trail.pts[pose.i].grade,
+      grade: (yOut - yIn) / len,
       length: len,
       width: m.data.deckW,
       height: m.kind === 'kicker' ? kickerHeight(len, m.data.lip) : m.data.h,
@@ -340,7 +344,13 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   }
 
   // ---- scenery --------------------------------------------------------------------------------
+  buildSpectators(group, trail, terrain.heightAt, design.seed, keepOut);
   buildScenery(group, trail, terrain, theme, design.seed, obstacles, keepOut, waterY);
+  buildTrailDressing(group, trail, theme, groundY, design.seed);
+  const motes = new Motes(theme.motes);
+  group.add(motes.points);
+  const birds = new Birds(trail, theme.birds, 0x2a2d33);
+  group.add(birds.group);
 
   const spawnPose = trail.poseAt(3);
   const spawn = {
@@ -352,6 +362,8 @@ export function buildWorld(zoneId: ZoneId): WorldData {
 
   const updateVisuals = (time: number, _dt: number, focus: THREE.Vector3): void => {
     windUniforms.uTime.value = time;
+    motes.update(time, focus);
+    birds.update(time);
     for (const a of animated) {
       if (a.kind === 'token') {
         if (!a.obj.visible) continue;

@@ -24,6 +24,13 @@ export class SoundEngine {
   private skidFilter: BiquadFilterNode | null = null;
   private skidGain: GainNode | null = null;
 
+  // Ambient bed: wind through the valley plus the odd bird
+  private ambSource: AudioBufferSourceNode | null = null;
+  private ambFilter: BiquadFilterNode | null = null;
+  private ambGain: GainNode | null = null;
+  private ambience: { wind: number; tone: number; birds: number } = { wind: 0, tone: 400, birds: 0 };
+  private birdTimer = 0;
+
   private volume = 0.7;
   private initialized = false;
 
@@ -110,13 +117,72 @@ export class SoundEngine {
         this.skidGain.connect(this.masterGain);
         this.skidSource.start();
 
+        this.ambSource = this.ctx.createBufferSource();
+        this.ambSource.buffer = this.noiseBuffer;
+        this.ambSource.loop = true;
+        this.ambSource.playbackRate.value = 0.6;
+        this.ambFilter = this.ctx.createBiquadFilter();
+        this.ambFilter.type = 'lowpass';
+        this.ambFilter.frequency.value = this.ambience.tone;
+        this.ambGain = this.ctx.createGain();
+        this.ambGain.gain.value = 0;
+        this.ambSource.connect(this.ambFilter);
+        this.ambFilter.connect(this.ambGain);
+        this.ambGain.connect(this.masterGain);
+        this.ambSource.start();
+
         this.initialized = true;
+        this.setAmbience(this.ambience.wind, this.ambience.tone, this.ambience.birds);
       } catch {
         // ignore audio errors
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
+    }
+  }
+
+  /** Per-trail background: `wind` 0..1 loudness, `tone` low-pass Hz, `birds` chirps per ~10 s. */
+  public setAmbience(wind: number, tone: number, birds: number): void {
+    this.ambience = { wind, tone, birds };
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.ambFilter?.frequency.setTargetAtTime(tone, now, 0.5);
+    this.ambGain?.gain.setTargetAtTime(wind * 0.06, now, 0.8);
+    window.clearTimeout(this.birdTimer);
+    if (birds > 0) this.scheduleBird();
+  }
+
+  private scheduleBird(): void {
+    const wait = (4000 + Math.random() * 9000) / Math.max(0.2, this.ambience.birds);
+    this.birdTimer = window.setTimeout(() => {
+      if (this.ambience.birds > 0 && this.ctx && this.ctx.state === 'running' && !document.hidden) this.playBird();
+      if (this.ambience.birds > 0) this.scheduleBird();
+    }, wait);
+  }
+
+  private playBird(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = 2 + Math.floor(Math.random() * 4);
+    const base = 2400 + Math.random() * 1800;
+    const pan = this.ctx.createStereoPanner();
+    pan.pan.value = Math.random() * 1.6 - 0.8;
+    pan.connect(this.masterGain);
+    for (let i = 0; i < notes; i++) {
+      const t = now + i * (0.09 + Math.random() * 0.05);
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(base * (1 + Math.random() * 0.25), t);
+      osc.frequency.exponentialRampToValueAtTime(base * (0.75 + Math.random() * 0.5), t + 0.07);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.022, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      osc.connect(gain);
+      gain.connect(pan);
+      osc.start(t);
+      osc.stop(t + 0.1);
     }
   }
 
@@ -178,7 +244,8 @@ export class SoundEngine {
     }
 
     // Skid sound
-    const skidVol = state.skidding && state.grounded && !state.crashed ? 0.14 * Math.min(1, spd / 8) : 0;
+    const slide = Math.max(state.skidding ? 1 : 0, state.sliding ?? 0);
+    const skidVol = slide > 0.05 && state.grounded && !state.crashed ? 0.14 * slide * Math.min(1, spd / 8) : 0;
     this.skidGain?.gain.setTargetAtTime(skidVol, now, 0.04);
   }
 

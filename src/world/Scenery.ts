@@ -87,7 +87,8 @@ function conifer(tiers: number, baseR: number, height: number, trunkH: number, d
     const r = baseR * (1 - t * 0.72);
     const h = (canopyH / tiers) * (1.75 - t * 0.35);
     const y = trunkH + (canopyH * i) / tiers + h * 0.5 - droop;
-    const cone = jitter(new THREE.ConeGeometry(r, h, 7, 1), r * 0.16, seed + i * 3);
+    // Upper tiers sit inside the tier below, so their base caps are never seen.
+    const cone = jitter(new THREE.ConeGeometry(r, h, 7, 1, i > 0), r * 0.16, seed + i * 3);
     foliage.push(
       part(cone, grey(0.66 + t * 0.34), xf((hash2(seed, i) - 0.5) * 0.18, y, (hash2(i, seed) - 0.5) * 0.18, 0, i * 0.9))
     );
@@ -117,7 +118,7 @@ function buildProp(kind: PropKind): PropGeo {
     case 'pine':
       return conifer(4, 2.0, 8.6, 1.5, 0.2, 11);
     case 'fir':
-      return conifer(6, 1.75, 12.5, 1.9, 0.5, 23);
+      return conifer(5, 1.8, 12.5, 1.9, 0.5, 23);
     case 'larch':
       return conifer(3, 1.5, 7.4, 1.8, 0.1, 37);
     case 'birch':
@@ -211,6 +212,39 @@ function buildProp(kind: PropKind): PropGeo {
       return { foliage: merge(fronds), trunk: null, radius: 0, height: 0.4 };
     }
   }
+}
+
+/** Cheap stand-ins for trees the rider never gets close to. */
+function buildPropFar(kind: PropKind): PropGeo {
+  const full = buildProp(kind);
+  const h = full.height;
+  full.foliage?.dispose();
+  full.trunk?.dispose();
+  if (kind === 'pine' || kind === 'fir' || kind === 'larch') {
+    const r = kind === 'fir' ? 1.75 : kind === 'larch' ? 1.5 : 2.0;
+    const trunkH = kind === 'fir' ? 1.9 : 1.5;
+    const canopy = h - trunkH;
+    return {
+      foliage: merge([
+        part(new THREE.ConeGeometry(r, canopy * 0.66, 5, 1), grey(0.72), xf(0, trunkH + canopy * 0.33, 0)),
+        part(new THREE.ConeGeometry(r * 0.62, canopy * 0.6, 5, 1), grey(0.95), xf(0, trunkH + canopy * 0.7, 0, 0, 0.6)),
+      ]),
+      trunk: merge([part(new THREE.CylinderGeometry(r * 0.08, r * 0.12, trunkH + 0.6, 4, 1), 0x4f3520, xf(0, trunkH * 0.5, 0))]),
+      radius: full.radius,
+      height: h,
+    };
+  }
+  if (kind === 'birch' || kind === 'juniper') {
+    const top = kind === 'birch' ? 4.6 : 1.9;
+    const r = kind === 'birch' ? 1.5 : 1.3;
+    return {
+      foliage: merge([part(jitter(new THREE.IcosahedronGeometry(r, 0), r * 0.3, 97), grey(0.86), xf(0, top, 0, 0, 0, 0, 1, 0.85, 1))]),
+      trunk: merge([part(new THREE.CylinderGeometry(0.09, 0.14, top, 4, 1), kind === 'birch' ? 0xe9e4d8 : 0x6b5440, xf(0, top * 0.5, 0))]),
+      radius: full.radius,
+      height: h,
+    };
+  }
+  return buildProp(kind);
 }
 
 function rockGeo(seed: number): THREE.BufferGeometry {
@@ -345,20 +379,21 @@ export function buildScenery(
   const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, flatShading: true });
   addWind(foliageMat, 0.02, windMaterials);
 
-  const propCache = new Map<PropKind, PropGeo>();
-  const propBatches = new Map<PropKind, { foliage: Batch; trunk: Batch }>();
-  const getProp = (kind: PropKind): { geo: PropGeo; batch: { foliage: Batch; trunk: Batch } } => {
-    let geo = propCache.get(kind);
+  const propCache = new Map<string, PropGeo>();
+  const propBatches = new Map<string, { foliage: Batch; trunk: Batch }>();
+  const getProp = (kind: PropKind, far: boolean): { geo: PropGeo; batch: { foliage: Batch; trunk: Batch } } => {
+    const key = far ? `${kind}:far` : kind;
+    let geo = propCache.get(key);
     if (!geo) {
-      geo = buildProp(kind);
-      propCache.set(kind, geo);
-      propBatches.set(kind, { foliage: new Batch(), trunk: new Batch() });
+      geo = far ? buildPropFar(kind) : buildProp(kind);
+      propCache.set(key, geo);
+      propBatches.set(key, { foliage: new Batch(), trunk: new Batch() });
     }
-    return { geo, batch: propBatches.get(kind)! };
+    return { geo, batch: propBatches.get(key)! };
   };
 
-  const place = (kind: PropKind, x: number, y: number, z: number, scale: number, tints: number[], r: number, solid: boolean): void => {
-    const { geo, batch } = getProp(kind);
+  const place = (kind: PropKind, x: number, y: number, z: number, scale: number, tints: number[], r: number, solid: boolean, far = false): void => {
+    const { geo, batch } = getProp(kind, far);
     const yaw = r * 37.7;
     const sy = scale * (0.9 + hash2(x, z) * 0.25);
     const lean = geo.radius > 0 ? 0.05 : 0.12;
@@ -384,8 +419,11 @@ export function buildScenery(
       if (grove < 0) continue;
       if (r3 > theme.treeDensity * clamp(0.35 + grove * 2.6, 0, 1)) continue;
 
-      const loc = trail.locate(px, pz, 30);
+      const loc = trail.locate(px, pz, 50);
       let nearTrail = false;
+      // Beyond ~45 m nobody can tell a detailed tree from a simple one — or see its shadow.
+      const far = !loc || loc.dist > 45;
+      if (far && r3 > theme.treeDensity * 0.7) continue;
       if (loc) {
         const hw = trail.halfWidthAt(loc);
         if (loc.dist < hw + 3.1) continue;
@@ -400,7 +438,7 @@ export function buildScenery(
 
       const def = weighted(theme.trees, rng());
       const scale = 0.72 + rng() * 0.68;
-      place(def.kind, px, y - 0.12, pz, scale, def.tint, rng(), nearTrail);
+      place(def.kind, px, y - 0.12, pz, scale, def.tint, rng(), nearTrail, far);
     }
   }
 
@@ -513,15 +551,16 @@ export function buildScenery(
   }
 
   // ---- build instanced meshes ---------------------------------------------------------------------
-  for (const [kind, batch] of propBatches) {
-    const geo = propCache.get(kind)!;
-    const tall = geo.height > 2;
+  for (const [key, batch] of propBatches) {
+    const geo = propCache.get(key)!;
+    const far = key.endsWith(':far');
+    const tall = geo.height > 2 && !far;
     if (geo.foliage) {
       const m = batch.foliage.build(geo.foliage, foliageMat, tall, true);
       if (m) group.add(m);
     }
     if (geo.trunk) {
-      const m = batch.trunk.build(geo.trunk, trunkMat, true, true);
+      const m = batch.trunk.build(geo.trunk, trunkMat, !far, true);
       if (m) group.add(m);
     }
   }

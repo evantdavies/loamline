@@ -8,6 +8,7 @@ const REPLAYS_KEY = 'loamline_replays_v2';
 export const DEFAULT_SETTINGS: GameSettings = {
   cameraMode: 'first_person',
   postFx: true,
+  ghost: true,
   steeringSensitivity: 1.0,
   tiltSteering: false,
   touchControls: 'auto',

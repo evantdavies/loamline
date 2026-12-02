@@ -15,6 +15,7 @@ const engine = new GameEngine(canvas, visorMudEl, {
   onPauseChange: (paused) => ui?.onPauseChange(paused),
   onProfileChange: () => ui?.onDataChanged(),
   onReplaysChange: () => ui?.onDataChanged(),
+  onLoading: (zone) => ui?.showLoading(zone),
 });
 
 ui = new UIManager(uiRoot, engine);

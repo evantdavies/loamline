@@ -2,9 +2,9 @@ import { BIKES, getBikeById, getEffectiveBikeSpec, LIVERY_PRESETS, UPGRADE_COSTS
 import { getBikeLivery, getBikeUpgrades, saveProfile } from '../data/storage';
 import { getZoneMeta, ZONES } from '../data/zones';
 import { EngineMode, GameEngine, ReplayCamMode } from '../engine/GameEngine';
-import { LiveryPattern, RunStats, SavedReplay, ZoneId } from '../types';
+import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
 
-type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings';
+type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings' | 'intro';
 type GarageTab = 'bikes' | 'upgrades' | 'livery';
 
 function formatTime(sec: number): string {
@@ -20,6 +20,7 @@ export class UIManager {
   private menuSub: MenuSubView = 'home';
   private garageTab: GarageTab = 'bikes';
   private showPauseSettings = false;
+  private pendingZone: ZoneId | null = null;
   private challengesExpanded = true;
   private finishModalData: { stats: RunStats; newRecord: boolean; coinsEarned: number } | null = null;
 
@@ -46,6 +47,18 @@ export class UIManager {
       this.menuSub = 'home';
     }
     this.render();
+  }
+
+  public showLoading(zone: ZoneMeta): void {
+    this.root.innerHTML = `
+      <div class="load-veil pointer-auto" style="--zone:${zone.accent}">
+        <div class="load-card">
+          <div class="load-sub">${zone.subtitle}</div>
+          <div class="load-name">${zone.name}</div>
+          <div class="load-bar"><i></i></div>
+        </div>
+      </div>
+    `;
   }
 
   public onPauseChange(_paused: boolean): void {
@@ -106,6 +119,7 @@ export class UIManager {
     if (this.menuSub === 'replays') subModalHtml = this.buildReplaysModalHtml();
     if (this.menuSub === 'controls') subModalHtml = this.buildControlsModalHtml();
     if (this.menuSub === 'settings') subModalHtml = this.buildSettingsModalHtml(false);
+    if (this.menuSub === 'intro') subModalHtml = this.buildIntroModalHtml();
 
     this.root.innerHTML = `
       <div class="menu-shell pointer-auto">
@@ -160,7 +174,7 @@ export class UIManager {
 
   private buildZonesModalHtml(): string {
     const profile = this.engine.profile;
-    const totalTags = Object.keys(profile.collectedTags).filter((k) => profile.collectedTags[k]).length;
+    const bellsIn = (zid: string): number => Object.keys(profile.collectedTags).filter((k) => profile.collectedTags[k] && k.startsWith(`${zid}_bell_`)).length;
 
     const cards = ZONES.map((z) => {
       const doneCount = z.challenges.filter((c) => profile.completedChallenges[c.id]).length;
@@ -182,7 +196,7 @@ export class UIManager {
             <span>Tasks: <strong>${doneCount}/${z.challenges.length}</strong></span>
             <span>${best !== undefined ? `<span class="h2-medal ${this.engine.getMedalFor(z.id, best) ?? 'none'}"></span>Best <strong>${formatTime(best)}</strong>` : `<span class="h2-medal gold"></span>Gold ${formatTime(z.medals.gold)}`}</span>
           </div>
-          ${z.cargoTagCount > 0 ? `<div class="zone-meta-row"><span>Cowbells found</span><strong style="color:var(--accent-gold)">${Math.min(totalTags, z.cargoTagCount)}/${z.cargoTagCount}</strong></div>` : ''}
+          ${z.cargoTagCount > 0 ? `<div class="zone-meta-row"><span>Cowbells found</span><strong style="color:var(--accent-gold)">${Math.min(bellsIn(z.id), z.cargoTagCount)}/${z.cargoTagCount}</strong></div>` : ''}
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
           <button class="btn accent" data-start-zone="${z.id}">DROP IN</button>
         </div>
@@ -204,6 +218,35 @@ export class UIManager {
           </div>
           <div class="panel-body">
             <div class="zones-grid">${cards}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /** Shown once, before the very first ride: the four things that are not obvious. */
+  private buildIntroModalHtml(): string {
+    const row = (keys: string, title: string, text: string): string => `
+      <div class="intro-row">
+        <div class="intro-keys">${keys}</div>
+        <div><b>${title}</b><span>${text}</span></div>
+      </div>`;
+    return `
+      <div class="panel-backdrop pointer-auto">
+        <div class="panel-window" style="width:min(620px,94vw)">
+          <div class="panel-header">
+            <h2>BEFORE YOU DROP IN</h2>
+          </div>
+          <div class="panel-body">
+            ${row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake and steer the bars.')}
+            ${row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into corners with ← →. Lean back with ↓ to manual, forward with ↑ (plus brake) to stoppie. In the air the same keys whip and flip.')}
+            ${row('<kbd>SPACE</kbd>', 'Hop', 'Hold to crouch, let go to pop — over logs, or off a lip for extra height.')}
+            ${row('<kbd>SHIFT</kbd>', 'Pump', 'Hold it down the back of rollers and landings for free speed.')}
+            ${row('<kbd>R</kbd>', 'Rewind', 'Crashed, or just want that jump again? R puts you back up the trail, rolling.')}
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;gap:12px">
+              <span style="font-size:0.78rem;color:var(--text-dim)">Tips pop up as you ride. Gamepad and touch work too — see Controls.</span>
+              <button class="btn lime" data-action="intro-go">LET'S RIDE</button>
+            </div>
           </div>
         </div>
       </div>
@@ -374,6 +417,14 @@ export class UIManager {
 
             <div class="setting-row">
               <div>
+                <div class="setting-label">Ghost Rider</div>
+                <div class="setting-sub">Race a see-through replay of your best run on each trail</div>
+              </div>
+              <input id="set-ghost" type="checkbox" ${s.ghost ? 'checked' : ''} style="width:20px;height:20px" />
+            </div>
+
+            <div class="setting-row">
+              <div>
                 <div class="setting-label">Cinematic Effects</div>
                 <div class="setting-sub">Bloom, colour grade and speed blur. Turn off if the game runs slowly</div>
               </div>
@@ -448,6 +499,12 @@ export class UIManager {
     this.root.querySelectorAll('[data-start-zone]').forEach((el) => {
       el.addEventListener('click', () => {
         const z = (el as HTMLElement).dataset.startZone as ZoneId;
+        if (!this.engine.profile.seenIntro) {
+          this.pendingZone = z;
+          this.menuSub = 'intro';
+          this.render();
+          return;
+        }
         this.engine.startZone(z);
       });
     });
@@ -474,6 +531,12 @@ export class UIManager {
         this.engine.removeReplay(id);
         this.render();
       });
+    });
+
+    this.root.querySelector('[data-action="intro-go"]')?.addEventListener('click', () => {
+      this.engine.profile.seenIntro = true;
+      saveProfile(this.engine.profile);
+      this.engine.startZone(this.pendingZone ?? 'honey_run');
     });
 
     this.bindSettingsControls();
@@ -518,6 +581,13 @@ export class UIManager {
     if (fov) {
       fov.addEventListener('input', () => {
         s.fov = parseInt(fov.value, 10);
+        this.engine.applySettings();
+      });
+    }
+    const ghost = this.root.querySelector<HTMLInputElement>('#set-ghost');
+    if (ghost) {
+      ghost.addEventListener('change', () => {
+        s.ghost = ghost.checked;
         this.engine.applySettings();
       });
     }
@@ -842,8 +912,8 @@ export class UIManager {
               <span>${meta.name}</span>
               <span class="h2-count" id="h2-taskcount"></span>
             </div>
-            <div id="h2-tasks" style="display:${this.challengesExpanded ? 'block' : 'none'}"></div>
             ${meta.cargoTagCount > 0 ? `<div class="h2-bells">COWBELLS <strong id="h2-bells"></strong></div>` : ''}
+            <div id="h2-tasks" style="display:${this.challengesExpanded ? 'block' : 'none'}"></div>
           </div>
 
           <div class="h2-center">

@@ -75,6 +75,9 @@ export interface ZoneTheme {
   flowerDensity: number;
   water?: { level: number; color: number }; // level relative to the trail's lowest point
   accent: number; // course furniture colour (flags, banners)
+  motes: { color: number; count: number; size: number; drift: [number, number, number]; opacity: number };
+  birds: number;
+  ambience: { wind: number; tone: number; birdsong: number };
 }
 
 export const THEMES: Record<string, ZoneTheme> = {
@@ -142,6 +145,9 @@ export const THEMES: Record<string, ZoneTheme> = {
     flowerDensity: 1,
     water: { level: -9, color: 0x3f8fb0 },
     accent: 0xff8a2a,
+    motes: { color: 0xfff2b0, count: 340, size: 0.055, drift: [0.5, 0.12, 0.25], opacity: 0.6 },
+    birds: 7,
+    ambience: { wind: 0.45, tone: 420, birdsong: 1.6 },
   },
 
   // Desert sunset: red rock, long shadows, big sky.
@@ -166,13 +172,13 @@ export const THEMES: Record<string, ZoneTheme> = {
     peaks: { color: 0xb5593a, snow: null, height: 300, mesa: true, haze: 0.55 },
     offTrailSurface: 'dirt',
     palette: {
-      ground: [0xb86a40, 0xc67a4c, 0xd28a58, 0xc98454],
+      ground: [0xb05f38, 0xbd6c42, 0xc97a4c, 0xc27448],
       dry: [0x8f9a5e, 0x7c8a54],
       dryAmount: 0.42,
       rock: [0x9c4329, 0xb85a36, 0x82351f, 0xc96f45],
-      dirt: 0xdb9a64,
-      dirtDark: 0xa6623c,
-      dirtLight: 0xecb886,
+      dirt: 0xe9bd90,
+      dirtDark: 0x9a5632,
+      dirtLight: 0xf8dcb8,
       mud: 0x7a4a30,
       trailRock: 0xb06a48,
     },
@@ -207,6 +213,9 @@ export const THEMES: Record<string, ZoneTheme> = {
     flowerColors: [0xffd447, 0xff8a5c, 0xf2e6c8],
     flowerDensity: 0.25,
     accent: 0x34d0c0,
+    motes: { color: 0xffc890, count: 300, size: 0.07, drift: [1.6, 0.05, 0.5], opacity: 0.6 },
+    birds: 4,
+    ambience: { wind: 0.8, tone: 620, birdsong: 0.25 },
   },
 
   // Misty old-growth forest: dark, damp and close.
@@ -275,6 +284,9 @@ export const THEMES: Record<string, ZoneTheme> = {
     flowerDensity: 0.3,
     water: { level: -6, color: 0x3c6f66 },
     accent: 0xffc93c,
+    motes: { color: 0xe6ffd0, count: 420, size: 0.055, drift: [0.15, -0.22, 0.1], opacity: 0.55 },
+    birds: 3,
+    ambience: { wind: 0.3, tone: 300, birdsong: 2.4 },
   },
 
   // Abandoned slate quarry under a crisp midday sky.
@@ -339,6 +351,9 @@ export const THEMES: Record<string, ZoneTheme> = {
     flowerDensity: 0.45,
     water: { level: -5, color: 0x2f7f8f },
     accent: 0xff5a4a,
+    motes: { color: 0xf0f4f8, count: 220, size: 0.06, drift: [0.8, 0.04, 0.3], opacity: 0.5 },
+    birds: 6,
+    ambience: { wind: 0.55, tone: 520, birdsong: 0.9 },
   },
 
   // Above the tree line at dawn: an exposed ridge with the whole range below.
@@ -403,5 +418,8 @@ export const THEMES: Record<string, ZoneTheme> = {
     flowerColors: [0xf6f1e4, 0xb48cff, 0xffd447, 0x7aa7ff],
     flowerDensity: 0.5,
     accent: 0xffd23c,
+    motes: { color: 0xffffff, count: 520, size: 0.07, drift: [1.4, -1.1, 0.4], opacity: 0.8 },
+    birds: 3,
+    ambience: { wind: 1.0, tone: 760, birdsong: 0.1 },
   },
 };

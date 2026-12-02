@@ -33,7 +33,7 @@ export const BIKES: BikeSpec[] = [
     name: 'Tallgrass 140',
     category: 'Trail full-suspension',
     description: 'A do-everything 140 mm trail bike. Calmer over roots and rocks, more forgiving when a landing goes a bit wrong.',
-    cost: 400,
+    cost: 900,
     fullSuspension: true,
     dualCrown: false,
     wheelRadius: 0.37,
@@ -60,7 +60,7 @@ export const BIKES: BikeSpec[] = [
     name: 'Popcorn',
     category: 'Dirt jumper',
     description: 'Small, stiff and twitchy. Hops like it is spring-loaded, flips and spins fastest of all — and punishes sloppy landings.',
-    cost: 750,
+    cost: 1600,
     fullSuspension: false,
     dualCrown: false,
     wheelRadius: 0.335,
@@ -87,7 +87,7 @@ export const BIKES: BikeSpec[] = [
     name: 'Scree 170',
     category: 'Enduro',
     description: 'Long, slack and planted. Carries speed through rock gardens and shrugs off drops that would fold a trail bike.',
-    cost: 1200,
+    cost: 2800,
     fullSuspension: true,
     dualCrown: false,
     wheelRadius: 0.372,
@@ -114,7 +114,7 @@ export const BIKES: BikeSpec[] = [
     name: 'Anvil',
     category: 'Downhill',
     description: 'Dual-crown fork, 200 mm of travel, and no interest in going uphill. The fastest thing down First Light.',
-    cost: 2000,
+    cost: 4500,
     fullSuspension: true,
     dualCrown: true,
     wheelRadius: 0.375,
@@ -139,8 +139,8 @@ export const BIKES: BikeSpec[] = [
 ];
 
 export const UPGRADE_COSTS: Record<number, number> = {
-  2: 180,
-  3: 420,
+  2: 300,
+  3: 700,
 };
 
 export const LIVERY_PRESETS: { name: string; livery: LiveryConfig }[] = [
