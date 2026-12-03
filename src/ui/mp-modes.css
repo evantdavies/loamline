@@ -1,0 +1,466 @@
+/* Multiplayer: game modes, elimination series, reactions and spectating. Uses the tokens in style.css. */
+
+/* ---- lobby: mode picker ---------------------------------------------------------------------- */
+.mp-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.mp-modes.static {
+  grid-template-columns: minmax(0, 1fr);
+}
+.mp-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 52px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-family: var(--m-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.mp-mode b {
+  font-family: var(--m-display);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #fff;
+}
+.mp-mode span {
+  font-size: 0.68rem;
+  line-height: 1.25;
+  color: var(--text-dim);
+}
+.mp-mode:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+.mp-mode.on {
+  border-color: var(--accent-lime);
+  background: rgba(163, 230, 53, 0.1);
+}
+.mp-modes.static .mp-mode {
+  cursor: default;
+}
+.mp-mode-desc {
+  margin: 6px 0 0;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: rgba(245, 244, 240, 0.64);
+}
+.mp-sec-title.mp-sec-gap {
+  margin-top: 14px;
+}
+.mp-roll {
+  font-size: 1.1rem;
+  color: var(--accent-sky);
+}
+
+/* ---- emotes ---------------------------------------------------------------------------------- */
+.mp-emotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.mp-emote {
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-family: var(--m-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+.mp-emote:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.mp-emote:active {
+  transform: scale(0.96);
+}
+.mp-emote.wait {
+  opacity: 0.45;
+}
+.mp-emote-chip {
+  flex: none;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-gold);
+  color: #1a1408;
+  font-family: var(--m-sans);
+  font-size: 0.66rem;
+  font-weight: 700;
+  white-space: nowrap;
+  animation: mp-emote-pop 0.32s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+}
+.mp-emote-chip.k-gg {
+  background: var(--accent-lime);
+  color: #15200a;
+}
+.mp-emote-chip.k-go {
+  background: var(--accent-sky);
+  color: #06202c;
+}
+@keyframes mp-emote-pop {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* ---- countdown extras ------------------------------------------------------------------------ */
+.mp-cd-mode {
+  margin-bottom: 2px;
+  font-family: var(--font-ui);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent-lime);
+}
+.mp-cd-riders span.wait {
+  opacity: 0.55;
+  outline: 1px dashed rgba(255, 255, 255, 0.35);
+}
+.mp-cd-riders span.ok::after {
+  content: ' ✓';
+  color: var(--accent-lime);
+}
+.mp-cd-riders span.me.ok::after {
+  color: #3f6212;
+}
+.mp-cd-sub kbd {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  font-family: var(--m-mono);
+  font-size: 0.72rem;
+}
+
+/* ---- bell button (riding) -------------------------------------------------------------------- */
+.mp-bellwrap {
+  position: absolute;
+  right: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-right));
+  top: 42%;
+  pointer-events: none;
+}
+.mp-bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 14, 20, 0.6);
+  color: var(--accent-gold);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+.mp-bell svg {
+  width: 26px;
+  height: 26px;
+}
+.mp-bell kbd {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(10, 14, 20, 0.85);
+  color: #fff;
+  font-family: var(--m-mono);
+  font-size: 0.62rem;
+}
+.mp-bell:active,
+.mp-bell.rung {
+  transform: scale(0.92) rotate(-12deg);
+  background: rgba(230, 185, 76, 0.3);
+}
+
+/* ---- elimination: series line ---------------------------------------------------------------- */
+.mp-ov-series:empty {
+  display: none;
+}
+.mp-series {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 12px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(163, 230, 53, 0.25);
+  background: rgba(163, 230, 53, 0.07);
+  font-size: 0.82rem;
+}
+.mp-series-line b {
+  font-family: var(--m-mono);
+  color: var(--accent-lime);
+}
+.mp-series-still {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.mp-series-still small {
+  margin-right: 2px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.mp-still {
+  max-width: 130px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mp-still.self {
+  background: #f4f3ef;
+  color: #111215;
+}
+.mp-fin-pts {
+  font-size: 0.5em;
+  color: var(--accent-gold);
+}
+
+/* ---- spectating ------------------------------------------------------------------------------ */
+.menu-shell.mp-shell-hidden {
+  display: none !important;
+}
+.mp-spec-root {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  font-family: var(--m-sans);
+  color: #fff;
+}
+.mp-spec-tap {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.mp-spec-top {
+  position: absolute;
+  left: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-left));
+  right: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-right));
+  top: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-top));
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  pointer-events: none;
+}
+.mp-spec-card {
+  min-width: 0;
+  max-width: min(420px, 60vw);
+  padding: 10px 14px 11px;
+  border-radius: 12px;
+  background: rgba(10, 14, 20, 0.66);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.mp-spec-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mp-spec-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+  font-family: var(--m-display);
+}
+.mp-spec-who b {
+  font-size: 1.25rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mp-spec-who em {
+  flex: none;
+  font-style: normal;
+  font-family: var(--m-mono);
+  font-size: 0.76rem;
+  color: rgba(245, 244, 240, 0.8);
+}
+.mp-spec-status {
+  margin-top: 3px;
+  font-size: 0.78rem;
+  color: rgba(245, 244, 240, 0.75);
+}
+.mp-spec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 226px;
+  flex: none;
+  font-family: var(--font-display);
+}
+.mp-spec-row {
+  width: 100%;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.mp-spec-row:disabled {
+  cursor: default;
+}
+.mp-spec-row.watching {
+  border-color: var(--accent-lime);
+  background: rgba(30, 40, 16, 0.78);
+}
+.mp-spec-row.self.watching {
+  color: #111215;
+}
+.mp-spec-notices {
+  top: auto;
+  bottom: calc(max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-bottom)) + 104px);
+}
+.mp-spec-bottom {
+  position: absolute;
+  left: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-left));
+  right: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-right));
+  bottom: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.mp-spec-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mp-spec-arrow {
+  min-width: 48px;
+  min-height: 44px;
+  font-size: 1.4rem;
+  line-height: 1;
+  pointer-events: auto;
+}
+.mp-spec-hint {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(10, 14, 20, 0.55);
+  font-size: 0.74rem;
+  color: rgba(245, 244, 240, 0.8);
+}
+.mp-spec-hint kbd {
+  margin: 0 1px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  font-family: var(--m-mono);
+  font-size: 0.7rem;
+}
+.mp-spec-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px 8px 14px;
+  border-radius: 12px;
+  background: rgba(10, 14, 20, 0.66);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.mp-spec-why {
+  min-width: 0;
+  font-size: 0.8rem;
+  color: rgba(245, 244, 240, 0.8);
+}
+.mp-spec-btns {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+@media (max-width: 720px), (max-height: 520px) {
+  .mp-modes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mp-mode {
+    min-height: 44px;
+  }
+  .mp-spec-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .mp-spec-card {
+    max-width: none;
+    padding: 8px 12px;
+  }
+  .mp-spec-who b {
+    font-size: 1.05rem;
+  }
+  .mp-spec-list {
+    width: auto;
+    max-width: 260px;
+  }
+  .mp-spec-list .mp-spec-row:nth-child(n + 5):not(.watching):not(.self) {
+    display: none;
+  }
+  .mp-spec-foot {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px 10px;
+  }
+  .mp-spec-btns {
+    justify-content: flex-end;
+  }
+  .mp-spec-notices {
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 150px);
+  }
+  .mp-bellwrap {
+    top: 30%;
+  }
+}

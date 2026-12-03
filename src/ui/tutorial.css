@@ -1,0 +1,405 @@
+/* Skills park: station card, checklist, menu entry. Matches the HUD (h2-*) and panel styles. */
+
+.tut-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+}
+.tut-layer .pointer-auto,
+.tut-layer button {
+  pointer-events: auto;
+}
+
+/* In the park the HUD's medal target, split delta and task list mean nothing. */
+body.tut-park .h2-target,
+body.tut-park #h2-delta,
+body.tut-park #h2-tasks,
+body.tut-park .h2-count {
+  display: none !important;
+}
+/* The checklist pauses the ride; hide UIManager's pause panel underneath it. */
+body.tut-list #ui-layer .panel-backdrop {
+  display: none;
+}
+
+/* ---------- station card ---------- */
+.tut-card {
+  position: absolute;
+  top: calc(clamp(10px, 1.8vw, 22px) + 30px);
+  left: max(clamp(10px, 1.8vw, 22px), env(safe-area-inset-left));
+  width: min(310px, 34vw);
+  padding: 10px 13px 11px;
+  border-radius: 12px;
+  background: rgba(12, 14, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 3px solid var(--accent-lime);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  font-family: var(--m-sans);
+  color: var(--text);
+  line-height: 1.3;
+}
+.tut-card.done {
+  border-left-color: #4ade80;
+}
+.tut-card.idle {
+  padding-bottom: 9px;
+}
+.tut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tut-eyebrow {
+  font-family: var(--font-display);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--accent-lime);
+}
+.tut-listbtn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font: 600 0.7rem var(--m-sans);
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tut-listbtn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.tut-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 6px;
+}
+.tut-title h3 {
+  font-family: var(--m-display);
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.tut-num {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  font: 700 0.7rem var(--font-display);
+}
+.tut-tag {
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-dim);
+}
+.tut-tag.ok {
+  background: rgba(74, 222, 128, 0.16);
+  color: #86efac;
+}
+.tut-purpose {
+  margin-top: 3px;
+  font-size: 0.76rem;
+  color: rgba(245, 244, 240, 0.7);
+}
+.tut-keys {
+  margin-top: 7px;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+.tut-card kbd,
+.tut-tip kbd {
+  display: inline-block;
+  min-width: 1.5em;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #111827;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  text-align: center;
+}
+.tut-live {
+  margin-top: 5px;
+  font-family: var(--m-mono);
+  font-size: 0.74rem;
+  color: var(--accent-sky);
+}
+.tut-live:empty {
+  display: none;
+}
+.tut-next {
+  margin-top: 5px;
+  font-size: 0.8rem;
+  color: rgba(245, 244, 240, 0.78);
+}
+.tut-flash {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  font-size: 0.78rem;
+  background: rgba(255, 255, 255, 0.07);
+  animation: tut-pop 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+.tut-flash.ok {
+  background: rgba(74, 222, 128, 0.16);
+  color: #dcfce7;
+}
+.tut-flash.miss {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fee2e2;
+}
+.tut-tick {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #4ade80;
+  color: #052e16;
+  font-weight: 800;
+}
+.tut-coins {
+  margin-left: auto;
+  font-family: var(--font-display);
+  color: var(--accent-gold);
+  white-space: nowrap;
+}
+@keyframes tut-pop {
+  from {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.tut-tip {
+  margin-top: 7px;
+  font-size: 0.74rem;
+  color: rgba(245, 244, 240, 0.82);
+}
+.tut-skiprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 7px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+.tut-skiprow .btn kbd {
+  font-size: 0.62rem;
+}
+.tut-tries {
+  margin-top: 5px;
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+.tut-complete h3 {
+  margin-top: 4px;
+  font-family: var(--m-display);
+  font-size: 1.2rem;
+}
+.tut-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+/* ---------- checklist ---------- */
+.tut-backdrop {
+  position: absolute;
+}
+.tut-window {
+  width: min(620px, 94vw);
+}
+.tut-meter {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.tut-meter i,
+.tut-nav-meter i {
+  display: block;
+  height: 100%;
+  background: var(--accent-lime);
+}
+.tut-rows {
+  display: flex;
+  flex-direction: column;
+}
+.tut-row {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+}
+.tut-check {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font: 700 0.74rem var(--font-display);
+  color: var(--text-dim);
+}
+.tut-row.learned .tut-check {
+  background: #4ade80;
+  border-color: #4ade80;
+  color: #052e16;
+}
+.tut-row-main b {
+  display: block;
+  font-family: var(--m-display);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.tut-row-main span {
+  display: block;
+  font-size: 0.76rem;
+  color: rgba(245, 244, 240, 0.6);
+  line-height: 1.35;
+}
+.tut-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 24px 16px;
+  border-top: 1px solid var(--border);
+}
+.tut-foot span {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+.tut-foot .btn {
+  flex: none;
+}
+
+/* ---------- menu entry + briefing ---------- */
+.nav-btn.tut-nav {
+  border-color: rgba(163, 230, 53, 0.32);
+}
+.tut-nav-meter {
+  flex: none;
+  width: 46px;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.12);
+}
+.tut-intro-park small {
+  font-weight: 500;
+  opacity: 0.7;
+  font-size: 0.72rem;
+}
+/* With the park offered, the briefing's own "Start Ride" becomes the secondary choice. */
+.intro-foot .tut-intro-park ~ .btn.lime {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.intro-foot .tut-intro-park {
+  margin-left: auto;
+}
+
+/* ---------- narrow screens (phone upright): card goes top-centre, under the timer ---------- */
+@media (max-width: 720px) {
+  .tut-card {
+    top: 104px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(360px, calc(100vw - 24px));
+  }
+  .tut-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* ---------- phone sideways: very little height, keep the card small and above the stick ---------- */
+@media (max-height: 520px) {
+  .tut-card {
+    top: max(8px, env(safe-area-inset-top));
+    width: min(250px, 30vw);
+    padding: 7px 10px 8px;
+  }
+  .tut-purpose {
+    display: none;
+  }
+  .tut-title {
+    margin-top: 3px;
+  }
+  .tut-title h3 {
+    font-size: 0.92rem;
+  }
+  .tut-keys {
+    margin-top: 4px;
+    font-size: 0.72rem;
+  }
+  .tut-flash,
+  .tut-tip {
+    margin-top: 4px;
+    font-size: 0.7rem;
+    padding: 4px 7px;
+  }
+  .tut-row {
+    padding: 6px 0;
+  }
+  .tut-row-main span {
+    display: none;
+  }
+  /* The card names the park itself, so it can take the zone label's place at the very top. */
+  body.tut-park .h2-left {
+    visibility: hidden;
+  }
+  /* The slower hint repeats the keys in more detail: drop the rest so the card stays clear of the stick. */
+  .tut-card.tipping .tut-keys,
+  .tut-card.tipping .tut-flash,
+  .tut-card.tipping .tut-live,
+  .tut-card.tipping .tut-skiprow span {
+    display: none;
+  }
+  .tut-card.tipping .tut-tip {
+    line-height: 1.25;
+  }
+  .tut-card.tipping .tut-skiprow {
+    position: absolute;
+    right: 8px;
+    bottom: 7px;
+    margin: 0;
+  }
+  .tut-card.tipping .tut-tip {
+    padding-right: 56px;
+  }
+}
+@media (max-height: 520px) and (max-width: 720px) {
+  .tut-card {
+    left: max(10px, env(safe-area-inset-left));
+    transform: none;
+  }
+}

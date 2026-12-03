@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { NET_PROTOCOL } from '../../src/net/types';
 import { ADMIT_TIMEOUT_MS, COUNTDOWN_SECONDS } from '../../src/net/NetSession';
 import { sanitizeName } from '../../src/net/protocol';
 import { ident, MemoryTransport, setupRoom, World } from './harness';
@@ -24,7 +25,7 @@ function trapErrors(): { errors: unknown[]; restore: () => void } {
 async function rogueMember(w: World, code: string, name: string): Promise<MemoryTransport> {
   const rogue = w.hub.raw('p66', code);
   await w.run(100);
-  rogue.send({ t: 'me', v: 1, rd: 1, ri: 0, ...wireIdentity(name) });
+  rogue.send({ t: 'me', v: NET_PROTOCOL, rd: 1, ri: 0, ...wireIdentity(name) });
   const beat = () => {
     if (rogue.dead) return;
     rogue.send({ t: 'pi', s: 0, p: 5, h: '' });
@@ -47,18 +48,18 @@ test('garbage from a peer is dropped without errors and changes nothing', async 
     const garbage: unknown[] = [
       null, 42, 'hello', true, [], [1, 2, 3], {}, { t: 5 }, { t: 'nope' }, { t: '__proto__' }, deep,
       JSON.parse('{"__proto__": {"t": "room", "polluted": true}}'),
-      { t: 'room' }, { t: 'room', v: 1, e: 'x' }, { t: 'room', v: 1, e: 1, z: 'nowhere', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: [] },
-      { t: 'room', v: 1, e: 1, z: 'honey_run', ph: 'r', ri: 0, rk: null, go: null, ce: null, ps: [wirePlayer('p66')] },
-      { t: 'room', v: 1, e: 1, z: 'honey_run', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: Array(40).fill(wirePlayer('p66')) },
-      { t: 'me', v: 1, rd: 1, ri: 0, n: 123, b: 'camber_ht', u: [1, 1, 1, 1], l: LIVERY },
-      { t: 'me', v: 1, rd: 1, ri: 0, n: 'x', b: 'tank', u: [1, 1, 1, 1], l: LIVERY },
-      { t: 'me', v: 1, rd: 1, ri: 0, n: 'x', b: 'camber_ht', u: [1, 1, 1], l: LIVERY }, { t: 'me', v: 1, rd: 1, ri: -4, ...wireIdentity('x') },
-      { t: 'me', v: 1, rd: 1, n: 'x', b: 'camber_ht', u: [1, 1, 1, 1], l: ['red', 'url(javascript:1)', '#000', '#000', 'solid'] },
-      { t: 'me', v: 1, rd: 1, n: 'x', b: 'camber_ht', u: [1, 1, 1, 1], l: [...LIVERY.slice(0, 4), 'rainbow'] },
+      { t: 'room' }, { t: 'room', v: NET_PROTOCOL, e: 'x' }, { t: 'room', v: NET_PROTOCOL, e: 1, z: 'nowhere', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: [] },
+      { t: 'room', v: NET_PROTOCOL, e: 1, z: 'honey_run', ph: 'r', ri: 0, rk: null, go: null, ce: null, ps: [wirePlayer('p66')] },
+      { t: 'room', v: NET_PROTOCOL, e: 1, z: 'honey_run', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: Array(40).fill(wirePlayer('p66')) },
+      { t: 'me', v: NET_PROTOCOL, rd: 1, ri: 0, n: 123, b: 'camber_ht', u: [1, 1, 1, 1], l: LIVERY },
+      { t: 'me', v: NET_PROTOCOL, rd: 1, ri: 0, n: 'x', b: 'tank', u: [1, 1, 1, 1], l: LIVERY },
+      { t: 'me', v: NET_PROTOCOL, rd: 1, ri: 0, n: 'x', b: 'camber_ht', u: [1, 1, 1], l: LIVERY }, { t: 'me', v: NET_PROTOCOL, rd: 1, ri: -4, ...wireIdentity('x') },
+      { t: 'me', v: NET_PROTOCOL, rd: 1, n: 'x', b: 'camber_ht', u: [1, 1, 1, 1], l: ['red', 'url(javascript:1)', '#000', '#000', 'solid'] },
+      { t: 'me', v: NET_PROTOCOL, rd: 1, n: 'x', b: 'camber_ht', u: [1, 1, 1, 1], l: [...LIVERY.slice(0, 4), 'rainbow'] },
       { t: 'p', r: 0, q: 'abc', g: 1 }, { t: 'p', r: 0, q: [1, null, 3], g: 1 }, { t: 'p', r: 0, q: Array(5000).fill(1), g: 1 },
       { t: 'p', r: 0, q: [], g: 1 }, { t: 'p', r: 0, q: [1], g: 'far' }, { t: 'p', r: -1, q: [1], g: 1 },
       { t: 'fin', r: 0, f: -1, c: 0 }, { t: 'fin', r: 0, f: '1', c: 0 }, { t: 'fin', r: 0, f: 1e12, c: 0 },
-      { t: 'pi', s: 'x' }, { t: 'pi' }, { t: 'pi', s: 1, p: 1, h: 42 }, { t: 'po', s: 0, h: 1e300 }, { t: 'deny', v: 1, why: 'full' }, { t: 'deny', v: 1, why: 'hax' },
+      { t: 'pi', s: 'x' }, { t: 'pi' }, { t: 'pi', s: 1, p: 1, h: 42 }, { t: 'po', s: 0, h: 1e300 }, { t: 'deny', v: NET_PROTOCOL, why: 'full' }, { t: 'deny', v: NET_PROTOCOL, why: 'hax' },
       { t: 'ret', r: 'all' },
     ];
     for (const g of garbage) rogue.send(g);
@@ -108,12 +109,12 @@ test('forged host messages from a room member are ignored', async () => {
   assert.equal(b.state.players.length, 3);
   // A "better" snapshot claiming a finished race on another trail, with Bob kicked out.
   const forged = {
-    t: 'room', v: 1, e: 999, z: 'tinderbox', ph: 'x', ri: 77, rk: 'EVIL', go: 0, ce: 0,
+    t: 'room', v: NET_PROTOCOL, e: 999, z: 'tinderbox', ph: 'x', ri: 77, rk: 'EVIL', go: 0, ce: 0,
     ps: [wirePlayer('p66', { s: 0, f: 0.001 })],
   };
   for (let i = 0; i < 20; i++) w.sim.schedule(i * 300, () => rogue.send(forged));
   rogue.send({ t: 'po', s: 0, h: 1e9 }, b.id); // forged clock reply
-  rogue.send({ t: 'deny', v: 1, why: 'full' }, b.id); // forged refusal
+  rogue.send({ t: 'deny', v: NET_PROTOCOL, why: 'full' }, b.id); // forged refusal
   await w.run(7000);
   for (const x of [a, b]) {
     assert.equal(x.host(), a.id);
@@ -148,7 +149,7 @@ test('an outsider with a bogus winning claim cannot lock the room: it is blackli
   await w.run(300);
   const rogue = w.hub.raw('p00', a.state.roomCode!);
   const claim = {
-    t: 'room', v: 1, e: 5000, z: 'tinderbox', ph: 'l', ri: 0, rk: null, go: null, ce: null,
+    t: 'room', v: NET_PROTOCOL, e: 5000, z: 'tinderbox', ph: 'l', ri: 0, rk: null, go: null, ce: null,
     ps: [wirePlayer('p00')],
   };
   const spam = () => {
@@ -180,7 +181,7 @@ test('a message flood is rate-limited per peer', async () => {
   const [a] = await setupRoom(w, ['Ann']);
   const rogue = w.hub.raw('p66', a.state.roomCode!);
   await w.run(100);
-  for (let i = 0; i < 5000; i++) rogue.send({ t: 'me', v: 1, rd: 1, ri: 0, ...wireIdentity('spam' + (i % 2)) });
+  for (let i = 0; i < 5000; i++) rogue.send({ t: 'me', v: NET_PROTOCOL, rd: 1, ri: 0, ...wireIdentity('spam' + (i % 2)) });
   await w.run(200);
   assert.ok(a.session.droppedMessages >= 4800, `dropped ${a.session.droppedMessages}`);
   const roomMsgs = w.hub.traffic.get('room')!.count;

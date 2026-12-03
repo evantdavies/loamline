@@ -4283,3 +4283,22 @@ body,
     margin-top: 6px;
   }
 }
+
+/* Short desktop windows: the main menu has seven entries now, keep them all on screen. */
+@media (max-height: 780px) and (min-height: 521px) {
+  .menu-shell {
+    padding-top: 18px;
+    padding-bottom: 14px;
+  }
+  .menu-nav {
+    gap: 6px;
+  }
+  .nav-btn {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .nav-btn.primary {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+}

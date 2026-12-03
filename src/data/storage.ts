@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fov: 88,
   shadows: true,
   volume: 0.7,
+  musicVolume: 0.5,
   units: 'kmh',
   showKeyHints: true,
 };

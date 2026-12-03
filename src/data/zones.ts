@@ -1,4 +1,6 @@
-import { ZoneId, ZoneMeta } from '../types';
+import { BuiltinZoneId, ZoneId, ZoneMeta } from '../types';
+import { SKILLS_PARK_META } from '../tutorial/SkillsPark';
+import { genZoneMeta, isGenZoneId } from '../world/TrailGen';
 import { EXTRA_ZONES } from './zonesExtra';
 
 const BASE_ZONES: ZoneMeta[] = [
@@ -35,8 +37,8 @@ const BASE_ZONES: ZoneMeta[] = [
     accent: '#ff7a45',
     description:
       'Sculpted red-dirt tabletops, gap jumps and a step-down on the rim of a canyon. Carry speed, stay loose, and throw shapes.',
-    parTime: 60,
-    medals: { gold: 54, silver: 60, bronze: 72 },
+    parTime: 61,
+    medals: { gold: 55, silver: 61, bronze: 73 },
     cargoTagCount: 5,
     challenges: [
       { id: 'rm_bells', title: 'Desert bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
@@ -49,7 +51,7 @@ const BASE_ZONES: ZoneMeta[] = [
       { id: 'rm_7', title: 'Over forwards', description: 'Land a frontflip (hold ↑ in the air)', reward: 200, type: 'frontflip', target: 1 },
       { id: 'rm_8', title: 'Stack them', description: 'Bank a 1,200 point combo on one landing', reward: 170, type: 'combo_score', target: 1200 },
       { id: 'rm_9', title: 'Clean sheet', description: 'Finish with 6 clean landings', reward: 180, type: 'clean_landings', target: 6 },
-      { id: 'rm_10', title: 'Canyon express', description: 'Finish in under 60 seconds (silver medal pace)', reward: 220, type: 'finish_time', target: 60 },
+      { id: 'rm_10', title: 'Canyon express', description: 'Finish in under 61 seconds (silver medal pace)', reward: 220, type: 'finish_time', target: 61 },
       { id: 'rm_11', title: 'Red Mesa', description: 'Score 4,000 points in a single run', reward: 220, type: 'total_score', target: 4000 },
     ],
   },
@@ -62,7 +64,7 @@ const BASE_ZONES: ZoneMeta[] = [
     description:
       'Tight, damp and awkward. Root webs, rock gardens, mud bogs and timber ladder bridges between very solid trees.',
     parTime: 60,
-    medals: { gold: 53, silver: 60, bronze: 72 },
+    medals: { gold: 54, silver: 60, bronze: 72 },
     cargoTagCount: 5,
     challenges: [
       { id: 'mb_bells', title: 'Forest bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
@@ -183,9 +185,28 @@ const BASE_ZONES: ZoneMeta[] = [
   },
 ];
 
-const ORDER: ZoneId[] = ['honey_run', 'red_mesa', 'mossback', 'tinderbox', 'headland', 'slate_works', 'night_shift', 'whiteout', 'first_light'];
-export const ZONES: ZoneMeta[] = [...BASE_ZONES, ...EXTRA_ZONES].sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
+const ORDER: BuiltinZoneId[] = ['honey_run', 'red_mesa', 'mossback', 'tinderbox', 'headland', 'slate_works', 'night_shift', 'whiteout', 'first_light'];
+/** The nine built-in trails, in menu order. Generated trails and the skills park are not in this list. */
+export const ZONES: ZoneMeta[] = [...BASE_ZONES, ...EXTRA_ZONES].sort(
+  (a, b) => ORDER.indexOf(a.id as BuiltinZoneId) - ORDER.indexOf(b.id as BuiltinZoneId)
+);
 
+/** True for any id the game can build a trail for: built-in, skills park, or a well-formed generated id. */
+export function isZoneId(value: unknown): value is ZoneId {
+  if (typeof value !== 'string') return false;
+  if (ZONES.some((z) => z.id === value)) return true;
+  if (value === 'skills_park') return SKILLS_PARK_META !== null;
+  return isGenZoneId(value);
+}
+
+/** Name, medals and tasks for any trail. Falls back to the first built-in trail for an unknown id. */
 export function getZoneMeta(id: ZoneId): ZoneMeta {
-  return ZONES.find((z) => z.id === id) ?? ZONES[0];
+  const builtin = ZONES.find((z) => z.id === id);
+  if (builtin) return builtin;
+  if (id === 'skills_park' && SKILLS_PARK_META) return SKILLS_PARK_META;
+  if (isGenZoneId(id)) {
+    const meta = genZoneMeta(id);
+    if (meta) return meta;
+  }
+  return ZONES[0];
 }

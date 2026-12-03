@@ -37,7 +37,7 @@ export const EXTRA_ZONES: ZoneMeta[] = [
     description:
       'A packed-snow line through silent firs with the snow still falling. Drops, frozen rock gardens, buried roots, two timber bridges and a kicker into the powder.',
     parTime: 69,
-    medals: { gold: 60, silver: 69, bronze: 83 },
+    medals: { gold: 61, silver: 69, bronze: 83 },
     cargoTagCount: 5,
     challenges: [
       { id: 'wo_bells', title: 'Sleigh bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },

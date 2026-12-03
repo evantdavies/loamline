@@ -1,10 +1,42 @@
 import { SurfaceType } from '../types';
-import { clamp, lerp, valueNoise } from './noise';
+import { clamp, lerp, smoothstep, valueNoise } from './noise';
 
 /**
  * Trails are authored with a small "turtle" builder: straight / curving segments with an explicit
  * grade, plus sculpted dirt features (rollers, tabletops, gap jumps, drops, rock gardens) that are
  * part of the analytic ground height function — so the rendered trail and the physics agree exactly.
+ *
+ * SPLIT LINES (`TrailBuilder.split`)
+ * ----------------------------------
+ * A split is a stretch where the trail widens into two lanes either side of a planted island. There
+ * is still ONE centreline and one distance `s`, so checkpoints, respawn, the ghost, multiplayer
+ * progress and the autopilot keep working: the lanes are lateral bands of a wider corridor.
+ *
+ *   t.split(36, {
+ *     hard: 'left',                       // which lane is the skilled one (required)
+ *     left:  (l) => l.seg(6).double(2.2, 7.2).seg(4),   // lane scripts: any feature kind
+ *     right: (l) => l.seg(4).rollers(3, 0.45, 9),
+ *     names: { left: 'GAP LINE', right: 'ROLLERS' },     // sign text (optional)
+ *     laneSurface: { right: 'grass' },    // per-lane tread surface (optional; default = trail's)
+ *     island: 2.6,                        // island width in metres (default 2.6)
+ *     laneWidth: 3.4,                     // width of each lane (default max(3, trail width * 0.8))
+ *     islandStyle: 'rocks',               // 'rocks' | 'logs' | 'trees' | 'tape' planting
+ *     entry: 18, exit: 12,                // corridor opening / closing lengths (defaults 18 / 12)
+ *     bonus: 300,                         // score for riding the hard lane cleanly (default 300)
+ *     grade: -0.08, turn: 30,             // SegOpts for the whole split (turn is spread over it)
+ *   });
+ *
+ * `len` is the length of the core, where the lanes are fully apart; a lane script longer than `len`
+ * stretches the core. Lane scripts take a `LaneBuilder` (a subset of TrailBuilder) and lay features
+ * from the start of the core: rollers, table, double, ledge, rocks, roots, mud, log (spans the whole
+ * lane: the other lane is the way round), mound, bridge (a timber skinny in the lane: set `deck`),
+ * woodKicker, seg (plain lane), mark('token', { lat }) (lat relative to the lane centre). Turn /
+ * grade / width options inside a lane are ignored: the lanes share the split's base profile.
+ * Checkpoints must not go inside a split. Splits should not start within 40 m of the trail start.
+ *
+ * Queries on the built Trail: `trail.splits`, `trail.splitAt(s)`, `trail.laneAt(s, lat)` (which
+ * lane a position is in and which lane is the hard one), `trail.laneLat(s, pref)` (lateral offset of
+ * a lane's centre, 0 outside splits — for autopilots / AI), `trail.splitSafeS(s)` (respawn helper).
  */
 
 export interface TrailPoint {
@@ -40,7 +72,68 @@ export interface TrailFeature {
   lipAt?: number;
   peak: number;
   label: string;
+  /** Lane features only: -1 = the left lane of a split, +1 = the right lane. */
+  lane?: -1 | 1;
+  /** Lane features only: index into `Trail.splits`. */
+  split?: number;
+  /** Lane features only: lateral offset of the lane centre through the split core. */
+  lat?: number;
 }
+
+export type LaneSide = 'left' | 'right';
+/** Lane preference for autopilots: a side, or whichever side is the hard / safe one. */
+export type LanePref = LaneSide | 'hard' | 'safe';
+
+/** A split section: two lanes either side of a planted island, on the one shared centreline. */
+export interface TrailSplit {
+  index: number;
+  /** Where the corridor starts to open. */
+  s0: number;
+  /** Lanes fully apart from here … */
+  coreStart: number;
+  /** … to here. */
+  coreEnd: number;
+  /** Corridor back to the normal trail. */
+  end: number;
+  island: number;
+  laneW: number;
+  islandH: number;
+  hard: LaneSide;
+  names: { left: string; right: string };
+  surface: { left?: SurfaceType; right?: SurfaceType };
+  islandStyle: 'rocks' | 'logs' | 'trees' | 'tape';
+  bonus: number;
+}
+
+export interface LaneInfo {
+  split: TrailSplit;
+  /** 'island' while on the planted strip between the lanes. */
+  lane: LaneSide | 'island';
+  hard: LaneSide;
+  /** True between coreStart and coreEnd. */
+  inCore: boolean;
+}
+
+export interface SplitOpts extends SegOpts {
+  hard: LaneSide;
+  left: (lane: LaneBuilder) => void;
+  right: (lane: LaneBuilder) => void;
+  names?: { left?: string; right?: string };
+  laneSurface?: { left?: SurfaceType; right?: SurfaceType };
+  island?: number;
+  laneWidth?: number;
+  islandHeight?: number;
+  islandStyle?: TrailSplit['islandStyle'];
+  entry?: number;
+  exit?: number;
+  bonus?: number;
+}
+
+/** What a split's lane script can call. Positions are relative to the start of the split core. */
+export type LaneBuilder = Pick<
+  TrailBuilder,
+  's' | 'seg' | 'rollers' | 'table' | 'double' | 'ledge' | 'rocks' | 'roots' | 'mud' | 'log' | 'mound' | 'bridge' | 'woodKicker' | 'mark'
+>;
 
 export interface TrailMarker {
   kind: 'checkpoint' | 'finish' | 'log' | 'bridge' | 'token' | 'sign' | 'gate' | 'kicker';
@@ -79,6 +172,8 @@ export interface SegOpts {
 }
 
 const DEG = Math.PI / 180;
+/** Sagitta compensation for `Trail.laneAim`. */
+const LANE_AIM_K = 0.3;
 
 // ---------------------------------------------------------------------------------------------
 // Jump profile maths
@@ -135,6 +230,14 @@ function landing(h: number, landDeg: number): { len: number; f: (d: number) => n
   };
 }
 
+/** 0 outside a split, rising to 1 across the opening, 1 through the core, back to 0 at the end. */
+export function splitRamp(sp: TrailSplit, s: number): number {
+  if (s <= sp.s0 || s >= sp.end) return 0;
+  if (s < sp.coreStart) return smoothstep(sp.s0, sp.coreStart, s);
+  if (s <= sp.coreEnd) return 1;
+  return 1 - smoothstep(sp.coreEnd, sp.end, s);
+}
+
 function subdivide(from: number, to: number, step: number): number[] {
   const out: number[] = [];
   const n = Math.max(1, Math.ceil((to - from) / step));
@@ -150,6 +253,7 @@ export class TrailBuilder {
   private segs: RawSeg[] = [];
   private feats: TrailFeature[] = [];
   private markers: TrailMarker[] = [];
+  private splits: TrailSplit[] = [];
   private cursor = 0;
   private cur: Required<Omit<SegOpts, 'turn' | 'berm'>> & { berm: number | 'auto' };
   private start: { x: number; y: number; z: number; heading: number };
@@ -436,6 +540,95 @@ export class TrailBuilder {
     return this.seg(len, { ...o, berm: 0 });
   }
 
+  /**
+   * Split line: the trail opens into two lanes around a planted island for `len` metres (plus the
+   * opening and closing). See the notes at the top of this file.
+   */
+  public split(len: number, o: SplitOpts): this {
+    const entry = Math.max(8, o.entry ?? 18);
+    const exit = Math.max(6, o.exit ?? 12);
+    const island = clamp(o.island ?? 2.6, 1.2, 8);
+    const laneW = Math.max(2.4, o.laneWidth ?? Math.max(3, this.cur.width * 0.8), this.cur.width / 2 - island / 2);
+    const ih = island / 2;
+    const c = ih + laneW / 2;
+    const index = this.splits.length;
+
+    // Each lane is scripted on its own throw-away builder, then lifted into the corridor.
+    const lanes: { side: -1 | 1; b: TrailBuilder }[] = [];
+    for (const side of [-1, 1] as const) {
+      const b = new TrailBuilder({ y: 0, width: laneW });
+      b.cur.grade = this.cur.grade;
+      (side < 0 ? o.left : o.right)(b);
+      lanes.push({ side, b });
+    }
+    const core = Math.max(len, lanes[0].b.cursor, lanes[1].b.cursor);
+    const s0 = this.cursor;
+    const coreStart = s0 + entry;
+    let jumpy = false;
+    for (const { side, b } of lanes) {
+      for (const f of b.feats) {
+        if (f.kind === 'table' || f.kind === 'double') jumpy = true;
+        let inner = f.height;
+        if (f.kind === 'log') {
+          // A lane log spans the whole lane: the other lane is the way round.
+          const r = f.peak / 2;
+          inner = (d) => r + Math.sqrt(Math.max(0, r * r - (d - r) * (d - r)));
+        }
+        const fn = inner;
+        this.feats.push({
+          ...f,
+          s0: coreStart + f.s0,
+          lane: side,
+          split: index,
+          lat: side * c,
+          height: (d, lat, x, z) => {
+            const u = side * lat;
+            if (u < ih - 0.5) return 0;
+            const m = u >= ih + 0.35 ? 1 : smoothstep(ih - 0.5, ih + 0.35, u);
+            return m * fn(d, lat - side * c, x, z);
+          },
+        });
+      }
+      for (const m of b.markers) {
+        if (m.kind === 'checkpoint' || m.kind === 'finish') continue;
+        const mm: TrailMarker = { ...m, data: { ...m.data }, s: coreStart + m.s, lat: m.lat + side * c };
+        if (m.kind === 'log') {
+          mm.lat = 0;
+          mm.data.side = -side;
+          mm.data.edge = -ih;
+          mm.data.split = index;
+        }
+        if (m.kind === 'bridge' || m.kind === 'kicker') mm.data.split = index;
+        this.markers.push(mm);
+      }
+    }
+
+    this.splits.push({
+      index,
+      s0,
+      coreStart,
+      coreEnd: coreStart + core,
+      end: coreStart + core + exit,
+      island,
+      laneW,
+      islandH: o.islandHeight ?? 0.42,
+      hard: o.hard,
+      names: { left: o.names?.left ?? (o.hard === 'left' ? 'A-LINE' : 'B-LINE'), right: o.names?.right ?? (o.hard === 'right' ? 'A-LINE' : 'B-LINE') },
+      surface: { ...(o.laneSurface ?? {}) },
+      islandStyle: o.islandStyle ?? 'rocks',
+      bonus: o.bonus ?? 300,
+    });
+
+    // The shared base profile: opening, core, closing. A turn is spread over the whole split.
+    const total = entry + core + exit;
+    const turn = o.turn ?? 0;
+    const g = o.grade ?? this.cur.grade;
+    this.seg(entry, { width: o.width, sideSlope: o.sideSlope, surface: o.surface, grade: g, turn: (turn * entry) / total, berm: o.berm });
+    this.seg(core, { grade: jumpy ? Math.min(g, -0.075) : g, turn: (turn * core) / total, berm: o.berm });
+    this.seg(exit, { grade: g, turn: (turn * exit) / total, berm: o.berm });
+    return this;
+  }
+
   /** Drop a marker at the current distance (checkpoints, hop logs, bridges, collectibles...). */
   public mark(
     kind: TrailMarker['kind'],
@@ -572,7 +765,19 @@ export class TrailBuilder {
       for (let i = i0; i <= i1; i++) pts[i].feats.push(fi);
     });
 
-    return new Trail(pts, this.feats, this.markers, ds);
+    // Split corridors: widen the tread to two lanes plus the island.
+    for (const sp of this.splits) {
+      const full = sp.island / 2 + sp.laneW;
+      const i0 = Math.max(0, Math.floor(sp.s0 / ds));
+      const i1 = Math.min(n, Math.ceil(sp.end / ds));
+      for (let i = i0; i <= i1; i++) {
+        const r = splitRamp(sp, pts[i].s);
+        const base = pts[i].halfW;
+        pts[i].halfW = lerp(base, Math.max(base, full), r);
+      }
+    }
+
+    return new Trail(pts, this.feats, this.markers, ds, this.splits);
   }
 }
 
@@ -584,14 +789,21 @@ export class Trail {
   public readonly length: number;
   private cell = 10;
   private buckets = new Map<number, number[]>();
+  /** Per sample: index of the split whose corridor covers it, or -1. */
+  private splitIdx: Int16Array;
 
   constructor(
     public readonly pts: TrailPoint[],
     public readonly feats: TrailFeature[],
     public readonly markers: TrailMarker[],
-    public readonly ds: number
+    public readonly ds: number,
+    public readonly splits: TrailSplit[] = []
   ) {
     this.length = pts[pts.length - 1].s;
+    this.splitIdx = new Int16Array(pts.length).fill(-1);
+    for (const sp of splits) {
+      for (let i = 0; i < pts.length; i++) if (pts[i].s >= sp.s0 - ds && pts[i].s <= sp.end) this.splitIdx[i] = sp.index;
+    }
     for (let i = 0; i < pts.length; i++) {
       const key = this.key(Math.floor(pts[i].x / this.cell), Math.floor(pts[i].z / this.cell));
       let arr = this.buckets.get(key);
@@ -690,18 +902,117 @@ export class Trail {
       if (d < 0 || d > f.len) continue;
       h += f.height(d, loc.lat, x, z);
     }
+    const si = this.splitIdx[loc.i];
+    if (si >= 0) h += this.islandHeight(this.splits[si], loc.s, loc.lat);
     return h;
   }
 
   public surfaceAt(loc: TrailLocation): SurfaceType {
     const a = this.pts[loc.i];
+    const si = this.splitIdx[loc.i];
+    const sp = si >= 0 ? this.splits[si] : null;
+    let ih = 0;
+    if (sp) {
+      ih = (splitRamp(sp, loc.s) * sp.island) / 2;
+      if (ih > 0.45 && Math.abs(loc.lat) < ih - 0.2) return 'grass';
+    }
     for (let k = 0; k < a.feats.length; k++) {
       const f = this.feats[a.feats[k]];
       if (!f.surface) continue;
+      if (f.lane !== undefined && f.lane * loc.lat < ih - 0.1) continue;
       const d = loc.s - f.s0;
       if (d >= 0 && d <= f.len) return f.surface;
     }
+    if (sp && splitRamp(sp, loc.s) > 0.3) {
+      const ls = sp.surface[loc.lat < 0 ? 'left' : 'right'];
+      if (ls) return ls;
+    }
     return a.surface;
+  }
+
+  // ---- split lines ------------------------------------------------------------------------------
+
+  /** Raised, planted strip between the lanes (0 outside the island). */
+  public islandHeight(sp: TrailSplit, s: number, lat: number): number {
+    const ih = (splitRamp(sp, s) * sp.island) / 2;
+    if (ih < 0.05) return 0;
+    const a = Math.abs(lat);
+    if (a >= ih + 0.15) return 0;
+    return sp.islandH * Math.min(1, ih / 0.9) * (1 - smoothstep(ih - 0.8, ih + 0.15, a));
+  }
+
+  /** The split whose corridor covers distance s, if any. */
+  public splitAt(s: number): TrailSplit | null {
+    for (const sp of this.splits) if (s >= sp.s0 && s <= sp.end) return sp;
+    return null;
+  }
+
+  /** Corridor shape at s: island half-width, tread half-width and lane-centre offset. */
+  public splitGeom(sp: TrailSplit, s: number): { r: number; ih: number; hw: number; c: number } {
+    const r = splitRamp(sp, s);
+    const ih = (r * sp.island) / 2;
+    const hw = this.poseAt(s).halfW;
+    return { r, ih, hw, c: (ih + hw) / 2 };
+  }
+
+  /** Which lane a position (distance s, lateral offset lat) is in. Null outside splits. */
+  public laneAt(s: number, lat: number): LaneInfo | null {
+    const sp = this.splitAt(s);
+    if (!sp) return null;
+    const { ih } = this.splitGeom(sp, s);
+    const lane: LaneInfo['lane'] = ih > 0.3 && Math.abs(lat) < ih - 0.1 ? 'island' : lat < 0 ? 'left' : 'right';
+    return { split: sp, lane, hard: sp.hard, inCore: s >= sp.coreStart && s <= sp.coreEnd };
+  }
+
+  /** Lateral offset of the preferred lane's centre at s (0 outside splits). */
+  public laneLat(s: number, pref: LanePref): number {
+    const sp = this.splitAt(s);
+    if (!sp) return 0;
+    const side: LaneSide = pref === 'hard' ? sp.hard : pref === 'safe' ? (sp.hard === 'left' ? 'right' : 'left') : pref;
+    return (side === 'left' ? -1 : 1) * this.splitGeom(sp, s).c;
+  }
+
+  /**
+   * Where an autopilot looking `look` metres ahead should aim, laterally, to hold a lane at `sAhead`.
+   * A heading-following autopilot cuts the inside of a bend, so in the outside lane of a curved split
+   * the aim point is pushed out by about the chord's sagitta. Equals `laneLat` everywhere else.
+   */
+  public laneAim(sAhead: number, pref: LanePref, look: number): number {
+    const sp = this.splitAt(sAhead);
+    if (!sp) return 0;
+    const curv = this.pts[clamp(Math.round(sAhead / this.ds), 0, this.pts.length - 1)].curv;
+    const lat = this.laneLat(sAhead, pref);
+    // Only the outside lane needs it: cutting the inside lane's bend runs onto the verge, not the island.
+    if (lat * curv <= 0) return lat;
+    return lat + clamp(curv * look * look * LANE_AIM_K, -1.5, 1.5) * splitRamp(sp, sAhead);
+  }
+
+  /**
+   * Short fingerprint of the trail's layout (length, a sample of the centreline, the splits). Saved
+   * ghosts / records made on a different layout of the same trail id can be told apart with it.
+   */
+  public signature(): string {
+    let h = 2166136261;
+    const mix = (v: number): void => {
+      h = Math.imul(h ^ Math.round(v * 10), 16777619);
+    };
+    mix(this.length);
+    for (let i = 0; i < this.pts.length; i += 25) {
+      mix(this.pts[i].x);
+      mix(this.pts[i].y);
+      mix(this.pts[i].z);
+    }
+    for (const sp of this.splits) {
+      mix(sp.s0);
+      mix(sp.end);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  /** A respawn distance that is not inside (or just before) a split: lat 0 there is the island. */
+  public splitSafeS(s: number): number {
+    for (const sp of this.splits) if (s > sp.s0 - 10 && s < sp.end + 4) s = Math.max(3, sp.s0 - 12);
+    return s;
   }
 
   /** World pose on the centreline at distance s (optionally offset sideways). */

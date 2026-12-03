@@ -26,4 +26,10 @@ host computer's firewall for that port.
   public signalling, the default on the public site), `?relay=wss://host` or build-time
   `VITE_RELAY_URL=wss://host`.
 - It listens on every network interface and only accepts browser pages it served itself.
+- The relay forwards the game's messages without reading them, so game modes, spectating and
+  reactions need nothing from it. The biggest message is the room snapshot: about 3 KB with eight
+  riders on a generated trail (its id can be up to 900 characters), well under the 16 KB limit.
+  Spectators send nothing but a heartbeat, so watching costs the racers nothing.
+- Every device must run the same build. A page from an older build is refused politely ("reload to
+  get the latest version"): rebuild and restart the host after updating, then reload every device.
 - Protocol: see the header of `lan-host.mjs`.

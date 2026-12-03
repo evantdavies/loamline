@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "lan": "node relay/lan-host.mjs",
-    "test:net": "node tests/net/run.mjs"
+    "test:net": "node tests/net/run.mjs",
+    "test:ghost": "node tests/ghost/run.mjs"
   },
   "dependencies": {
     "three": "^0.174.0",

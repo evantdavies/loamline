@@ -2,6 +2,7 @@
 // p2p join wait, identity-change flooding, implausible finish times).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { NET_PROTOCOL } from '../../src/net/types';
 import { COUNTDOWN_SECONDS, JOIN_WAIT_MS, JOIN_WAIT_P2P_MS } from '../../src/net/NetSession';
 import { Client, ident, setupRoom, World } from './harness';
 
@@ -63,7 +64,7 @@ test('identity flood from a member: snapshots are coalesced and changes are rate
   await w.run(100);
   const me = (i: number) => ({
     t: 'me',
-    v: 1,
+    v: NET_PROTOCOL,
     rd: 0,
     ri: 0,
     n: 'R',

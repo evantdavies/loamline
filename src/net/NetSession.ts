@@ -18,10 +18,18 @@
  *
  * Callbacks: on any change the session rebuilds `state`, then emits events (in a fixed order), then
  * calls subscribers. Progress, ping and raceEndsIn changes are batched to every STATE_BATCH_MS.
+ *
+ * Game modes (host's choice, carried in the snapshot): race, Trick Jam (ranked by score) and
+ * elimination (a series of rounds; the host knocks riders out when each round closes and calls the
+ * next round itself after an intermission - all on the wire, so a successor host carries on).
+ * Load wait: riders that say they report it (`expectLoadReports`) send `ld` once their trail is
+ * built; the host holds GO (go = null, `lw` = deadline) until every racer has loaded or the cap
+ * runs out, then sets GO a short 3-2-1 ahead.
  */
 import { ZoneId } from '../types';
 import { ClockSync } from './clock';
 import { Claim, claimBeats } from './election';
+import { compareStanding, eliminate } from './series';
 import {
   defaultIdentity,
   DenyReason,
@@ -30,6 +38,9 @@ import {
   MAX_EPOCH,
   isZoneId,
   MAX_PROGRESS,
+  MODE_TO_WIRE,
+  REACTIONS,
+  WIRE_TO_MODE,
   MAX_RACE_SECONDS,
   MAX_SCORE,
   ParsedMe,
@@ -43,6 +54,8 @@ import {
 } from './protocol';
 import {
   createInitialSessionState,
+  GAME_MODES,
+  GameMode,
   isValidRoomCode,
   MAX_RIDERS,
   NET_PROTOCOL,
@@ -50,11 +63,13 @@ import {
   normaliseRoomCode,
   PeerId,
   POSE_HZ,
+  ReactionKind,
   RiderIdentity,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   RoomPhase,
   RoomPlayer,
+  SeriesState,
   SessionEvent,
   SessionState,
   SessionStatus,
@@ -128,6 +143,27 @@ export const IDENTITY_BURST = 3;
 export const ANNOUNCE_MIN_MS = 100;
 /** Host: a re-sent join gets the snapshot back at most this often. */
 export const RESNAP_MIN_MS = 500;
+/** Load wait: once every racer has loaded, GO is set this far ahead (the 3-2-1 and a beat). */
+export const GO_LEAD_SECONDS = 3.5;
+/** Load wait: the host stops waiting for slow loaders this long after calling the race. */
+export const LOAD_WAIT_MAX_SECONDS = 10;
+/** Elimination: the pause between a round's results and the next round being called. */
+export const INTERMISSION_SECONDS = 8;
+/** Sender: the bell can be rung at most this often. */
+export const BELL_MIN_MS = 1200;
+/** Sender: emotes, a burst of EMOTE_BURST then one per EMOTE_MIN_MS. */
+export const EMOTE_MIN_MS = 2000;
+export const EMOTE_BURST = 3;
+/** Receiver: reactions per peer, a burst of REACT_BURST then REACT_PER_SECOND (extra ones are dropped). */
+export const REACT_PER_SECOND = 1;
+export const REACT_BURST = 4;
+/**
+ * A rider who drops out of the roster while our connection to them is still up (typically around a
+ * host change: a host that stalled building the trail is replaced, then comes back) gets no "left"
+ * notice unless they are still missing after this long, and no "joined" notice when they return
+ * within it. A rider whose connection closes, or who says goodbye, is announced at once.
+ */
+export const LEFT_NOTICE_GRACE_MS = 10_000;
 
 const PROVISIONAL_ID = 'local';
 const RACE_KEY_LENGTH = 8;
@@ -151,6 +187,12 @@ interface Rec {
   retired: boolean;
   left: boolean;
   pingMs: number;
+  /** Will report when its trail has loaded. */
+  reportsLoad: boolean;
+  /** Current race: 0 waiting for this rider's trail to load, 1 loaded, 2 not waited for. */
+  loadState: 0 | 1 | 2;
+  /** Elimination: round knocked out in (>= 1), 0 still in, -1 joined mid-series. */
+  outRound: number;
 }
 
 interface Room {
@@ -166,6 +208,14 @@ interface Room {
   players: Rec[];
   /** Opened by a joiner that heard no host (not created): yields to a created room while alone. */
   provisional?: boolean;
+  mode: GameMode;
+  /** While a called race holds GO for loads (goAt null): when the host stops waiting, room clock ms. */
+  loadDeadline: number | null;
+  /** Elimination series round (0: no series). */
+  seriesRound: number;
+  /** Elimination intermission: the next round is called at this room-clock time. */
+  nextAt: number | null;
+  seriesDone: boolean;
 }
 
 interface PeerInfo {
@@ -186,6 +236,9 @@ interface PeerInfo {
   idTokensAt: number;
   /** Host: when we last sent this peer a snapshot in answer to a re-sent join. */
   resnapAt: number;
+  /** Reaction budget (token bucket) for this peer. */
+  rxTokens: number;
+  rxAt: number;
 }
 
 interface Mine {
@@ -194,6 +247,8 @@ interface Mine {
   finishTime: number | null;
   score: number;
   retired: boolean;
+  /** The trail for this race has loaded here. */
+  loaded: boolean;
 }
 
 interface Seen {
@@ -205,6 +260,8 @@ interface Seen {
   goRk: string | null;
   resultsRk: string | null;
   finished: Set<string>;
+  /** Riders gone from the roster whose "left" notice is held (see LEFT_NOTICE_GRACE_MS). */
+  pendingLeft: Map<PeerId, { player: RoomPlayer; until: number }>;
 }
 
 export interface NetSessionOptions {
@@ -216,7 +273,7 @@ export interface NetSessionOptions {
 }
 
 function freshMine(rk: string | null): Mine {
-  return { rk, progress: 0, finishTime: null, score: 0, retired: false };
+  return { rk, progress: 0, finishTime: null, score: 0, retired: false, loaded: false };
 }
 function freshSeen(): Seen {
   return {
@@ -228,6 +285,7 @@ function freshSeen(): Seen {
     goRk: null,
     resultsRk: null,
     finished: new Set(),
+    pendingLeft: new Map(),
   };
 }
 function newRec(id: PeerId, identity: RiderIdentity): Rec {
@@ -243,6 +301,26 @@ function newRec(id: PeerId, identity: RiderIdentity): Rec {
     retired: false,
     left: false,
     pingMs: 0,
+    reportsLoad: false,
+    loadState: 2,
+    outRound: 0,
+  };
+}
+function newRoom(epoch: number, zoneId: ZoneId, mode: GameMode, players: Rec[]): Room {
+  return {
+    epoch,
+    zoneId,
+    phase: 'lobby',
+    raceId: 0,
+    rk: null,
+    goAt: null,
+    closeAt: null,
+    players,
+    mode,
+    loadDeadline: null,
+    seriesRound: 0,
+    nextAt: null,
+    seriesDone: false,
   };
 }
 function resetRace(p: Rec): void {
@@ -252,6 +330,7 @@ function resetRace(p: Rec): void {
   p.finishTime = null;
   p.score = 0;
   p.retired = false;
+  p.loadState = 2;
 }
 function cloneRoom(r: Room): Room {
   return { ...r, players: r.players.map((p) => ({ ...p })) };
@@ -297,6 +376,11 @@ export class NetSession implements NetSessionApi {
   private myReady = false;
   private mine: Mine = freshMine(null);
   private zonePref: ZoneId = 'honey_run';
+  private modePref: GameMode = 'race';
+  private reportsLoad = false;
+  private lastBellAt = -Infinity;
+  private emoteTokens = EMOTE_BURST;
+  private emoteAt = 0;
 
   // room
   private room: Room | null = null;
@@ -337,6 +421,8 @@ export class NetSession implements NetSessionApi {
 
   /** Inbound messages dropped as malformed, unauthorised or over budget. For tests and debugging. */
   public droppedMessages = 0;
+  /** Reactions dropped for being over a peer's budget (also counted in droppedMessages). */
+  public droppedReactions = 0;
 
   constructor(options: NetSessionOptions) {
     this.factory = options.transportFactory;
@@ -377,16 +463,7 @@ export class NetSession implements NetSessionApi {
     this.code = code;
     this.status = 'connecting';
     this.error = null;
-    this.room = {
-      epoch: 1,
-      zoneId: this.zonePref,
-      phase: 'lobby',
-      raceId: 0,
-      rk: null,
-      goAt: null,
-      closeAt: null,
-      players: [newRec(this.selfId, this.identity)],
-    };
+    this.room = newRoom(1, this.zonePref, this.modePref, [this.ownRec()]);
     this.hostId = this.selfId;
     this.admitted = true;
     this.hostSince = this.now();
@@ -433,6 +510,14 @@ export class NetSession implements NetSessionApi {
     this.commit();
   }
 
+  public expectLoadReports(on: boolean): void {
+    this.reportsLoad = !!on;
+    if (this.status === 'idle' || this.status === 'error') return;
+    if (this.isHost()) this.announceDirty = true;
+    else this.sendMeToHost();
+    this.commit();
+  }
+
   public setReady(ready: boolean): void {
     if (!this.room || this.room.phase !== 'lobby' || !this.admitted) return;
     this.myReady = !!ready;
@@ -453,19 +538,62 @@ export class NetSession implements NetSessionApi {
     this.commit();
   }
 
+  public setMode(mode: GameMode): void {
+    const room = this.room;
+    if (!this.isHost() || !room || room.phase !== 'lobby' || !GAME_MODES.includes(mode)) return;
+    room.mode = mode;
+    this.modePref = mode;
+    this.announceDirty = true;
+    this.commit();
+  }
+
   public startRace(): void {
     const room = this.room;
     if (!this.isHost() || !room || room.phase === 'race' || this.status !== 'in_room') return;
+    this.syncSelf();
     room.players = room.players.filter((p) => !p.left);
+    let racers: Rec[] = room.players;
+    if (room.mode === 'elim') {
+      const continuing = room.phase === 'results' && room.seriesRound > 0 && !room.seriesDone;
+      if (!continuing) {
+        room.seriesRound = 0;
+        room.seriesDone = false;
+        for (const p of room.players) p.outRound = 0;
+      }
+      racers = room.players.filter((p) => p.outRound === 0);
+      if (continuing && racers.length <= 1) {
+        // Everyone else left during the intermission: the series is over.
+        room.seriesDone = true;
+        room.nextAt = null;
+        this.announceDirty = true;
+        this.commit();
+        return;
+      }
+      room.seriesRound++;
+    } else {
+      room.seriesRound = 0;
+      room.seriesDone = false;
+      for (const p of room.players) p.outRound = 0;
+    }
+    room.nextAt = null;
+    for (const p of room.players) resetRace(p);
     let slot = 0;
-    for (const p of room.players) {
-      resetRace(p);
+    for (const p of racers) {
       p.slot = slot < MAX_RIDERS ? slot++ : -1;
+      if (p.slot >= 0) p.loadState = p.reportsLoad ? 0 : 2;
     }
     room.raceId = Math.max(room.raceId, this.maxRaceId) + 1;
     this.maxRaceId = room.raceId;
     room.rk = this.randomKey();
-    room.goAt = this.roomNow() + COUNTDOWN_SECONDS * 1000;
+    const now = this.roomNow();
+    if (racers.some((p) => p.slot >= 0 && p.loadState === 0)) {
+      // Hold GO until everyone has built the trail (hostCheckRace sets it).
+      room.goAt = null;
+      room.loadDeadline = now + LOAD_WAIT_MAX_SECONDS * 1000;
+    } else {
+      room.goAt = now + COUNTDOWN_SECONDS * 1000;
+      room.loadDeadline = null;
+    }
     room.closeAt = null;
     room.phase = 'race';
     this.mine = freshMine(room.rk);
@@ -486,10 +614,15 @@ export class NetSession implements NetSessionApi {
     for (const p of room.players) {
       resetRace(p);
       p.ready = false;
+      p.outRound = 0;
     }
     room.phase = 'lobby';
     room.goAt = null;
     room.closeAt = null;
+    room.loadDeadline = null;
+    room.seriesRound = 0;
+    room.nextAt = null;
+    room.seriesDone = false;
     this.myReady = false;
     this.announceDirty = true;
     this.commit();
@@ -505,20 +638,61 @@ export class NetSession implements NetSessionApi {
     return (this.roomNow() - room.goAt) / 1000;
   }
 
-  public sendPose(pose: number[], progress: number): void {
+  public sendPose(pose: number[], progress: number, score?: number): void {
     const room = this.room;
     if (this.status !== 'in_room' || !room || room.phase === 'lobby' || !this.admitted || !this.transport) return;
     const me = this.selfRec();
     if (!me || me.slot < 0 || !Array.isArray(pose)) return;
     this.ensureMine();
     const g = Number.isFinite(progress) ? clamp(progress, 0, MAX_PROGRESS) : this.mine.progress;
-    if (room.phase === 'race' && this.mine.finishTime === null) this.mine.progress = g;
+    const live = room.phase === 'race' && this.mine.finishTime === null;
+    if (live) this.mine.progress = g;
+    const withScore = typeof score === 'number' && Number.isFinite(score);
+    if (live && withScore) this.mine.score = Math.round(clamp(score, -MAX_SCORE, MAX_SCORE));
     const now = this.now();
     if (now < this.nextPoseAt) return;
     const interval = 1000 / POSE_HZ;
     this.nextPoseAt = now - this.nextPoseAt > interval ? now + interval : this.nextPoseAt + interval;
     const msg: PoseMsg = { t: 'p', r: room.raceId, q: pose, g: Math.round(this.mine.progress * 10) / 10 };
+    if (withScore) msg.c = this.mine.score;
     this.send(msg);
+  }
+
+  public reportLoaded(): void {
+    const room = this.room;
+    if (!room || room.phase !== 'race' || !this.racingInRoom()) return;
+    this.ensureMine();
+    if (this.mine.loaded) return;
+    this.mine.loaded = true;
+    if (this.isHost()) {
+      this.syncSelf();
+      this.announceDirty = true;
+    } else if (this.hostId) {
+      this.send({ t: 'ld', r: room.raceId }, this.hostId);
+    }
+    this.commit();
+  }
+
+  public react(kind: ReactionKind): boolean {
+    const room = this.room;
+    if (!REACTIONS.has(kind) || this.status !== 'in_room' || !room || !this.admitted) return false;
+    const me = this.selfRec();
+    if (!me || me.left) return false;
+    const now = this.now();
+    if (kind === 'bell') {
+      if (room.phase !== 'race' || me.slot < 0 || now - this.lastBellAt < BELL_MIN_MS) return false;
+      this.lastBellAt = now;
+    } else {
+      if (room.phase === 'race') return false;
+      this.emoteTokens = Math.min(EMOTE_BURST, this.emoteTokens + (now - this.emoteAt) / EMOTE_MIN_MS);
+      this.emoteAt = now;
+      if (this.emoteTokens < 1) return false;
+      this.emoteTokens -= 1;
+    }
+    this.send({ t: 'rx', k: kind });
+    const self = this.state.players.find((p) => p.self);
+    if (self) this.emit({ type: 'reaction', player: self, kind });
+    return true;
   }
 
   public reportFinish(time: number, score: number): void {
@@ -812,6 +986,12 @@ export class NetSession implements NetSessionApi {
         info.gone = true;
         this.handleDeparture(from);
         break;
+      case 'ld':
+        this.onLoadedMsg(from, msg.r);
+        break;
+      case 'rx':
+        this.onReactMsg(from, msg.k, now);
+        return; // nothing in the room changes
     }
     this.commit();
   }
@@ -857,6 +1037,12 @@ export class NetSession implements NetSessionApi {
     const rec = this.findRec(from);
     const info = this.peerInfo(from);
     const now = this.now();
+    const lr = msg.lr === 1;
+    if (rec && rec.reportsLoad !== lr) {
+      rec.reportsLoad = lr;
+      if (!lr && rec.loadState === 0) rec.loadState = 2;
+      this.announceDirty = true;
+    }
     if (rec && !rec.left) {
       let changed = false;
       if (!sameIdentity(rec.identity, msg.identity)) {
@@ -892,6 +1078,9 @@ export class NetSession implements NetSessionApi {
     } else {
       const r = newRec(from, msg.identity);
       r.ready = room.phase === 'lobby' && !!msg.rd;
+      r.reportsLoad = lr;
+      // Joining mid-series: watch the rest of it, ride the next one.
+      if (room.mode === 'elim' && room.seriesRound > 0 && !room.seriesDone) r.outRound = -1;
       room.players.push(r);
     }
     this.announceDirty = true;
@@ -916,6 +1105,7 @@ export class NetSession implements NetSessionApi {
     if (room.phase === 'race' && rec.finishTime === null) {
       rec.progress = msg.g;
       rec.progressAt = this.now();
+      if (msg.c !== undefined) rec.score = msg.c;
     }
     for (const cb of this.poseSubs) {
       try {
@@ -933,6 +1123,7 @@ export class NetSession implements NetSessionApi {
     if (!rec || rec.slot < 0 || rec.finishTime !== null || rec.retired) return;
     // Nobody can finish before GO (allowing for clock error between peers): a finish that arrives
     // during the countdown would start the race-close timer for everyone.
+    if (room.goAt === null) return this.drop();
     const rc = this.raceClock();
     if (Number.isFinite(rc) && rc < -FIN_SLACK_SECONDS) return this.drop();
     rec.finishTime = f;
@@ -950,6 +1141,33 @@ export class NetSession implements NetSessionApi {
     if (!rec || rec.slot < 0 || rec.finishTime !== null || rec.retired) return;
     rec.retired = true;
     if (this.isHost()) this.announceDirty = true;
+  }
+
+  private onLoadedMsg(from: PeerId, raceId: number): void {
+    const room = this.room;
+    if (!this.isHost() || !room || room.phase !== 'race' || raceId !== room.raceId) return this.drop();
+    const rec = this.findRec(from);
+    if (!rec || rec.slot < 0 || rec.loadState !== 0) return;
+    rec.loadState = 1;
+    this.announceDirty = true;
+  }
+
+  private onReactMsg(from: PeerId, kind: ReactionKind, now: number): void {
+    const room = this.room;
+    const rec = this.findRec(from);
+    if (!room || !rec || rec.left || this.status !== 'in_room') return this.drop();
+    // A bell comes from a racer during a race; emotes belong to the lobby and the results.
+    if (kind === 'bell' ? room.phase !== 'race' || rec.slot < 0 : room.phase === 'race') return this.drop();
+    const info = this.peerInfo(from);
+    info.rxTokens = Math.min(REACT_BURST, info.rxTokens + ((now - info.rxAt) / 1000) * REACT_PER_SECOND);
+    info.rxAt = now;
+    if (info.rxTokens < 1) {
+      this.droppedReactions++;
+      return this.drop();
+    }
+    info.rxTokens -= 1;
+    const player = this.state.players.find((p) => p.id === from && !p.self);
+    if (player) this.emit({ type: 'reaction', player, kind });
   }
 
   /** Apply a snapshot from the host we follow. */
@@ -972,6 +1190,9 @@ export class NetSession implements NetSessionApi {
         retired: !!w.rt,
         left: !!w.lf,
         pingMs: w.pg,
+        reportsLoad: w.ld !== 2,
+        loadState: phase === 'race' && w.s >= 0 ? (w.ld ?? 2) : 2,
+        outRound: w.x ?? 0,
       };
       const o = old.get(w.i);
       if (o && sameRace && rec.slot >= 0) {
@@ -984,6 +1205,7 @@ export class NetSession implements NetSessionApi {
         if (now - o.progressAt < POSE_FRESH_MS) {
           rec.progress = o.progress;
           rec.progressAt = o.progressAt;
+          if (rec.finishTime === null) rec.score = o.score;
         }
       }
       return rec;
@@ -999,6 +1221,11 @@ export class NetSession implements NetSessionApi {
       goAt: snap.go,
       closeAt: snap.ce,
       players,
+      mode: WIRE_TO_MODE[snap.md ?? 'r'],
+      loadDeadline: phase === 'race' && snap.go === null ? (snap.lw ?? null) : null,
+      seriesRound: snap.sr ?? 0,
+      nextAt: snap.nx ?? null,
+      seriesDone: snap.sd === 1,
     };
     const view = snap.ps.find((p) => p.i === this.selfId);
     this.admitted = !!view && !view.lf;
@@ -1014,12 +1241,15 @@ export class NetSession implements NetSessionApi {
     const raceIsMine = phase === 'race' && this.mine.rk === snap.rk && view!.s >= 0;
     const needMe =
       !sameIdentity(view!.identity, this.identity) ||
+      (view!.ld !== 2) !== this.reportsLoad ||
       (phase === 'lobby' && (!!view!.rd !== this.myReady || this.maxRaceId > snap.ri));
     const needFin = raceIsMine && this.mine.finishTime !== null && view!.f === null;
     const needRet = raceIsMine && this.mine.retired && !view!.rt && view!.f === null;
-    if ((needMe || needFin || needRet) && now - this.lastResendAt >= RESEND_MS) {
+    const needLd = raceIsMine && this.mine.loaded && view!.ld === 0;
+    if ((needMe || needFin || needRet || needLd) && now - this.lastResendAt >= RESEND_MS) {
       this.lastResendAt = now;
       if (needMe) this.sendMeToHost();
+      if (needLd) this.send({ t: 'ld', r: snap.ri }, this.hostId!);
       if (needFin) this.send({ t: 'fin', r: snap.ri, f: this.mine.finishTime!, c: this.mine.score }, this.hostId!);
       if (needRet) this.send({ t: 'ret', r: snap.ri }, this.hostId!);
     }
@@ -1122,17 +1352,8 @@ export class NetSession implements NetSessionApi {
     }
     maxEpoch = Math.min(maxEpoch, MAX_EPOCH - 1);
     if (!this.room) {
-      this.room = {
-        epoch: 0,
-        zoneId: this.zonePref,
-        phase: 'lobby',
-        raceId: 0,
-        rk: null,
-        goAt: null,
-        closeAt: null,
-        players: [],
-        provisional: true,
-      };
+      this.room = newRoom(0, this.zonePref, this.modePref, []);
+      this.room.provisional = true;
     }
     const room = this.room;
     room.epoch = maxEpoch + 1;
@@ -1147,7 +1368,7 @@ export class NetSession implements NetSessionApi {
     this.clock.reset(); // freeze our estimate of the room clock: we are now its reference
     const me = this.selfRec();
     if (me) me.left = false;
-    else room.players.push(newRec(this.selfId, this.identity));
+    else room.players.push(this.ownRec());
     for (const p of [...room.players]) {
       if (p.id === this.selfId) continue;
       if (p.id === prevHost || !this.peers.get(p.id)?.connected || this.isBlacklisted(p.id, now)) this.dropPlayer(p.id);
@@ -1242,6 +1463,10 @@ export class NetSession implements NetSessionApi {
       }
     }
     if (now - this.lastAnnounceAt >= ANNOUNCE_MS) this.announceDirty = true;
+    // Elimination: call the next round when the intermission is over.
+    if (room.phase === 'results' && room.mode === 'elim' && room.seriesRound > 0 && !room.seriesDone) {
+      if (room.nextAt !== null && this.roomNow() >= room.nextAt && this.status === 'in_room') this.startRace();
+    }
   }
 
   private hostCheckRace(): void {
@@ -1249,6 +1474,18 @@ export class NetSession implements NetSessionApi {
     if (!this.isHost() || !room || room.phase !== 'race') return;
     this.syncSelf();
     const racers = room.players.filter((p) => p.slot >= 0);
+    if (room.goAt === null) {
+      // Holding GO for loads: release it once every racer still here has loaded, or at the cap.
+      const now = this.roomNow();
+      const waiting = racers.some((p) => p.loadState === 0 && !p.left && !p.retired);
+      if (!waiting || room.loadDeadline === null || now >= room.loadDeadline) {
+        const calledAt = (room.loadDeadline ?? now) - LOAD_WAIT_MAX_SECONDS * 1000;
+        room.goAt = Math.max(now + GO_LEAD_SECONDS * 1000, calledAt + COUNTDOWN_SECONDS * 1000);
+        room.loadDeadline = null;
+        this.announceDirty = true;
+      }
+      return;
+    }
     const allDone = racers.every((p) => p.finishTime !== null || p.retired || p.left);
     if (allDone || (room.closeAt !== null && this.roomNow() >= room.closeAt)) this.closeRace();
   }
@@ -1258,7 +1495,24 @@ export class NetSession implements NetSessionApi {
     if (!room || room.phase !== 'race') return;
     this.syncSelf();
     room.phase = 'results';
+    room.loadDeadline = null;
+    if (room.goAt === null) room.goAt = this.roomNow(); // ended while holding for loads
+    if (room.mode === 'elim' && room.seriesRound > 0) this.scoreRound(room);
     this.announceDirty = true;
+  }
+
+  /** Elimination: knock out this round's slowest / non-finishers and schedule the next round. */
+  private scoreRound(room: Room): void {
+    const racers = room.players.filter((p) => p.slot >= 0 && p.outRound === 0);
+    const out = new Set(eliminate(racers.map((p) => ({ id: p.id, finishTime: p.finishTime, gone: p.left }))));
+    for (const p of racers) if (out.has(p.id)) p.outRound = room.seriesRound;
+    const alive = room.players.filter((p) => p.outRound === 0 && !p.left);
+    if (alive.length <= 1) {
+      room.seriesDone = true;
+      room.nextAt = null;
+    } else {
+      room.nextAt = this.roomNow() + INTERMISSION_SECONDS * 1000;
+    }
   }
 
   private noteFinish(): void {
@@ -1307,8 +1561,8 @@ export class NetSession implements NetSessionApi {
     this.send({ t: 'pi', s: this.now(), p: this.isHost() ? 0 : Math.round(this.clock.rtt), h: host === PROVISIONAL_ID ? '' : host }, to);
   }
 
-  private meMsg(): ReturnType<typeof identityToWire> & { t: 'me'; v: number; rd: 0 | 1; ri: number } {
-    return { t: 'me', v: NET_PROTOCOL, rd: this.myReady ? 1 : 0, ri: this.maxRaceId, ...identityToWire(this.identity) };
+  private meMsg(): ReturnType<typeof identityToWire> & { t: 'me'; v: number; rd: 0 | 1; ri: number; lr: 0 | 1 } {
+    return { t: 'me', v: NET_PROTOCOL, rd: this.myReady ? 1 : 0, ri: this.maxRaceId, lr: this.reportsLoad ? 1 : 0, ...identityToWire(this.identity) };
   }
 
   private sendMeToHost(): void {
@@ -1324,6 +1578,7 @@ export class NetSession implements NetSessionApi {
   private snapshot(): RoomMsg {
     this.syncSelf();
     const room = this.room!;
+    const racing = room.phase === 'race';
     return {
       t: 'room',
       v: NET_PROTOCOL,
@@ -1335,6 +1590,11 @@ export class NetSession implements NetSessionApi {
       go: room.goAt,
       ce: room.closeAt,
       ...(this.isProvisional(room) ? { pv: 1 as const } : {}),
+      md: MODE_TO_WIRE[room.mode],
+      lw: racing && room.goAt === null ? room.loadDeadline : null,
+      sr: room.seriesRound,
+      nx: room.nextAt,
+      sd: room.seriesDone ? 1 : 0,
       ps: room.players.map((p) => ({
         i: p.id,
         ...identityToWire(p.identity),
@@ -1346,6 +1606,9 @@ export class NetSession implements NetSessionApi {
         rt: p.retired ? 1 : 0,
         lf: p.left ? 1 : 0,
         pg: Math.round(p.pingMs),
+        // In a race: the racer's load state. Otherwise: whether they report loads at all.
+        ld: racing && p.slot >= 0 ? p.loadState : p.reportsLoad ? 1 : 2,
+        x: p.outRound,
       })),
     };
   }
@@ -1374,11 +1637,29 @@ export class NetSession implements NetSessionApi {
   private selfRec(): Rec | undefined {
     return this.room?.players.find((p) => p.id === this.selfId);
   }
+  private ownRec(): Rec {
+    const r = newRec(this.selfId, this.identity);
+    r.reportsLoad = this.reportsLoad;
+    return r;
+  }
   private findRec(id: PeerId): Rec | undefined {
     return this.room?.players.find((p) => p.id === id);
   }
   private isActiveMember(id: PeerId): boolean {
     return !!this.room?.players.some((p) => p.id === id && !p.left);
+  }
+  /**
+   * Our connection to `id` is still up and it never said goodbye: it hasn't gone anywhere, even if
+   * it was dropped from the roster for a moment (a stall that cost it the host role, a re-admission).
+   */
+  private stillHere(id: PeerId, _now: number): boolean {
+    const info = this.peers.get(id);
+    return !!info && info.connected && !info.gone;
+  }
+  /** A held "left" notice is due (its grace ran out, or the rider really went). */
+  private leftNoticesDue(now: number): boolean {
+    for (const [id, pend] of this.seen.pendingLeft) if (now >= pend.until || !this.stillHere(id, now)) return true;
+    return false;
   }
   private isLive(id: PeerId, now: number): boolean {
     const info = this.peers.get(id);
@@ -1420,6 +1701,8 @@ export class NetSession implements NetSessionApi {
         idTokens: IDENTITY_BURST,
         idTokensAt: now,
         resnapAt: -Infinity,
+        rxTokens: REACT_BURST,
+        rxAt: now,
       };
       this.peers.set(id, info);
     }
@@ -1446,13 +1729,17 @@ export class NetSession implements NetSessionApi {
     this.ensureMine();
     rec.identity = this.identity;
     rec.ready = room.phase === 'lobby' ? this.myReady : rec.ready;
+    rec.reportsLoad = this.reportsLoad;
     if (room.phase !== 'lobby' && rec.slot >= 0 && this.mine.rk === room.rk) {
       if (room.phase === 'race') rec.progress = this.mine.progress;
       if (this.mine.finishTime !== null) {
         rec.finishTime = this.mine.finishTime;
         rec.score = this.mine.score;
+      } else if (room.phase === 'race') {
+        rec.score = this.mine.score;
       }
       if (this.mine.retired && rec.finishTime === null) rec.retired = true;
+      if (room.phase === 'race' && this.mine.loaded && rec.loadState === 0) rec.loadState = 1;
     }
     rec.pingMs = this.isHost() ? 0 : Math.max(0, Math.round(this.clock.rtt));
   }
@@ -1502,6 +1789,7 @@ export class NetSession implements NetSessionApi {
     this.fallback = null;
     this.myReady = false;
     this.mine = freshMine(null);
+    this.lastBellAt = -Infinity;
     this.selfId = PROVISIONAL_ID;
     this.foreignVersionSeen = false;
     this.hostLostAt = null;
@@ -1548,12 +1836,13 @@ export class NetSession implements NetSessionApi {
         const { sig, churn } = signatures(next);
         const now = this.now();
         const structural = sig !== this.lastSig;
-        if (structural || (churn !== this.lastChurnSig && now - this.lastNotifyAt >= STATE_BATCH_MS)) {
+        const noticesDue = this.leftNoticesDue(now);
+        if (structural || noticesDue || (churn !== this.lastChurnSig && now - this.lastNotifyAt >= STATE_BATCH_MS)) {
           this.state = next;
           this.lastSig = sig;
           this.lastChurnSig = churn;
           this.lastNotifyAt = now;
-          if (structural) for (const e of this.detectEvents(next)) this.emit(e);
+          if (structural || noticesDue) for (const e of this.detectEvents(next)) this.emit(e);
           for (const cb of this.stateSubs) {
             try {
               cb(this.state);
@@ -1586,6 +1875,7 @@ export class NetSession implements NetSessionApi {
     s.selfId = this.transport ? this.selfId : null;
     s.transport = this.transport ? this.transport.kind : null;
     s.zoneId = this.room?.zoneId ?? this.zonePref;
+    s.mode = this.room?.mode ?? this.modePref;
     const room = this.room;
     const showRoom = !!room && (this.status === 'in_room' || (this.status === 'connecting' && this.mode === 'create'));
     if (!room || !showRoom) return s;
@@ -1598,7 +1888,7 @@ export class NetSession implements NetSessionApi {
         ? 'lobby'
         : room.phase === 'results'
           ? 'results'
-          : roomNow < (room.goAt ?? 0)
+          : room.goAt === null || roomNow < room.goAt
             ? 'countdown'
             : 'racing';
     s.isHost = this.isHost();
@@ -1625,6 +1915,8 @@ export class NetSession implements NetSessionApi {
         away: !self && !p.left && now - heard > AWAY_MS,
         place: 0,
         pingMs: self ? (s.isHost ? 0 : Math.max(0, Math.round(this.clock.rtt))) : p.pingMs,
+        outRound: room.mode === 'elim' && room.seriesRound > 0 ? p.outRound : 0,
+        loaded: inRace && p.loadState !== 0,
       };
     });
     if (!players.some((p) => p.self)) {
@@ -1646,10 +1938,31 @@ export class NetSession implements NetSessionApi {
         away: false,
         place: 0,
         pingMs: Math.max(0, Math.round(this.clock.rtt)),
+        outRound: 0,
+        loaded: false,
       });
     }
-    assignPlaces(players);
+    assignPlaces(players, room.mode, phase === 'results');
     s.players = players;
+    if (room.mode === 'elim' && room.seriesRound > 0) {
+      const alive = room.players.filter((p) => p.outRound === 0 && !p.left);
+      const series: SeriesState = {
+        round: room.seriesRound,
+        nextIn: room.phase === 'results' && room.nextAt !== null && !room.seriesDone ? Math.max(0, Math.round((room.nextAt - roomNow) / 100) / 10) : null,
+        done: room.seriesDone,
+        winnerId: room.seriesDone && alive.length === 1 ? alive[0].id : null,
+        lastOut: room.phase === 'results' ? room.players.filter((p) => p.outRound === room.seriesRound).map((p) => p.id) : [],
+      };
+      s.series = series;
+    }
+    if (room.phase === 'race' && room.goAt === null) {
+      const racers = room.players.filter((p) => p.slot >= 0 && !p.left);
+      s.loading = {
+        loaded: racers.filter((p) => p.loadState !== 0 || p.retired).length,
+        total: racers.length,
+        endsIn: room.loadDeadline === null ? 0 : Math.max(0, Math.ceil((room.loadDeadline - roomNow) / 1000)),
+      };
+    }
     s.spectating = phase !== 'lobby' && !players.some((p) => p.self && p.inRace);
     s.raceEndsIn =
       room.phase === 'race' && room.closeAt !== null ? Math.max(0, Math.round((room.closeAt - roomNow) / 100) / 10) : null;
@@ -1685,12 +1998,26 @@ export class NetSession implements NetSessionApi {
         const hp = next.players.find((p) => p.host);
         if (hp) ev.push({ type: 'host_changed', player: hp });
       }
+      const now = this.now();
       for (const [id, p] of seen.active) {
         if (others.has(id)) continue;
-        const now = next.players.find((q) => q.id === id);
-        ev.push({ type: 'player_left', player: { ...(now ?? p), left: true } });
+        const cur = next.players.find((q) => q.id === id);
+        const player = { ...(cur ?? p), left: true };
+        // Still talking to us directly (a host change, a re-admission): hold the notice a moment.
+        if (this.stillHere(id, now)) seen.pendingLeft.set(id, { player, until: now + LEFT_NOTICE_GRACE_MS });
+        else ev.push({ type: 'player_left', player });
       }
-      for (const [id, p] of others) if (!seen.active.has(id)) ev.push({ type: 'player_joined', player: p });
+      for (const [id, p] of others) {
+        if (seen.active.has(id)) continue;
+        // Back before the notice was due: they never really went away, so neither notice.
+        if (seen.pendingLeft.delete(id)) continue;
+        ev.push({ type: 'player_joined', player: p });
+      }
+      for (const [id, pend] of seen.pendingLeft) {
+        if (now < pend.until && this.stillHere(id, now)) continue;
+        seen.pendingLeft.delete(id);
+        ev.push({ type: 'player_left', player: pend.player });
+      }
       seen.active = others;
     }
 
@@ -1721,28 +2048,24 @@ export class NetSession implements NetSessionApi {
   }
 }
 
-/** Live standings: finishers by time, then riders still going by progress, then retired/left by progress. */
-function assignPlaces(players: RoomPlayer[]): void {
+/** Live / final standings for the room's mode (rules in series.ts). */
+function assignPlaces(players: RoomPlayer[], mode: GameMode, final: boolean): void {
   const racers = players.filter((p) => p.inRace);
-  const group = (p: RoomPlayer): number => (p.finished ? 0 : p.retired || p.left ? 2 : 1);
-  racers.sort((a, b) => {
-    const ga = group(a);
-    const gb = group(b);
-    if (ga !== gb) return ga - gb;
-    if (ga === 0 && a.finishTime !== b.finishTime) return (a.finishTime ?? 0) - (b.finishTime ?? 0);
-    if (ga !== 0 && a.progress !== b.progress) return b.progress - a.progress;
-    return a.slot - b.slot;
-  });
+  const entry = (p: RoomPlayer) => ({ finishTime: p.finishTime, score: p.score, progress: p.progress, out: p.retired || p.left, slot: p.slot });
+  racers.sort((a, b) => compareStanding(mode, final, entry(a), entry(b)));
   racers.forEach((p, i) => (p.place = i + 1));
 }
 
 function signatures(s: SessionState): { sig: string; churn: string } {
-  let sig = `${s.status}|${s.error}|${s.roomCode}|${s.selfId}|${s.isHost}|${s.phase}|${s.zoneId}|${s.raceId}|${s.spectating}|${s.transport}|${s.raceEndsIn === null}`;
-  let churn = `${s.raceEndsIn}`;
+  const se = s.series;
+  const ld = s.loading;
+  let sig = `${s.status}|${s.error}|${s.roomCode}|${s.selfId}|${s.isHost}|${s.phase}|${s.zoneId}|${s.raceId}|${s.spectating}|${s.transport}|${s.raceEndsIn === null}|${s.mode}`;
+  sig += `|${se ? `${se.round}/${se.done}/${se.winnerId}/${se.lastOut.join(',')}/${se.nextIn === null}` : '-'}|${ld ? `${ld.loaded}/${ld.total}` : '-'}`;
+  let churn = `${s.raceEndsIn}|${se?.nextIn}|${ld?.endsIn}`;
   for (const p of s.players) {
     const id = p.identity;
-    sig += `#${p.id}|${p.self}|${p.host}|${id.name}|${id.bikeId}|${id.upgrades.fork}${id.upgrades.shock}${id.upgrades.tires}${id.upgrades.brakes}|${id.livery.primaryColor}${id.livery.accentColor}${id.livery.forkColor}${id.livery.rimColor}${id.livery.pattern}|${p.ready}|${p.inRace}|${p.slot}|${p.finishTime}|${p.score}|${p.left}|${p.retired}|${p.away}`;
-    churn += `#${Math.round(p.progress * 10)}|${p.place}|${p.pingMs}`;
+    sig += `#${p.id}|${p.self}|${p.host}|${id.name}|${id.bikeId}|${id.upgrades.fork}${id.upgrades.shock}${id.upgrades.tires}${id.upgrades.brakes}|${id.livery.primaryColor}${id.livery.accentColor}${id.livery.forkColor}${id.livery.rimColor}${id.livery.pattern}|${p.ready}|${p.inRace}|${p.slot}|${p.finishTime}|${p.finished ? p.score : ''}|${p.left}|${p.retired}|${p.away}|${p.outRound}|${p.loaded}`;
+    churn += `#${Math.round(p.progress * 10)}|${p.place}|${p.pingMs}|${p.score}`;
   }
   return { sig, churn };
 }

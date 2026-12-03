@@ -12,15 +12,18 @@
  *   pi    peer -> all       Heartbeat + clock ping; carries the sender's RTT to the host and the id of
  *                           the host that admitted it ('' if none), which withdraws any older claim of its own.
  *   po    host -> pinger    Ping reply with the host's room clock.
- *   p     racer -> all      Pose (opaque number array) + progress for standings.
+ *   p     racer -> all      Pose (opaque number array) + progress (+ live score) for standings.
+ *   ld    racer -> host     The trail for this race has loaded on my device (the host holds the 3-2-1 for it).
+ *   rx    peer -> all       Reaction: bell (racers, while racing) or emote (lobby / results). Rate-limited.
  *   fin   racer -> all      Finished: time + score.
  *   ret   racer -> all      Retired from the race.
  *   bye   peer -> all       Leaving on purpose (lets the room react before the transport notices).
  */
 import { BIKES } from '../data/bikes';
-import { ZONES } from '../data/zones';
+import { isZoneId as isKnownZoneId } from '../data/zones';
 import { BikeUpgrades, LiveryConfig, LiveryPattern, ZoneId } from '../types';
-import { MAX_RIDERS, NET_PROTOCOL, PeerId, RiderIdentity } from './types';
+import { MAX_GEN_ID_LENGTH } from '../world/TrailGen';
+import { GameMode, MAX_RIDERS, NET_PROTOCOL, PeerId, ReactionKind, RiderIdentity } from './types';
 
 export const MAX_NAME_LENGTH = 16;
 /** Longest pose array forwarded to the engine. */
@@ -32,8 +35,11 @@ export const MAX_RACE_SECONDS = 6 * 3600;
 export const MAX_SCORE = 1e9;
 export const MAX_PEER_ID_LENGTH = 64;
 export const MAX_EPOCH = 1e9;
+/** Longest trail id accepted on the wire (a generated trail's id carries its whole recipe). */
+export const MAX_ZONE_ID_LENGTH = MAX_GEN_ID_LENGTH;
+/** Most elimination rounds a series can plausibly run. */
+export const MAX_SERIES_ROUND = 1000;
 
-const ZONE_IDS = new Set<string>(ZONES.map((z) => z.id));
 const BIKE_IDS = new Set<string>(BIKES.map((b) => b.id));
 const PATTERNS = new Set<string>(['solid', 'stripes', 'splatter', 'camo', 'racing']);
 const COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -76,7 +82,16 @@ export interface WirePlayer extends WireIdentity {
   lf: 0 | 1;
   /** ping to host, ms */
   pg: number;
+  /** trail loaded for the current race: 0 not yet, 1 loaded, 2 doesn't report (never waited for). Default 2. */
+  ld?: 0 | 1 | 2;
+  /** elimination: round knocked out in (>= 1), 0 still in, -1 not in the series. Default 0. */
+  x?: number;
 }
+
+/** Game mode on the wire. */
+export type WireMode = 'r' | 'j' | 'e';
+export const MODE_TO_WIRE: Record<GameMode, WireMode> = { race: 'r', jam: 'j', elim: 'e' };
+export const WIRE_TO_MODE: Record<WireMode, GameMode> = { r: 'race', j: 'jam', e: 'elim' };
 
 export interface RoomMsg {
   t: 'room';
@@ -96,6 +111,16 @@ export interface RoomMsg {
   ps: WirePlayer[];
   /** 1 = a joiner's provisional room (see election.ts rule 2a2). Optional on the wire. */
   pv?: 0 | 1;
+  /** game mode (default race) */
+  md?: WireMode;
+  /** load-wait deadline on the room clock, ms: set while a called race holds GO (go null) for loads */
+  lw?: number | null;
+  /** elimination series round (0 or absent: no series) */
+  sr?: number;
+  /** elimination: next round is called at this room-clock time, ms (intermission) */
+  nx?: number | null;
+  /** elimination: the series is over */
+  sd?: 0 | 1;
 }
 
 export interface MeMsg extends WireIdentity {
@@ -104,6 +129,8 @@ export interface MeMsg extends WireIdentity {
   rd: 0 | 1;
   /** highest race id the sender has seen (keeps race ids increasing when rooms merge) */
   ri: number;
+  /** 1 = this rider reports when its trail has loaded (see NetSessionApi.expectLoadReports) */
+  lr?: 0 | 1;
 }
 export type DenyReason = 'full' | 'version';
 export interface DenyMsg {
@@ -131,7 +158,18 @@ export interface PoseMsg {
   r: number;
   q: number[];
   g: number;
+  /** live run score (optional) */
+  c?: number;
 }
+export interface LoadedMsg {
+  t: 'ld';
+  r: number;
+}
+export interface ReactMsg {
+  t: 'rx';
+  k: ReactionKind;
+}
+export const REACTIONS: ReadonlySet<string> = new Set<ReactionKind>(['bell', 'hi', 'gg', 'go']);
 export interface FinMsg {
   t: 'fin';
   r: number;
@@ -146,7 +184,7 @@ export interface ByeMsg {
   t: 'bye';
 }
 
-export type NetMsg = RoomMsg | MeMsg | DenyMsg | PingMsg | PongMsg | PoseMsg | FinMsg | RetMsg | ByeMsg;
+export type NetMsg = RoomMsg | MeMsg | DenyMsg | PingMsg | PongMsg | PoseMsg | FinMsg | RetMsg | ByeMsg | LoadedMsg | ReactMsg;
 
 // ---------------------------------------------------------------------------------------------
 // Sanitisers (also applied to the local player's own identity)
@@ -160,7 +198,9 @@ export function sanitizeName(raw: unknown): string {
 }
 
 export function isZoneId(v: unknown): v is ZoneId {
-  return typeof v === 'string' && ZONE_IDS.has(v);
+  // Length first: a generated id is parsed to be checked, and a peer could send megabytes.
+  // The skills park is a solo tutorial: its lessons move the bike around, so it is never a race trail.
+  return typeof v === 'string' && v.length > 0 && v.length <= MAX_ZONE_ID_LENGTH && v !== 'skills_park' && isKnownZoneId(v);
 }
 
 export function isBikeId(v: unknown): v is string {
@@ -266,6 +306,8 @@ function parsePlayer(o: unknown): (WirePlayer & { identity: RiderIdentity }) | n
   if (!isInt(o.s, -1, MAX_RIDERS - 1)) return null;
   if (!isFiniteNum(o.g) || !isFiniteNum(o.c) || !isFiniteNum(o.pg)) return null;
   if (o.f !== null && !(isFiniteNum(o.f) && o.f >= 0 && o.f <= MAX_RACE_SECONDS)) return null;
+  if (o.ld !== undefined && o.ld !== 0 && o.ld !== 1 && o.ld !== 2) return null;
+  if (o.x !== undefined && !isInt(o.x, -1, MAX_SERIES_ROUND)) return null;
   return {
     i: o.i,
     n: identity.name,
@@ -281,6 +323,8 @@ function parsePlayer(o: unknown): (WirePlayer & { identity: RiderIdentity }) | n
     rt: o.rt,
     lf: o.lf,
     pg: Math.min(99_999, Math.max(0, Math.round(o.pg))),
+    ld: (o.ld ?? 2) as 0 | 1 | 2,
+    x: (o.x ?? 0) as number,
   };
 }
 
@@ -297,7 +341,7 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
   if (!isInt(o.v, 0, 1e6) || !isInt(o.e, 1, MAX_EPOCH)) return null;
   if (o.v !== NET_PROTOCOL) {
     // Only the version and epoch matter for a foreign snapshot; skip the rest of the checks.
-    return { t: 'room', v: o.v, e: o.e, z: 'honey_run', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: [], pv: 0 };
+    return { t: 'room', v: o.v, e: o.e, z: 'honey_run', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: [], pv: 0, md: 'r', lw: null, sr: 0, nx: null, sd: 0 };
   }
   if (!isZoneId(o.z)) return null;
   if (o.ph !== 'l' && o.ph !== 'r' && o.ph !== 'x') return null;
@@ -305,7 +349,16 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
   if (o.rk !== null && !(typeof o.rk === 'string' && RACE_KEY_RE.test(o.rk))) return null;
   if (o.go !== null && !isFiniteNum(o.go)) return null;
   if (o.ce !== null && !isFiniteNum(o.ce)) return null;
-  if (o.ph !== 'l' && (o.go === null || o.rk === null)) return null;
+  if (o.md !== undefined && o.md !== 'r' && o.md !== 'j' && o.md !== 'e') return null;
+  const lw = o.lw ?? null;
+  if (lw !== null && !isFiniteNum(lw)) return null;
+  // A called race either has GO set, or is holding GO for loads until a deadline.
+  if (o.ph !== 'l' && (o.rk === null || (o.go === null && (o.ph !== 'r' || lw === null)))) return null;
+  const sr = o.sr ?? 0;
+  if (!isInt(sr, 0, MAX_SERIES_ROUND)) return null;
+  const nx = o.nx ?? null;
+  if (nx !== null && !isFiniteNum(nx)) return null;
+  if (o.sd !== undefined && !isFlag(o.sd)) return null;
   if (!Array.isArray(o.ps) || o.ps.length < 1 || o.ps.length > MAX_RIDERS * 2) return null;
   const ps: ParsedPlayer[] = [];
   const ids = new Set<string>();
@@ -335,10 +388,15 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
     ce: o.ce as number | null,
     ps,
     pv: o.pv === 1 ? 1 : 0,
+    md: (o.md ?? 'r') as WireMode,
+    lw: lw as number | null,
+    sr: sr as number,
+    nx: nx as number | null,
+    sd: o.sd === 1 ? 1 : 0,
   };
 }
 
-export type ParsedMe = { t: 'me'; v: number; rd: 0 | 1; ri: number; identity: RiderIdentity };
+export type ParsedMe = { t: 'me'; v: number; rd: 0 | 1; ri: number; lr: 0 | 1; identity: RiderIdentity };
 
 /** Parses any inbound message. Returns null for anything that doesn't match a known shape. */
 export function parseMessage(
@@ -353,6 +411,8 @@ export function parseMessage(
   | FinMsg
   | RetMsg
   | ByeMsg
+  | LoadedMsg
+  | ReactMsg
   | null {
   if (!isObj(data) || typeof data.t !== 'string') return null;
   switch (data.t) {
@@ -361,8 +421,19 @@ export function parseMessage(
       const q = data.q;
       if (!Array.isArray(q) || q.length < 1 || q.length > MAX_POSE_LENGTH) return null;
       for (let k = 0; k < q.length; k++) if (!isFiniteNum(q[k])) return null;
-      return { t: 'p', r: data.r, q: q as number[], g: Math.min(MAX_PROGRESS, Math.max(0, data.g)) };
+      const out: PoseMsg = { t: 'p', r: data.r, q: q as number[], g: Math.min(MAX_PROGRESS, Math.max(0, data.g)) };
+      if (data.c !== undefined) {
+        if (!isFiniteNum(data.c)) return null;
+        out.c = Math.min(MAX_SCORE, Math.max(-MAX_SCORE, data.c));
+      }
+      return out;
     }
+    case 'ld':
+      if (!isInt(data.r, 0, 1e9)) return null;
+      return { t: 'ld', r: data.r };
+    case 'rx':
+      if (typeof data.k !== 'string' || !REACTIONS.has(data.k)) return null;
+      return { t: 'rx', k: data.k as ReactionKind };
     case 'pi':
       if (!isFiniteNum(data.s) || !isFiniteNum(data.p)) return null;
       if (data.h !== '' && !isPeerId(data.h)) return null;
@@ -375,11 +446,12 @@ export function parseMessage(
     case 'me': {
       if (!isInt(data.v, 0, 1e6)) return null;
       // A different protocol can't be trusted to have the same identity shape; only `v` matters.
-      if (data.v !== NET_PROTOCOL) return { t: 'me', v: data.v, rd: 0, ri: 0, identity: defaultIdentity() };
+      if (data.v !== NET_PROTOCOL) return { t: 'me', v: data.v, rd: 0, ri: 0, lr: 0, identity: defaultIdentity() };
       if (!isFlag(data.rd) || !isInt(data.ri, 0, 1e9)) return null;
       const identity = parseWireIdentity(data);
       if (!identity) return null;
-      return { t: 'me', v: data.v, rd: data.rd, ri: data.ri, identity };
+      if (data.lr !== undefined && !isFlag(data.lr)) return null;
+      return { t: 'me', v: data.v, rd: data.rd, ri: data.ri, lr: data.lr === 1 ? 1 : 0, identity };
     }
     case 'deny':
       if (!isInt(data.v, 0, 1e6) || (data.why !== 'full' && data.why !== 'version')) return null;

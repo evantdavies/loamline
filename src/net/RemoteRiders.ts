@@ -344,6 +344,9 @@ class RemoteRider {
   public fade = 1;
   private cur = new Array<number>(POSE_LEN).fill(0);
   private tagTex: THREE.CanvasTexture;
+  /** Bell icon over the name tag (shown for a moment when this rider rings). */
+  public bell: THREE.Sprite;
+  public bellUntil = -1e9;
 
   constructor(id: PeerId, identity: RiderIdentity, template: BikePhysicsState) {
     this.id = id;
@@ -354,6 +357,10 @@ class RemoteRider {
     const { sprite, tex } = makeTag(identity);
     this.tag = sprite;
     this.tagTex = tex;
+    this.bell = new THREE.Sprite(bellMaterial().clone()); // own opacity / swing, shared texture
+    this.bell.renderOrder = 21;
+    this.bell.center.set(0.5, 0);
+    this.bell.visible = false;
     this.model.root.visible = false;
     this.tag.visible = false;
   }
@@ -682,6 +689,25 @@ class RemoteRider {
       tag.scale.set(h * 4, h, 1);
       (tag.material as THREE.SpriteMaterial).opacity = Math.min(1, this.fade) * clamp(1.4 - dist / hideBeyond, 0.35, 1);
     }
+    // Bell: pops up over the tag, with a little bounce and swing, then fades.
+    const left = this.bellUntil - now;
+    const bell = this.bell;
+    bell.visible = tag.visible && left > 0;
+    if (bell.visible) {
+      const age = BELL_SHOW - left;
+      const h = clamp(dist * viewH * 0.06, 0.4, 36) * (age < 0.15 ? 0.6 + (age / 0.15) * 0.55 : age < 0.3 ? 1.15 - ((age - 0.15) / 0.15) * 0.15 : 1);
+      bell.scale.set(h, h, 1);
+      bell.position.set(s.x, s.y + TAG_HEIGHT + clamp(dist * viewH * 0.045, 0.34, 30) * 1.05, s.z);
+      (bell.material as THREE.SpriteMaterial).rotation = Math.sin(age * 22) * 0.35 * Math.max(0, 1 - age / 0.9);
+      (bell.material as THREE.SpriteMaterial).opacity = clamp(left / 0.35, 0, 1);
+    }
+  }
+
+  /** Pose for a camera to follow: valid while this rider is being received. */
+  public followPose(now: number): { x: number; y: number; z: number; yaw: number; speed: number; crashed: boolean } | null {
+    if (this.buf.length === 0 || now - this.lastRecv > STALE_AFTER) return null;
+    const s = this.state;
+    return { x: s.x, y: s.y, z: s.z, yaw: s.yaw, speed: s.speed, crashed: s.crashed };
   }
 
   private applyFade(f: number): void {
@@ -702,6 +728,7 @@ class RemoteRider {
     this.model.root.visible = false;
     if (this.far) this.far.visible = false;
     this.tag.visible = false;
+    this.bell.visible = false;
     this.visible = false;
   }
 
@@ -713,6 +740,8 @@ class RemoteRider {
     this.disposeFar();
     this.model.root.removeFromParent();
     this.tag.removeFromParent();
+    this.bell.removeFromParent();
+    (this.bell.material as THREE.SpriteMaterial).dispose();
     this.model.dispose();
     this.tagTex.dispose();
     (this.tag.material as THREE.SpriteMaterial).dispose();
@@ -724,6 +753,61 @@ function isTeleport(a: number[], b: number[]): boolean {
   const d = Math.hypot(b[P.x] - a[P.x], b[P.y] - a[P.y], b[P.z] - a[P.z]);
   if (d < TELEPORT_MIN_DIST) return false;
   return d > TELEPORT_SPEED * Math.max(0.05, b[P.t] - a[P.t]);
+}
+
+// ---- bell icon ------------------------------------------------------------------------------
+
+/** Seconds the bell icon stays up. */
+const BELL_SHOW = 1.6;
+let bellMat: THREE.SpriteMaterial | null = null;
+
+/** One shared material: a brass bell in a dark disc, drawn once. */
+function bellMaterial(): THREE.SpriteMaterial {
+  if (bellMat) return bellMat;
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const g = canvas.getContext('2d');
+  if (g) {
+    g.fillStyle = 'rgba(12, 16, 22, 0.78)';
+    g.beginPath();
+    g.arc(S / 2, S / 2, S / 2 - 4, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#f2b632';
+    g.strokeStyle = '#a86a08';
+    g.lineWidth = 4;
+    // Dome and skirt of the bell.
+    g.beginPath();
+    g.moveTo(S * 0.26, S * 0.7);
+    g.quadraticCurveTo(S * 0.3, S * 0.6, S * 0.32, S * 0.46);
+    g.quadraticCurveTo(S * 0.36, S * 0.24, S * 0.5, S * 0.23);
+    g.quadraticCurveTo(S * 0.64, S * 0.24, S * 0.68, S * 0.46);
+    g.quadraticCurveTo(S * 0.7, S * 0.6, S * 0.74, S * 0.7);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    // Clapper and knob.
+    g.beginPath();
+    g.arc(S * 0.5, S * 0.76, S * 0.065, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath();
+    g.arc(S * 0.5, S * 0.19, S * 0.045, 0, Math.PI * 2);
+    g.fill();
+    // Ring lines.
+    g.strokeStyle = 'rgba(248, 250, 252, 0.85)';
+    g.lineWidth = 5;
+    g.lineCap = 'round';
+    for (const side of [-1, 1]) {
+      g.beginPath();
+      g.arc(S * 0.5, S * 0.47, S * 0.33, side < 0 ? Math.PI * 0.92 : -Math.PI * 0.08, side < 0 ? Math.PI * 1.08 : Math.PI * 0.08);
+      g.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  bellMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, fog: false });
+  return bellMat;
 }
 
 // ---- name tags ------------------------------------------------------------------------------
@@ -852,6 +936,7 @@ export class RemoteRiders {
       r = new RemoteRider(peer, sanitizeIdentity(identity), this.template);
       this.scene.add(r.model.root);
       this.scene.add(r.tag);
+      this.scene.add(r.bell);
       if (r.farObject) this.scene.add(r.farObject);
       this.riders.set(peer, r);
     }
@@ -917,6 +1002,19 @@ export class RemoteRiders {
     near.forEach(({ r }, i) => r.update(this.now, dt, cam, viewH, hideBeyond, i < SHADOW_CASTERS));
   }
 
+  /** Show the bell icon over `id`'s name tag. False if that rider isn't being drawn. */
+  public ringBell(id: PeerId): boolean {
+    const r = this.riders.get(id);
+    if (!r) return false;
+    r.bellUntil = this.now + BELL_SHOW;
+    return true;
+  }
+
+  /** Where `id` is drawn right now (interpolated), or null if we have nothing recent for them. */
+  public poseOf(id: PeerId): { x: number; y: number; z: number; yaw: number; speed: number; crashed: boolean } | null {
+    return this.riders.get(id)?.followPose(this.now) ?? null;
+  }
+
   public list(): RemoteRiderInfo[] {
     return [...this.riders.values()].map((r) => ({
       id: r.id,
@@ -963,6 +1061,7 @@ export class RemoteRiders {
       r.echo = true;
       this.scene.add(r.model.root);
       this.scene.add(r.tag);
+      this.scene.add(r.bell);
       if (r.farObject) this.scene.add(r.farObject);
       this.riders.set(r.id, r);
     }

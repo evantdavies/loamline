@@ -1,5 +1,6 @@
-// End-to-end multiplayer race: two real game pages, one room, a full race, rematch, lobby, leave,
-// then a solo run in the same page to check nothing leaked.
+// End-to-end multiplayer race: two real game pages, one room, a full race, rematch, lobby, a Trick
+// Jam round (live scores, bell), a rider joining mid-race as a spectator, leave, then a solo run in
+// the same page to check nothing leaked.
 //
 // Needs a built or served game and Playwright (playwright-core + a Chromium). Examples:
 //
@@ -73,13 +74,16 @@ async function openGame(ctx, url, name, bike) {
   const page = await ctx.newPage();
   await page.setViewportSize({ width: 640, height: 360 });
   page.errors = [];
+  // A dev server reloads pages when files change; say so, since every check after it would fail.
+  page.on('domcontentloaded', () => { if (page.__loads++ > 0 && !page.__expectLoad) log(`NOTE ${name}: page reloaded (${page.url()})`); page.__expectLoad = false; });
+  page.__loads = 0;
   page.on('pageerror', (e) => page.errors.push('PAGEERROR ' + e.message));
   page.on('console', (m) => {
     const t = m.text();
     if (m.type() === 'error' && !/GPU stall|WebGL|GL_|swiftshader|ReadPixels/i.test(t)) page.errors.push(t.slice(0, 300));
   });
   await page.addInitScript(seed);
-  await page.goto(url);
+  await page.goto(url, { timeout: 180000 });
   await prep(page, name, bike);
   return page;
 }
@@ -168,7 +172,8 @@ try {
   check('B left; A sees one rider', true);
   const inviteLink = await A.evaluate((c) => window.loamlineUi.mp.inviteLink(c), code).catch(() => null);
   const linkB = withQuery(BASE_B, { room: code });
-  await B.goto(linkB);
+  B.__expectLoad = true;
+  await B.goto(linkB, { timeout: 180000 });
   await prep(B, 'Birch', 'kicker_dj');
   check('invite link opens the join dialog with the code', (await B.inputValue('#mp-code').catch(() => '')) === code, { inviteLink });
   await B.click('#mp-join-btn');
@@ -216,7 +221,10 @@ try {
   };
   await A.evaluate(watch);
   await B.evaluate(watch);
-  await A.click('[data-mp="start"]');
+  // A software-rendered page can stall long enough to lose the host role: start from whoever hosts.
+  const H0 = (await st(A)).host ? A : B;
+  if (H0 !== A) log('NOTE host moved from A to B in the lobby');
+  await H0.click('[data-mp="start"]');
   for (const p of [A, B]) await wait(p, () => window.loamline.mode === 'riding' && window.loamline.world?.zoneId === 'red_mesa' && window.loamline.inNetRace, null, 120000);
   // throttle against the hold: must not move (only if there's still time before GO)
   const held = await B.evaluate(() => { const e = window.loamline; if (e.net.raceClock() >= -0.5) return null; const a = { ...e.physics.state }; e.debugSim(0.25, { throttle: 1 }); const s = e.physics.state; return Math.hypot(s.x - a.x, s.z - a.z); });
@@ -309,6 +317,118 @@ try {
   await ((await st(A)).host ? A : B).click('[data-mp="to-lobby"]');
   for (const p of [A, B]) await wait(p, () => window.loamline.net.state.phase === 'lobby' && window.loamline.mode === 'menu' && !!document.querySelector('.mp-lobby'), null, 60000);
   check('back to lobby on both (menu + lobby panel)', true);
+
+  // ---- Trick Jam: mode picked in the lobby, live scores, bell, results by score ----
+  {
+    const H = (await st(A)).host ? A : B;
+    const O = H === A ? B : A;
+    const [hn, on] = H === A ? ['Alder', 'Birch'] : ['Birch', 'Alder'];
+    await H.click('[data-mp="mode"][data-m="jam"]');
+    await wait(O, () => window.loamline.net.state.mode === 'jam');
+    check('the other rider sees the mode the host picked', /trick jam/i.test((await text(O, '.mp-mode.on b')) || ''), await text(O, '.mp-mode.on b'));
+    await H.evaluate(() => { window.__emote = window.loamline.net.react('hi'); });
+    await wait(O, (n) => [...document.querySelectorAll('.mp-rider')].some((r) => r.textContent.includes(n) && r.querySelector('.mp-emote-chip')), hn, 20000).catch(() => {});
+    check('an emote shows beside the sender\'s name in the lobby', !!(await O.$('.mp-rider .mp-emote-chip')), await text(O, '.mp-roster'));
+    await shot(O, 'e2e-jam-lobby-' + (O === A ? 'A' : 'B'));
+    const raceId = (await st(A)).raceId;
+    await H.click('[data-mp="start"]');
+    for (const p of [A, B]) await wait(p, (r) => window.loamline.net.state.raceId > r && window.loamline.inNetRace && window.loamline.mode === 'riding', raceId, 120000);
+    // Both report the trail loaded before GO is set (the host holds the 3-2-1 for slow loaders).
+    await wait(H, () => Number.isFinite(window.loamline.net.raceClock()), null, 60000);
+    const loadedAtGo = await H.evaluate(() => window.loamline.net.state.players.filter((p) => p.inRace).map((p) => p.loaded));
+    check('GO is set once both riders reported their trail loaded', loadedAtGo.every(Boolean), loadedAtGo);
+    for (const p of [A, B]) await wait(p, () => window.loamline.net.raceClock() > 0.5, null, 60000);
+    await O.evaluate(() => { window.__bells = 0; window.loamline.net.onEvent((e) => { if (e.type === 'reaction' && e.kind === 'bell' && !e.player.self) window.__bells++; }); });
+    await H.keyboard.press('KeyB');
+    await wait(O, () => window.__bells > 0, null, 20000).catch(() => {});
+    check('the bell (key B) reaches the other rider', (await O.evaluate(() => window.__bells)) > 0);
+    // Scores: the host rides cleanly but low-scoring, the other piles up points.
+    await sim(A, 2, 12);
+    await sim(B, 2, 12);
+    await H.evaluate(() => { window.loamline.runStats.score = 400; });
+    await O.evaluate(() => { window.loamline.runStats.score = 2600; });
+    await sim(A, 1, 12);
+    await sim(B, 1, 12);
+    await wait(H, (n) => window.loamline.net.state.players.some((p) => p.identity.name === n && p.score >= 2600), on, 20000).catch(() => {});
+    const live = await H.evaluate(() => window.loamline.net.state.players.map((p) => [p.identity.name, p.score, p.place]));
+    check('live jam scores reach the host and rank the standings', live.some(([n, sc, pl]) => n === on && sc >= 2600 && pl === 1), live);
+    const mini = await text(H, '#mp-standings');
+    check('mini standings show points in a jam', /2,?600/.test(mini || ''), mini);
+    let fin = false;
+    for (let i = 0; i < 100 && !fin; i++) fin = (await sim(H, 4, 13)).fin;
+    fin = false;
+    for (let i = 0; i < 100 && !fin; i++) fin = (await sim(O, 4, 11)).fin;
+    for (const p of [A, B]) await wait(p, () => window.loamline.net.state.phase === 'results' && !!document.querySelector('.mp-results-window #mp-ov-table .mp-tr'), null, 60000);
+    const titleH = await text(H, '.mp-results-title');
+    check('jam results: the higher score wins although slower', (titleH || '').startsWith(`${on} wins`) && /pts/.test(titleH || ''), titleH);
+    check('jam results table has a Score column first', /Score/.test((await text(H, '.mp-results-window .mp-th')) || ''), await text(H, '.mp-results-window .mp-th'));
+    await shot(H, 'e2e-jam-results-' + (H === A ? 'A' : 'B'));
+    await H.click('[data-mp="to-lobby"]');
+    for (const p of [A, B]) await wait(p, () => window.loamline.net.state.phase === 'lobby' && window.loamline.mode === 'menu', null, 60000);
+    await H.click('[data-mp="mode"][data-m="race"]');
+    await wait(O, () => window.loamline.net.state.mode === 'race');
+  }
+
+  // ---- a rider joins mid-race and spectates ----
+  {
+    const H = (await st(A)).host ? A : B;
+    const O = H === A ? B : A;
+    const hn = H === A ? 'Alder' : 'Birch';
+    const oName = O === A ? 'Alder' : 'Birch';
+    const oBike = O === A ? 'enduro_170' : 'kicker_dj';
+    const roomCode = (await st(H)).code;
+    await O.click('[data-mp="leave"]');
+    await waitStatus(O, 'idle', 30000);
+    await wait(H, () => window.loamline.net.state.players.length === 1, null, 30000);
+    await H.click('[data-mp="start"]');
+    await wait(H, () => window.loamline.inNetRace && window.loamline.mode === 'riding' && window.loamline.net.raceClock() > 0.3, null, 120000);
+    await sim(H, 3, 12);
+    // Join by link while the race runs.
+    O.__expectLoad = true;
+    await O.goto(withQuery(O === A ? BASE_A : BASE_B, { room: roomCode }), { timeout: 180000 });
+    await prep(O, oName, oBike);
+    await O.click('#mp-join-btn');
+    await waitStatus(O, 'in_room', 60000);
+    const t0 = Date.now();
+    await wait(O, () => window.loamline.spectating && !!document.querySelector('.mp-spec-root'), null, 120000);
+    log('spectator view up after', Date.now() - t0, 'ms');
+    for (let i = 0; i < 4; i++) {
+      await sim(H, 2, 12);
+      await sleep(500);
+    }
+    const sp = await O.evaluate((hn) => {
+      const e = window.loamline;
+      const s = e.net.state;
+      const target = s.players.find((p) => p.id === e.spectateTargetId);
+      const r = e.debugRemotes().find((x) => x.name === hn);
+      const cam = e.view.camera.position;
+      return { mode: e.mode, spectating: e.spectating, late: s.spectating, world: e.world?.zoneId, zone: s.zoneId, target: target?.identity.name, remote: r, cam: { x: cam.x, y: cam.y, z: cam.z }, shellHidden: !!document.querySelector('.menu-shell.mp-shell-hidden'), hud: document.querySelector('.mp-spec-who')?.textContent?.trim() };
+    }, hn);
+    const hp = await H.evaluate(() => { const s = window.loamline.physics.state; return { x: s.x, y: s.y, z: s.z }; });
+    check('late joiner watches the race (menu mode, trail loaded, chase cam on the racer)', sp.spectating && sp.late && sp.mode === 'menu' && sp.world === sp.zone && sp.target === hn, sp);
+    check('spectator draws the racer near where they really are', !!sp.remote?.visible && Math.hypot(sp.remote.x - hp.x, sp.remote.z - hp.z) < 40, { remote: sp.remote, hp });
+    check('chase camera is close behind the watched rider', !!sp.remote && Math.hypot(sp.cam.x - sp.remote.x, sp.cam.z - sp.remote.z) < 25, { cam: sp.cam });
+    check('the menu steps aside while watching', sp.shellHidden);
+    const remotesOnHost = await H.evaluate(() => window.loamline.debugRemotes().map((r) => r.name));
+    check('a spectator sends no poses (the racer draws nobody)', remotesOnHost.length === 0, remotesOnHost);
+    await O.keyboard.press('ArrowRight');
+    await shot(O, 'e2e-spectate-' + (O === A ? 'A' : 'B'));
+    if (SHOTS) {
+      await O.setViewportSize({ width: 390, height: 844 });
+      await sleep(1500);
+      await shot(O, 'e2e-spectate-phone');
+      await O.setViewportSize({ width: 640, height: 360 });
+    }
+    let fin = false;
+    for (let i = 0; i < 100 && !fin; i++) fin = (await sim(H, 4, 13)).fin;
+    await wait(O, () => window.loamline.net.state.phase === 'results' && !window.loamline.spectating && !!document.querySelector('.mp-results-window'), null, 60000);
+    check('spectator view ends with the race: results panel', true);
+    const bikeBack = await O.evaluate(() => !document.querySelector('.menu-shell.mp-shell-hidden'));
+    check('menu is back after watching', bikeBack);
+    await H.click('[data-mp="to-lobby"]');
+    for (const p of [A, B]) await wait(p, () => window.loamline.net.state.phase === 'lobby' && window.loamline.mode === 'menu', null, 60000);
+  }
+
   await B.click('[data-mp="leave"]');
   await A.click('[data-mp="leave"]');
   await waitStatus(A, 'idle', 30000);

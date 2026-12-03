@@ -28,8 +28,21 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.mark('token', { label: 'Gull Table', lat: 0, up: 3.9, at: -11 });
       t.seg(24, { grade: -0.07 });
       t.checkpoint('Split 1');
-      t.seg(40, { grade: -0.07, sideSlope: -0.3 }); // exposed traverse
-      t.ledge(1.3, { grade: -0.02, buildLen: 9 }); // step-down
+      t.seg(22, { grade: -0.07, sideSlope: -0.3 }); // exposed traverse
+      // Step-down on the cliff side, or the roll round it.
+      t.split(16, {
+        hard: 'right',
+        grade: -0.04,
+        turn: -20,
+        entry: 16,
+        exit: 6,
+        sideSlope: 0,
+        names: { left: 'ROLL', right: 'STEP-DOWN' },
+        laneSurface: { left: 'grass' },
+        islandStyle: 'rocks',
+        right: (l) => l.seg(3).ledge(1.3, { buildLen: 9 }),
+        left: (l) => l.seg(16),
+      });
       t.seg(22, { grade: -0.17 });
       t.seg(32, { turn: -130, grade: -0.06, sideSlope: -0.15 });
       t.seg(12, { grade: -0.05, sideSlope: 0 });
@@ -106,9 +119,24 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.seg(24, { grade: -0.2 });
       t.seg(14, { grade: -0.04 });
       t.checkpoint('Split 2');
-      t.seg(28, { turn: -120, grade: -0.07, sideSlope: -0.18 });
-      t.rocks(20, 0.17, { grade: -0.11 });
-      t.seg(12, { grade: -0.05 });
+      t.seg(4, { grade: -0.07 });
+      // Rime garden on the inside of the bend, or the long way round the berm.
+      t.split(24, {
+        hard: 'right',
+        grade: -0.08,
+        turn: -120,
+        entry: 14,
+        exit: 10,
+        island: 3.2,
+        laneWidth: 3.2,
+        names: { left: 'BERM', right: 'ICE GARDEN' },
+        laneSurface: { right: 'rock' },
+        islandStyle: 'trees',
+        right: (l) => l.seg(1).rocks(22, 0.16),
+        left: (l) => l.seg(24),
+      });
+      t.rocks(12, 0.15, { grade: -0.1 });
+      t.seg(10, { grade: -0.05 });
       t.bridge(22, 1.8, { grade: -0.02, deck: 2.9, rampIn: 10, rampOut: 0 }); // ride off the end
       t.seg(22, { grade: -0.16 });
       t.seg(26, { turn: 95, grade: -0.07, sideSlope: 0.16 });

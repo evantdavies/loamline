@@ -510,7 +510,7 @@ function buildRibbon(
   const lipAt = (sRow: number): number => {
     let f = 0;
     for (const ft of trail.feats) {
-      if (ft.lipAt === undefined) continue;
+      if (ft.lipAt === undefined || ft.lane !== undefined) continue;
       const lip = ft.s0 + ft.lipAt;
       if (sRow <= lip + 0.05) f = Math.max(f, smoothstep(lip - 2.4, lip - 0.3, sRow));
     }
@@ -518,6 +518,18 @@ function buildRibbon(
   };
   const curvAt = (s: number): number => Math.abs(pts[clamp(Math.round(s / trail.ds), 0, pts.length - 1)].curv);
   const kSpan = Math.max(1, Math.round(5 / trail.ds));
+
+  // Ragged tread edge. Split corridors use the same formula so their tread mesh meets this one.
+  const edgeLat = (s: number, side: number, hw: number): number => {
+    const cellS = Math.floor(s / 1.25);
+    const j = valueNoise(s * 0.42 + side * 31.7, 5.5 + side) * 0.65 + hash2(cellS * 1.9, side * 3.3) * 0.35;
+    return side * (hw - 0.04 + 0.34 * j);
+  };
+  // Rows inside a split corridor: their tread is drawn by the split mesh instead.
+  const rowSplit = new Int16Array(nRows).fill(-1);
+  for (const sp of trail.splits) {
+    for (let r = 0; r < nRows; r++) if (rows[r] >= sp.s0 && rows[r] <= sp.end) rowSplit[r] = sp.index;
+  }
 
   for (let r = 0; r < nRows; r++) {
     const s = rows[r];
@@ -555,7 +567,7 @@ function buildRibbon(
         roots = f;
         continue;
       }
-      if (f.kind === 'rocks' || f.kind === 'mud' || f.kind === 'log') continue;
+      if (f.kind === 'rocks' || f.kind === 'mud' || f.kind === 'log' || f.lane !== undefined) continue;
       if (f.lipAt !== undefined && d <= f.lipAt + 0.05) continue;
       const d0 = Math.max(0, d - 0.4);
       const d1 = Math.min(f.len, d + 0.4);
@@ -578,8 +590,7 @@ function buildRibbon(
         const u = side * v;
         lat = hw * (u + line * (1 - u * u));
       } else if (kind === 1) {
-        const j = valueNoise(s * 0.42 + side * 31.7, 5.5 + side) * 0.65 + hash2(cellS * 1.9, side * 3.3) * 0.35;
-        lat = side * (hw - 0.04 + 0.34 * j);
+        lat = edgeLat(s, side, hw);
       } else if (kind === 2) {
         const j = valueNoise(s * 0.3 + 11, side * 9.1) * 0.6 + hash2(cellS * 0.77, side * 7.9 + 2) * 0.4;
         lat = side * (hw + 0.5 + 0.55 * j);
@@ -687,8 +698,8 @@ function buildRibbon(
   };
 
   const quads = (nRows - 1) * (cols - 1);
-  const pos = new Float32Array(quads * 18);
-  const col = new Float32Array(quads * 18);
+  let pos = new Float32Array(quads * 18);
+  let col = new Float32Array(quads * 18);
   const fc = new THREE.Color();
   let o = 0;
   const face = (a: number, b: number, c: number, r: number, zone: number): void => {
@@ -718,6 +729,7 @@ function buildRibbon(
       const c2 = a + cols;
       const d = c2 + 1;
       const zone = k >= mid ? k - mid : mid - 1 - k;
+      if (zone <= 4 && rowSplit[r] >= 0 && rowSplit[r] === rowSplit[r + 1]) continue;
       // Each triangle takes its along-trail character from the row that owns two of its corners.
       if ((r + k) & 1) {
         face(a, d, c2, r + 1, zone);
@@ -727,6 +739,20 @@ function buildRibbon(
         face(b, d, c2, r + 1, zone);
       }
     }
+  }
+  if (trail.splits.length) {
+    const extra = buildSplitTread(trail, theme, rows, rowData, rowSplit, sample, edgeLat, faceColor);
+    const p2 = new Float32Array(o + extra.pos.length);
+    p2.set(pos.subarray(0, o));
+    p2.set(extra.pos, o);
+    const c2 = new Float32Array(o + extra.col.length);
+    c2.set(col.subarray(0, o));
+    c2.set(extra.col, o);
+    pos = p2;
+    col = c2;
+  } else if (o < pos.length) {
+    pos = pos.slice(0, o);
+    col = col.slice(0, o);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -745,6 +771,153 @@ function buildRibbon(
   mesh.receiveShadow = true;
   mesh.matrixAutoUpdate = false;
   return mesh;
+}
+
+/**
+ * Tread for a split corridor: two lanes and the planted island between them, each lane with its own
+ * surface, lip scuffs and landing marks. The outermost columns use the main ribbon's ragged-edge
+ * formula, so the verge faces of the main ribbon meet this mesh exactly.
+ */
+function buildSplitTread(
+  trail: Trail,
+  theme: ZoneTheme,
+  rows: number[],
+  rowData: RibbonRow[],
+  rowSplit: Int16Array,
+  sample: (x: number, z: number) => TerrainSample,
+  edgeLat: (s: number, side: number, hw: number) => number,
+  faceColor: (R: RibbonRow, zone: number, x: number, y: number, z: number, lat: number, s: number, out: THREE.Color) => void
+): { pos: number[]; col: number[] } {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const pal = theme.palette;
+  const lightC = new THREE.Color(pal.dirtLight);
+  const darkC = new THREE.Color(pal.dirtDark);
+  const accentC = new THREE.Color(theme.accent);
+  // The hard lane is fresh-cut, pale and a touch warm; the safe lane is darker, worn-in loam.
+  const hardTint = lightC.clone().lerp(accentC, 0.22);
+  const islandTint = new THREE.Color(0x4f7a32);
+  const laneU = [0.9, 0.75, 0.58, 0.42, 0.27, 0.13, 0];
+  const out = new THREE.Color();
+  const turf = new THREE.Color();
+
+  for (const sp of trail.splits) {
+    const rs: number[] = [];
+    for (let r = 0; r < rows.length; r++) if (rowSplit[r] === sp.index) rs.push(r);
+    if (rs.length < 2) continue;
+    const laneFeats = trail.feats.filter((f) => f.split === sp.index);
+    const nC = laneU.length * 2 + 7;
+    const vx: number[] = [];
+    const vy: number[] = [];
+    const vz: number[] = [];
+    const vl: number[] = [];
+    const geo: { ih: number; hw: number; c: number; r: number }[] = [];
+    const laneRows: [RibbonRow, RibbonRow][] = [];
+
+    for (const r of rs) {
+      const s = rows[r];
+      const g = trail.splitGeom(sp, s);
+      geo.push(g);
+      const lats: number[] = [edgeLat(s, -1, g.hw)];
+      for (const u of laneU) lats.push(-(g.ih + (g.hw - g.ih) * u));
+      lats.push(-g.ih * 0.72, -g.ih * 0.36, 0, g.ih * 0.36, g.ih * 0.72);
+      for (let k = laneU.length - 1; k >= 0; k--) lats.push(g.ih + (g.hw - g.ih) * laneU[k]);
+      lats.push(edgeLat(s, 1, g.hw));
+      const pose = trail.poseAt(s);
+      for (const lat of lats) {
+        const x = pose.x + pose.rx * lat;
+        const z = pose.z + pose.rz * lat;
+        vx.push(x);
+        vy.push(sample(x, z).height);
+        vz.push(z);
+        vl.push(lat);
+      }
+
+      // Per-lane row character: surface, take-off scuff, landing darkening, roots.
+      const base = rowData[r];
+      const pair: RibbonRow[] = [];
+      for (const side of [-1, 1]) {
+        const lp = trail.poseAt(s, side * g.c);
+        const loc = trail.locate(lp.x, lp.z, 12);
+        const surf = loc ? trail.surfaceAt(loc) : base.surface;
+        let lip = 0;
+        let land = 0;
+        let roots: TrailFeature | null = null;
+        for (const f of laneFeats) {
+          if (f.lane !== side) continue;
+          const d = s - f.s0;
+          if (f.lipAt !== undefined) {
+            const lipS = f.s0 + f.lipAt;
+            if (s <= lipS + 0.05) lip = Math.max(lip, smoothstep(lipS - 2.4, lipS - 0.3, s));
+          }
+          if (d < 0 || d > f.len) continue;
+          if (f.kind === 'roots') {
+            roots = f;
+            continue;
+          }
+          if (f.kind === 'rocks' || f.kind === 'mud' || f.kind === 'log') continue;
+          if (f.lipAt !== undefined && d <= f.lipAt + 0.05) continue;
+          const d0 = Math.max(0, d - 0.4);
+          const d1 = Math.min(f.len, d + 0.4);
+          if (d1 - d0 < 0.1) continue;
+          const fall = (f.height(d0, side * g.c, lp.x, lp.z) - f.height(d1, side * g.c, lp.x, lp.z)) / (d1 - d0);
+          land = Math.max(land, smoothstep(0.05, 0.28, fall) * (f.kind === 'rollers' ? 0.5 : 1));
+        }
+        pair.push({ s, surface: surf === 'grass' && g.r < 0.3 ? base.surface : surf, lip, land, damp: base.damp * 0.6, brake: 0, roots });
+      }
+      laneRows.push([pair[0], pair[1]]);
+    }
+
+    const hardSide = sp.hard === 'left' ? -1 : 1;
+    const face = (a: number, b: number, c: number, ri: number): void => {
+      const cx = (vx[a] + vx[b] + vx[c]) / 3;
+      const cy = (vy[a] + vy[b] + vy[c]) / 3;
+      const cz = (vz[a] + vz[b] + vz[c]) / 3;
+      const lat = (vl[a] + vl[b] + vl[c]) / 3;
+      const s = rows[rs[ri]];
+      const g = geo[ri];
+      if (g.ih > 0.3 && Math.abs(lat) < g.ih - 0.12) {
+        // Planted island: natural ground, a little lusher than the hillside around it.
+        faceColor(rowData[rs[ri]], 7, cx, cy, cz, lat, s, out);
+        out.lerp(islandTint, 0.18).multiplyScalar(0.92);
+      } else {
+        const side = lat < 0 ? -1 : 1;
+        const half = Math.max(0.3, (g.hw - g.ih) / 2);
+        const rel = Math.abs(lat - side * g.c) / half;
+        const zone = rel < 0.22 ? 0 : rel < 0.45 ? 1 : rel < 0.68 ? 2 : rel < 0.88 ? 3 : 4;
+        const R = laneRows[ri][side < 0 ? 0 : 1];
+        faceColor(R, zone, cx, cy, cz, lat, s, out);
+        if (R.surface === 'grass') {
+          // Worn grass roll-around: flattened turf with a dirt rut down the middle.
+          faceColor(R, 7, cx, cy, cz, lat, s, turf);
+          out.lerp(turf, zone <= 1 ? 0.35 : 0.7);
+        }
+        const w = smoothstep(0.15, 0.6, g.r);
+        if (side === hardSide) out.lerp(hardTint, 0.3 * w);
+        else out.lerp(darkC, 0.16 * w);
+      }
+      for (const v of [a, b, c]) {
+        pos.push(vx[v], vy[v], vz[v]);
+        col.push(out.r, out.g, out.b);
+      }
+    };
+    for (let ri = 0; ri < rs.length - 1; ri++) {
+      for (let k = 0; k < nC - 1; k++) {
+        const a = ri * nC + k;
+        const b = a + 1;
+        const c2 = a + nC;
+        const d = c2 + 1;
+        if ((ri + k) & 1) {
+          face(a, d, c2, ri + 1);
+          face(a, b, d, ri);
+        } else {
+          face(a, b, c2, ri);
+          face(b, d, c2, ri + 1);
+        }
+      }
+    }
+  }
+  return { pos, col };
 }
 
 function buildFarTerrain(

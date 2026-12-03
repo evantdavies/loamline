@@ -8,12 +8,24 @@
  */
 import { BikeUpgrades, LiveryConfig, ZoneId } from '../types';
 
-export const NET_PROTOCOL = 1;
+/**
+ * Wire protocol version. Peers on different versions refuse each other politely ("everyone needs to
+ * reload"). 2: game modes, elimination series, load-wait before the countdown, reactions, live scores.
+ */
+export const NET_PROTOCOL = 2;
 export const MAX_RIDERS = 8;
 /** Pose broadcasts per second while racing. */
 export const POSE_HZ = 15;
 
 export type PeerId = string;
+
+/** race: first to the finish. jam: highest trick score. elim: rounds, slowest rider out each round. */
+export type GameMode = 'race' | 'jam' | 'elim';
+export const GAME_MODES: readonly GameMode[] = ['race', 'jam', 'elim'];
+
+/** bell: rung while riding (heard nearby, positional). The rest are quick emotes for the lobby and results. */
+export type ReactionKind = 'bell' | 'hi' | 'gg' | 'go';
+export const EMOTES: readonly ReactionKind[] = ['hi', 'gg', 'go'];
 
 // =====================================================================================
 // Transport: moves JSON values between the peers in a room. Knows nothing about the game.
@@ -92,6 +104,23 @@ export interface RoomPlayer {
   /** Live standing among racers, 1 = leading. 0 when not racing. Finishers rank by time, the rest by progress. */
   place: number;
   pingMs: number;
+  /** Elimination: the round this rider was knocked out in (>= 1), 0 while still in, -1 not in this series. */
+  outRound: number;
+  /** In the current race: the trail has finished loading on this rider's device (or they don't report it). */
+  loaded: boolean;
+}
+
+/** An elimination series (game mode 'elim'). */
+export interface SeriesState {
+  /** Current (or just finished) round, from 1. */
+  round: number;
+  /** Seconds until the next round is called (intermission after a round), else null. */
+  nextIn: number | null;
+  /** One rider left (or nobody): the series is over. */
+  done: boolean;
+  winnerId: PeerId | null;
+  /** Riders knocked out at the end of the round that just closed. */
+  lastOut: PeerId[];
 }
 
 export interface SessionState {
@@ -112,6 +141,15 @@ export interface SessionState {
   /** Seconds until the race is closed, once somebody has finished; otherwise null. */
   raceEndsIn: number | null;
   transport: 'p2p' | 'relay' | 'local' | null;
+  /** Game mode the host picked (applies to the next race; the running race keeps its own). */
+  mode: GameMode;
+  /** Elimination series in progress or just finished; null otherwise. */
+  series: SeriesState | null;
+  /**
+   * A race has been called and the countdown is held until every racer's trail has loaded (or a cap
+   * runs out). Null once GO is set, and outside a race.
+   */
+  loading: { loaded: number; total: number; endsIn: number } | null;
 }
 
 export type SessionEvent =
@@ -128,7 +166,9 @@ export type SessionEvent =
   /** The race is closed. `state.players` holds the final standings. */
   | { type: 'results'; raceId: number }
   /** The host sent everyone back to the lobby. */
-  | { type: 'lobby' };
+  | { type: 'lobby' }
+  /** A bell or emote from a rider (including the local one). Validated and rate-limited. */
+  | { type: 'reaction'; player: RoomPlayer; kind: ReactionKind };
 
 export interface NetSessionApi {
   /** Current state. Treat as read-only. A new object is not guaranteed on change: use `subscribe`. */
@@ -147,10 +187,22 @@ export interface NetSessionApi {
   /** Tell the room the local rider's name / bike changed. */
   setIdentity(identity: RiderIdentity): void;
   setReady(ready: boolean): void;
+  /**
+   * This client will call `reportLoaded()` once the trail is built after each `countdown` event, so
+   * the host may hold the 3-2-1 for it. Clients that never load a trail (tests, tools) leave it off.
+   */
+  expectLoadReports(on: boolean): void;
+  /** Ring the bell / send an emote. Returns false when not allowed right now or rate-limited. */
+  react(kind: ReactionKind): boolean;
 
   // ---- host only; ignored for everyone else ----
   setZone(zoneId: ZoneId): void;
-  /** Call a race on the current trail with everyone in the room. */
+  /** Lobby (or results) only. */
+  setMode(mode: GameMode): void;
+  /**
+   * Call a race on the current trail with everyone in the room. In elimination mode: starts a new
+   * series from the lobby (or after one has ended), or calls the next round straight away.
+   */
   startRace(): void;
   /** Close the running race now and show results. */
   endRace(): void;
@@ -159,8 +211,13 @@ export interface NetSessionApi {
   // ---- during a race ----
   /** Seconds since GO on the shared clock. Negative during the countdown. NaN when there is no race. */
   raceClock(): number;
-  /** Broadcast the local rider's pose. Call as often as you like: it is throttled to POSE_HZ. */
-  sendPose(pose: number[], progress: number): void;
+  /**
+   * Broadcast the local rider's pose. Call as often as you like: it is throttled to POSE_HZ.
+   * `score` is the live run score (shown in Trick Jam standings).
+   */
+  sendPose(pose: number[], progress: number, score?: number): void;
+  /** The trail for the current race has loaded on this device (see `expectLoadReports`). */
+  reportLoaded(): void;
   reportFinish(time: number, score: number): void;
   /** The local player gives up on this race but stays in the room. */
   retire(): void;
@@ -202,5 +259,8 @@ export function createInitialSessionState(): SessionState {
     spectating: false,
     raceEndsIn: null,
     transport: null,
+    mode: 'race',
+    series: null,
+    loading: null,
   };
 }

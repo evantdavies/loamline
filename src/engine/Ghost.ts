@@ -1,63 +1,244 @@
 import * as THREE from 'three';
 import { BikeModel } from '../bike/BikeModel';
+import { freeRivalSpace } from '../share/rivals';
+import { isSampleArray, resampleFrames, STRIDE } from '../share/frames';
 import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig, ReplayFrame, ZoneId } from '../types';
 
 const KEY = 'loamline_ghosts_v1';
-const STRIDE = 7;
+const GEN_PREFIX = 'gen:';
+
+/** Who rode the stored best run, so it can be shared as a link with the right bike and paint. */
+export interface GhostMeta {
+  name?: string;
+  bikeId: string;
+  upgrades: BikeUpgrades;
+  livery: LiveryConfig;
+  score: number;
+  /** ms since epoch */
+  date: number;
+}
 
 export interface GhostData {
   time: number;
-  /** Flat samples at 10 Hz: x, y, z, yaw, pitch, roll, flags (1 grounded, 2 rear pivot, 4 front pivot). */
+  /** Samples per second (default 10). */
+  hz?: number;
+  /** Flat samples: x, y, z, yaw, pitch, roll, flags (1 grounded, 2 rear pivot, 4 front pivot). */
   f: number[];
+  meta?: GhostMeta;
+  /** Layout signature of the trail it was recorded on (Trail.signature()). Missing = old ghost. */
+  sig?: string;
+  /** When it was saved (ms); generated-trail ghosts are dropped oldest first when space runs out. */
+  at?: number;
 }
 
 type GhostStore = Partial<Record<ZoneId, GhostData>>;
 
+/**
+ * Hooks the game supplies (GhostShareUI sets them): the current layout signature of a trail when it
+ * is built, which generated trails to keep ghosts for, and what to do when a ghost is stale.
+ */
+export interface GhostStoreConfig {
+  /** Signature of the trail as built right now, or null when it is not built. */
+  signature?: (zoneId: ZoneId) => string | null;
+  /** Generated-trail ids whose records are kept (the recent list); other `gen:` ghosts are pruned. */
+  keepGen?: () => Iterable<string>;
+  /** A stored ghost was recorded on a different layout and has been dropped. */
+  onStale?: (zoneId: ZoneId) => void;
+}
+
+let config: GhostStoreConfig = {};
+
+export function configureGhostStore(c: GhostStoreConfig): void {
+  config = { ...config, ...c };
+}
+
+/** Read and validate the own-ghost store; anything malformed is dropped, never trusted. */
 function readStore(): GhostStore {
+  let raw: unknown;
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '{}') as GhostStore;
+    raw = JSON.parse(localStorage.getItem(KEY) ?? '{}');
   } catch {
     return {};
   }
+  const out: GhostStore = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue;
+    const g = v as Partial<GhostData>;
+    if (typeof g.time !== 'number' || !Number.isFinite(g.time) || g.time <= 0 || !isSampleArray(g.f)) continue;
+    const hz = typeof g.hz === 'number' && Number.isInteger(g.hz) && g.hz >= 1 && g.hz <= 20 ? g.hz : 10;
+    out[k as ZoneId] = {
+      time: g.time,
+      hz,
+      f: g.f,
+      meta: g.meta && typeof g.meta === 'object' ? g.meta : undefined,
+      sig: typeof g.sig === 'string' && g.sig.length <= 16 ? g.sig : undefined,
+      at: typeof g.at === 'number' && Number.isFinite(g.at) ? g.at : 0,
+    };
+  }
+  return out;
+}
+
+function keepSet(): Set<string> | null {
+  if (!config.keepGen) return null;
+  try {
+    return new Set(config.keepGen());
+  } catch {
+    return null;
+  }
+}
+
+/** Remove generated-trail ghosts not in `keep`; built-in trails are never touched. Returns how many went. */
+function pruneStore(store: GhostStore, keep: Set<string>, protect?: string): number {
+  let n = 0;
+  for (const k of Object.keys(store)) {
+    if (k.startsWith(GEN_PREFIX) && k !== protect && !keep.has(k)) {
+      delete store[k as ZoneId];
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Drop the oldest generated-trail ghost (never `protect`, never a built-in trail). */
+function dropOldestGen(store: GhostStore, protect?: string): boolean {
+  let victim: string | null = null;
+  let oldest = Infinity;
+  for (const [k, g] of Object.entries(store)) {
+    if (!k.startsWith(GEN_PREFIX) || k === protect || !g) continue;
+    const at = g.at ?? 0;
+    if (at < oldest) {
+      oldest = at;
+      victim = k;
+    }
+  }
+  if (victim === null) return false;
+  delete store[victim as ZoneId];
+  return true;
+}
+
+/**
+ * Write the store. If storage is full: first old generated-trail ghosts go (oldest first, never the
+ * one being saved, never a built-in trail's), then received rival ghosts. The profile is never touched.
+ */
+function writeStore(store: GhostStore, protect?: string): boolean {
+  for (let tries = 0; tries < 80; tries++) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(store));
+      return true;
+    } catch {
+      if (dropOldestGen(store, protect)) continue;
+      if (!freeRivalSpace()) return false;
+    }
+  }
+  return false;
+}
+
+/** Prune own-best ghosts of generated trails that are no longer in the recent list. */
+export function pruneGenGhosts(keep?: Iterable<string>): number {
+  const set = keep ? new Set(keep) : keepSet();
+  if (!set) return 0;
+  const store = readStore();
+  const n = pruneStore(store, set);
+  if (n) writeStore(store);
+  return n;
 }
 
 export function saveGhost(zoneId: ZoneId, time: number, frames: ReplayFrame[]): void {
-  const f: number[] = [];
   const r2 = (v: number): number => Math.round(v * 100) / 100;
   // Resample on an exact 0.1 s grid: playback assumes sample i is at i / 10 seconds.
-  const flags = (fr: ReplayFrame): number => (fr.gnd ? 1 : 0) | (fr.pm === 1 ? 2 : 0) | (fr.pm === 2 ? 4 : 0);
-  const end = frames.length ? frames[frames.length - 1].t : -1;
-  let j = 0;
-  for (let k = 0; k * 0.1 <= end; k++) {
-    const t = k * 0.1;
-    while (j + 1 < frames.length && frames[j + 1].t <= t) j++;
-    const n = frames[Math.min(j + 1, frames.length - 1)];
-    const fr = n.t - t < t - frames[j].t ? n : frames[j];
-    f.push(r2(fr.x), r2(fr.y), r2(fr.z), r2(fr.yaw), r2(fr.pitch), r2(fr.roll), flags(fr));
-  }
+  const f = resampleFrames(frames, 10).map(r2);
+  if (f.length < STRIDE * 2) return;
   const store = readStore();
-  store[zoneId] = { time, f };
+  let sig: string | undefined;
   try {
-    localStorage.setItem(KEY, JSON.stringify(store));
+    sig = config.signature?.(zoneId) ?? undefined;
   } catch {
-    // Storage full: a ghost is a nice-to-have, drop it quietly.
+    sig = undefined;
   }
+  store[zoneId] = { time, hz: 10, f, sig, at: Date.now() };
+  const keep = keepSet();
+  if (keep) pruneStore(store, keep, zoneId);
+  // Storage full even after making room: a ghost is a nice-to-have, drop it quietly.
+  writeStore(store, zoneId);
 }
 
-/** A translucent copy of the rider replaying the player's best run on this trail. */
+/** Your stored best-run ghost on a trail, or null. */
+export function loadOwnGhost(zoneId: ZoneId): GhostData | null {
+  return readStore()[zoneId] ?? null;
+}
+
+/** Remove a stored own-best ghost (the best time in the profile is not affected). */
+export function dropOwnGhost(zoneId: ZoneId): void {
+  const store = readStore();
+  if (!store[zoneId]) return;
+  delete store[zoneId];
+  writeStore(store);
+}
+
+/**
+ * The stored ghost for a trail if it was recorded on the layout built now. A ghost from another
+ * layout (or from before signatures existed) is dropped quietly and `onStale` is told.
+ * When the trail is not built (no signature available) the stored ghost is returned unchecked.
+ */
+export function loadMatchingGhost(zoneId: ZoneId, currentSig: string | null): GhostData | null {
+  const g = readStore()[zoneId] ?? null;
+  if (!g || currentSig === null) return g;
+  if (g.sig === currentSig) return g;
+  dropOwnGhost(zoneId);
+  try {
+    config.onStale?.(zoneId);
+  } catch {
+    // a failing hook must not stop the ride
+  }
+  return null;
+}
+
+/** Remember who rode the stored best run (called right after saveGhost on a new best). */
+export function annotateOwnGhost(zoneId: ZoneId, time: number, meta: GhostMeta, sig?: string): void {
+  const store = readStore();
+  const g = store[zoneId];
+  if (!g || Math.abs(g.time - time) > 0.005) return;
+  g.meta = meta;
+  if (sig && !g.sig) g.sig = sig;
+  writeStore(store, zoneId);
+}
+
+export interface GhostStyle {
+  /** 'own' = the pale best-run ghost; 'rival' = the rider's own bike and paint, tinted, with a name tag. */
+  kind: 'own' | 'rival';
+  /** Rival tint (hex). */
+  tint?: number;
+  /** Rival name tag text. */
+  label?: string;
+}
+
+const TAG_W = 256;
+const TAG_H = 64;
+const TAG_HEIGHT = 2.15;
+
+/** A translucent copy of a rider replaying a stored run on this trail. */
 export class Ghost {
   public model: BikeModel;
+  /** Name tag (rival ghosts only): add it to the scene beside `model.root`. */
+  public tag: THREE.Sprite | null = null;
   private data: GhostData | null = null;
   private state: BikePhysicsState;
   private material = new THREE.MeshBasicMaterial({ color: 0xdff3ff, transparent: true, opacity: 0.3, depthWrite: false });
+  private rivalMats: THREE.Material[] = [];
+  private style: GhostStyle;
+  private tagTex: THREE.CanvasTexture | null = null;
   private prevX = 0;
   private prevZ = 0;
+  private _v = new THREE.Vector3();
 
-  constructor(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig, template: BikePhysicsState) {
+  constructor(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig, template: BikePhysicsState, style: GhostStyle = { kind: 'own' }) {
+    this.style = style;
     this.model = new BikeModel(spec, upgrades, livery);
     this.state = { ...template };
     this.skin();
     this.model.root.visible = false;
+    if (style.kind === 'rival' && style.label) this.makeTag(style.label, livery.accentColor);
   }
 
   public rebuild(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig): void {
@@ -66,6 +247,10 @@ export class Ghost {
   }
 
   private skin(): void {
+    if (this.style.kind === 'rival') {
+      this.skinRival();
+      return;
+    }
     this.model.root.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
@@ -76,26 +261,123 @@ export class Ghost {
     });
   }
 
+  /** Keep the rider's own bike and paint, see-through and tinted so it never reads as a real rider. */
+  private skinRival(): void {
+    const mats = new Set<THREE.Material>();
+    this.model.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.renderOrder = 6;
+      const list = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of list) if (mat.colorWrite !== false) mats.add(mat);
+    });
+    const tint = new THREE.Color(this.style.tint ?? 0xffa23a);
+    for (const mat of mats) {
+      mat.transparent = true;
+      mat.depthWrite = false;
+      mat.opacity = 0.5;
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.color) std.color.lerp(tint, 0.25);
+      if (std.emissive) {
+        std.emissive.copy(tint);
+        std.emissiveIntensity = 0.32;
+      }
+      mat.needsUpdate = true;
+    }
+    this.rivalMats = [...mats];
+  }
+
+  private makeTag(label: string, accent: string): void {
+    if (typeof document === 'undefined') return;
+    const canvas = document.createElement('canvas');
+    canvas.width = TAG_W;
+    canvas.height = TAG_H;
+    const g = canvas.getContext('2d');
+    if (!g) return;
+    g.font = '700 32px system-ui, -apple-system, "Segoe UI", sans-serif';
+    const tw = Math.min(TAG_W - 52, g.measureText(label).width);
+    const w = tw + 48;
+    const x0 = (TAG_W - w) / 2;
+    const y0 = 8;
+    const h = 46;
+    const box = (x: number, y: number, bw: number, bh: number, r: number): void => {
+      g.beginPath();
+      if (typeof g.roundRect === 'function') g.roundRect(x, y, bw, bh, r);
+      else g.rect(x, y, bw, bh);
+      g.fill();
+    };
+    const tint = '#' + new THREE.Color(this.style.tint ?? 0xffa23a).getHexString();
+    g.fillStyle = 'rgba(12, 16, 22, 0.72)';
+    box(x0, y0, w, h, 23);
+    g.strokeStyle = tint;
+    g.lineWidth = 3;
+    g.beginPath();
+    if (typeof g.roundRect === 'function') g.roundRect(x0 + 1.5, y0 + 1.5, w - 3, h - 3, 22);
+    else g.rect(x0 + 1.5, y0 + 1.5, w - 3, h - 3);
+    g.stroke();
+    // A small ghost-dot in the rider's accent colour.
+    g.fillStyle = /^#[0-9a-fA-F]{6}$/.test(accent) ? accent : tint;
+    g.beginPath();
+    g.arc(x0 + 20, y0 + h / 2, 7, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#f8fafc';
+    g.textBaseline = 'middle';
+    g.textAlign = 'left';
+    g.fillText(label, x0 + 34, y0 + h / 2 + 1, TAG_W - 52);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, fog: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 20;
+    sprite.center.set(0.5, 0);
+    sprite.visible = false;
+    this.tag = sprite;
+    this.tagTex = tex;
+  }
+
   public load(zoneId: ZoneId): void {
-    this.data = readStore()[zoneId] ?? null;
+    let sig: string | null = null;
+    try {
+      sig = config.signature?.(zoneId) ?? null;
+    } catch {
+      sig = null;
+    }
+    this.data = loadMatchingGhost(zoneId, sig);
     this.model.root.visible = false;
+  }
+
+  /** Race against a given run instead of the stored best (rival ghosts). */
+  public setData(data: GhostData | null): void {
+    this.data = data && isSampleArray(data.f) ? data : null;
+    this.hide();
   }
 
   public get bestTime(): number | null {
     return this.data ? this.data.time : null;
   }
 
-  /** Pose the ghost at run time `t`; fades out when it would block the player's view. */
-  public update(t: number, dt: number, active: boolean, playerX: number, playerZ: number): void {
+  public hide(): void {
+    this.model.root.visible = false;
+    if (this.tag) this.tag.visible = false;
+  }
+
+  /**
+   * Pose the ghost at run time `t`; fades out when it would block the player's view.
+   * `camera` is only needed to size the name tag of a rival ghost.
+   */
+  public update(t: number, dt: number, active: boolean, playerX: number, playerZ: number, camera?: THREE.PerspectiveCamera): void {
     const d = this.data;
     if (!d || !active) {
-      this.model.root.visible = false;
+      this.hide();
       return;
     }
     const n = d.f.length / STRIDE;
-    const ft = t * 10;
+    const ft = t * (d.hz ?? 10);
     if (ft >= n - 1) {
-      this.model.root.visible = false;
+      this.hide();
       return;
     }
     const i = Math.max(0, Math.floor(ft));
@@ -137,11 +419,43 @@ export class Ghost {
 
     const dist = Math.hypot(s.x - playerX, s.z - playerZ);
     const fade = Math.max(0, Math.min(1, (dist - 2.5) / 5));
-    this.material.opacity = 0.34 * fade;
+    if (this.style.kind === 'rival') {
+      for (const m of this.rivalMats) m.opacity = 0.5 * fade;
+    } else {
+      this.material.opacity = 0.34 * fade;
+    }
     this.model.root.visible = fade > 0.02;
     if (this.model.root.visible) {
       this.model.applyPhysicsState(s);
       (this.model as unknown as { update?: (dt: number) => void }).update?.(dt);
     }
+
+    const tag = this.tag;
+    if (tag) {
+      tag.visible = this.model.root.visible && fade > 0.3;
+      if (tag.visible) {
+        tag.position.set(s.x, s.y + TAG_HEIGHT, s.z);
+        let h = 0.5;
+        if (camera) {
+          const camDist = this._v.set(s.x, s.y + 1, s.z).distanceTo(camera.position);
+          const viewH = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+          h = Math.max(0.34, Math.min(30, camDist * viewH * 0.042));
+        }
+        tag.scale.set(h * 4, h, 1);
+        (tag.material as THREE.SpriteMaterial).opacity = Math.min(1, fade);
+      }
+    }
+  }
+
+  public dispose(): void {
+    this.hide();
+    this.model.root.removeFromParent();
+    this.model.dispose();
+    this.material.dispose();
+    if (this.tag) {
+      this.tag.removeFromParent();
+      (this.tag.material as THREE.SpriteMaterial).dispose();
+    }
+    this.tagTex?.dispose();
   }
 }

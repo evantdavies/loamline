@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SoundEngine } from '../audio/SoundEngine';
+import { GameMusic } from '../audio/Music';
 import { BikeModel } from '../bike/BikeModel';
 import { getBikeById, getEffectiveBikeSpec } from '../data/bikes';
 import {
@@ -11,13 +12,15 @@ import {
   saveProfile,
   saveReplay,
 } from '../data/storage';
-import { getZoneMeta, ZONES } from '../data/zones';
+import { getZoneMeta, isZoneId } from '../data/zones';
 import { ParticleSystem } from '../effects/ParticleSystem';
 import { InputManager } from '../input/InputManager';
 import { NetSession } from '../net/NetSession';
 import { createTransport } from '../net/transports';
 import { packPose, RemoteRiderInfo, RemoteRiders } from '../net/RemoteRiders';
 import { MAX_RIDERS, NetSessionApi, RiderIdentity, SessionEvent } from '../net/types';
+import { BellSound, bellMix } from '../net/BellSound';
+import { chooseTarget, cycleTarget, SpectatorCam } from '../net/Spectator';
 import { BikePhysics } from '../physics/BikePhysics';
 import { interpolateReplayFrame, ReplayRecorder } from '../replay/ReplaySystem';
 import {
@@ -34,7 +37,12 @@ import {
 } from '../types';
 import { buildWorld } from '../world/WorldBuilder';
 import { WorldData } from '../world/ZoneStructures';
-import { Ghost, saveGhost } from './Ghost';
+import { EngineEvents } from './EngineEvents';
+import { LineTracker } from '../world/LineTracker';
+import { laneHint } from '../world/LineHints';
+import type { LanePref } from '../world/Trail';
+import { Tutorial } from '../tutorial/Tutorial';
+import { Ghost, loadOwnGhost, saveGhost } from './Ghost';
 import { PostFx } from './PostFx';
 import { Sky } from './Sky';
 
@@ -81,9 +89,15 @@ export class GameEngine {
 
   public input: InputManager;
   public sound: SoundEngine;
+  /** Adaptive soundtrack (src/audio/Music.ts). */
+  public music: GameMusic;
   public physics: BikePhysics;
   /** Multiplayer room session. Idle unless the player has created or joined a room. */
   public net: NetSessionApi = new NetSession({ transportFactory: createTransport });
+  /** What happens on the bike, for feature modules. See EngineEvents.ts. */
+  public readonly events = new EngineEvents();
+  /** Skills-park lessons (src/tutorial/Tutorial.ts). */
+  public readonly tutorial: Tutorial;
   public world: WorldData | null = null;
   public currentZoneId: ZoneId = 'honey_run';
   public runStats: RunStats;
@@ -181,6 +195,7 @@ export class GameEngine {
     this.input.setTiltEnabled(this.profile.settings.tiltSteering);
     this.sound = new SoundEngine();
     this.sound.setVolume(this.profile.settings.volume);
+    this.music = new GameMusic(this);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
@@ -259,6 +274,7 @@ export class GameEngine {
     this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
 
     this.runStats = this.createEmptyRunStats('honey_run');
+    this.tutorial = new Tutorial(this, saveProfile);
 
     this.loadZoneWorld('honey_run');
     this.positionBikeAtSpawn();
@@ -271,6 +287,33 @@ export class GameEngine {
 
     this.lastFrameTime = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  /** Rendering internals for feature modules that draw or move the camera (photo mode, spectating, clips). */
+  public get view(): { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; canvas: HTMLCanvasElement; post: PostFx } {
+    return { renderer: this.renderer, scene: this.scene, camera: this.camera, canvas: this.canvas, post: this.post };
+  }
+
+  /**
+   * Photo mode / clip export (src/ui/CaptureUI.ts). 'photo': the frame skips the mode update (sim,
+   * replay clock, camera), particles and world time, and the capture code drives the camera.
+   * 'clip': everything runs, only the automatic quality step-down is held (it would resize the canvas).
+   */
+  public captureHold: false | 'photo' | 'clip' = false;
+  /** Photo mode: the recorded frames to scrub (the replay being watched, or this run so far). */
+  public getCaptureFrames(): SavedReplay['frames'] {
+    return this.mode === 'replay' ? (this.activeReplay?.frames ?? []) : this.recorder.getFrames();
+  }
+  /** Photo mode: pose the bike model from recorded frames at time t, or (frames null) back on the live run. */
+  public poseBikeAt(frames: SavedReplay['frames'] | null, t: number): BikePhysicsState {
+    if (frames) interpolateReplayFrame(frames, t, this.replayState);
+    if (frames) this.bikeModel.applyPhysicsState(this.replayState);
+    else if (this.mode === 'riding') this.applyToModel(this.physics.state);
+    return this.replayState;
+  }
+  /** Photo mode: the bike + rider model (rider visibility, helmet-cam head). */
+  public get captureBike(): BikeModel {
+    return this.bikeModel;
   }
 
   private createEmptyRunStats(zoneId: ZoneId): RunStats {
@@ -321,7 +364,7 @@ export class GameEngine {
   /** Other racers' bikes. Created in the constructor (after the scene). */
   private remotes!: RemoteRiders;
   /** The multiplayer race the engine is riding, or null (solo play, menus, spectating). */
-  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean } | null = null;
+  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean; loadedSent: boolean } | null = null;
   /** Shared race clock as this rider sees it: max(own sim time, session clock). Drives the timer. */
   private mpClock = 0;
   private mpProgress = 0;
@@ -341,6 +384,12 @@ export class GameEngine {
     }
     this.remotes?.clearNet();
     this.net = session;
+    // This client builds the trail when a race is called and says when it's done (the host holds GO).
+    try {
+      session.expectLoadReports?.(true);
+    } catch (err) {
+      console.error('net expectLoadReports', err);
+    }
     this.netUnsub = [
       session.subscribe(() => {
         this.handleNetState();
@@ -368,6 +417,9 @@ export class GameEngine {
         case 'player_left':
           this.remotes.remove(e.player.id);
           break;
+        case 'reaction':
+          if (e.kind === 'bell') this.hearBell(e.player.id, e.player.self);
+          break;
       }
     } catch (err) {
       console.error('net event', e.type, err);
@@ -394,7 +446,7 @@ export class GameEngine {
   }
 
   private handleNetPose(peer: string, pose: number[]): void {
-    if (!this.mpRace || !this.remotes) return;
+    if ((!this.mpRace && !this.specOn) || !this.remotes) return;
     const p = this.net.state.players.find((q) => q.id === peer);
     if (!p || p.self || p.left || p.retired) return;
     this.remotes.receive(peer, pose, p.identity);
@@ -413,7 +465,7 @@ export class GameEngine {
 
   /** Line up for race `raceId` on `zoneId`, grid slot `slot`. Also used for a rematch mid-ride. */
   private beginNetRace(zoneId: ZoneId, raceId: number, slot: number): void {
-    if (!ZONES.some((z) => z.id === zoneId)) return;
+    if (!isZoneId(zoneId)) return;
     // Called away from the garage: tell the room about the bike / paint picked there (openMenu would).
     if (this.mode === 'garage') {
       try {
@@ -423,9 +475,11 @@ export class GameEngine {
       }
     }
     const sl = Number.isFinite(slot) ? Math.max(0, Math.min(MAX_RIDERS - 1, Math.floor(slot))) : 0;
-    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false };
+    if (this.specOn) this.stopSpectating(false);
+    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false, loadedSent: false };
     const rc = this.net.raceClock();
-    this.mpClock = Number.isFinite(rc) ? Math.min(0, rc) : -5;
+    // No GO yet while the host waits for everyone to load: run the pose clock from well before it.
+    this.mpClock = Number.isFinite(rc) ? Math.min(0, rc) : -60;
     this.mpProgress = 0;
     this.remotes.resetBuffers();
     window.clearTimeout(this.pendingStart); // a stale deferred load must not land after this one
@@ -498,6 +552,21 @@ export class GameEngine {
     this.poseEpoch++;
     this.applyToModel(this.physics.state);
     this.camInitialized = false;
+    const race = this.mpRace;
+    if (!race.loadedSent) {
+      // Trail built and the rider on the grid: tell the host once a couple of frames have drawn
+      // (the first one compiles the shaders), so the 3-2-1 starts when everyone can see it.
+      race.loadedSent = true;
+      const report = (): void => {
+        if (this.mpRace !== race) return;
+        try {
+          this.net.reportLoaded();
+        } catch (err) {
+          console.error('net reportLoaded', err);
+        }
+      };
+      requestAnimationFrame(() => requestAnimationFrame(report));
+    }
   }
 
   /** Metres along the trail for the standings (the finish distance once finished). */
@@ -530,6 +599,140 @@ export class GameEngine {
       console.error('net reportFinish', err);
     }
     this.callbacks.onRunFinished({ ...rs }, false, this.runCoinsEarned);
+    this.events.emit({ type: 'finish', stats: { ...rs }, newRecord: false, race: true });
+  }
+
+  // ---- spectating: watching a race from the menu (late joiners, knocked out, retired, finished) ----
+  private specOn = false;
+  private specCam = new SpectatorCam();
+  private specTarget: string | null = null;
+  private specPicked = false;
+  private specPad: boolean[] = [];
+  private bellSnd: BellSound | null = null;
+
+  /** True while the menu is showing the running race through a chase camera on another rider. */
+  public get spectating(): boolean {
+    return this.specOn;
+  }
+
+  /** The rider being watched (null while there is nobody to watch yet). */
+  public get spectateTargetId(): string | null {
+    return this.specOn ? this.specTarget : null;
+  }
+
+  /** Watch the next (+1) or previous (-1) rider in the standings. */
+  public spectateCycle(step: number): void {
+    if (!this.specOn) return;
+    const next = cycleTarget(this.net.state.players, this.specTarget, step < 0 ? -1 : 1);
+    if (next) this.spectatePick(next);
+  }
+
+  public spectatePick(id: string): void {
+    if (!this.specOn || id === this.specTarget) return;
+    if (!this.net.state.players.some((p) => p.id === id && p.inRace && !p.self)) return;
+    this.specTarget = id;
+    this.specPicked = true;
+    this.callbacks.onNetChange?.();
+  }
+
+  /** Spectate whenever the menu is up while a race runs that we aren't riding in. */
+  private wantSpectate(): boolean {
+    const st = this.net.state;
+    return this.mode === 'menu' && !this.mpRace && st.status === 'in_room' && (st.phase === 'countdown' || st.phase === 'racing');
+  }
+
+  /** Frame update in menu mode. Returns false when not spectating (the menu camera runs instead). */
+  private updateSpectating(dt: number): boolean {
+    if (!this.wantSpectate()) {
+      if (this.specOn) this.stopSpectating(true);
+      return false;
+    }
+    const st = this.net.state;
+    if (!this.specOn) {
+      this.specOn = true;
+      this.specTarget = null;
+      this.specPicked = false;
+      this.specCam.reset();
+      this.callbacks.onNetChange?.();
+    }
+    if (!this.world || this.world.zoneId !== st.zoneId) {
+      this.loadZoneWorld(st.zoneId);
+      this.specCam.reset();
+    }
+    this.bikeModel.root.visible = false;
+    // Gamepad: d-pad left / right switches rider.
+    const pad = (navigator.getGamepads ? navigator.getGamepads() : []).find((p) => p && p.connected && p.mapping === 'standard');
+    if (pad) {
+      const now = [14, 15].map((i) => Boolean(pad.buttons[i]?.pressed));
+      if (now[0] && !this.specPad[0]) this.spectateCycle(-1);
+      if (now[1] && !this.specPad[1]) this.spectateCycle(1);
+      this.specPad = now;
+    }
+    const target = chooseTarget(st.players, this.specTarget, this.specPicked);
+    if (target !== this.specTarget) {
+      this.specTarget = target;
+      this.specPicked = false;
+      this.callbacks.onNetChange?.();
+    }
+    const w = this.world!;
+    // Riders first (this frame's interpolated poses), then the camera that follows one of them.
+    this.remotes.update(dt, this.camera, w.theme.fogFar);
+    const pose = target ? this.remotes.poseOf(target) : null;
+    const start = this.gridSlotPose(0) ?? { ...w.spawn };
+    this.camera.fov += (this.profile.settings.fov - this.camera.fov) * Math.min(1, dt * 4);
+    this.camera.updateProjectionMatrix();
+    const focus = this.specCam.update(dt, this.camera, pose, start, (x, z) => w.sampleGround(x, z, 1e6).height);
+    // The hidden local bike marks the focus: scenery, water and the sun's shadows follow the action.
+    this.bikeModel.root.position.copy(focus);
+    return true;
+  }
+
+  private stopSpectating(toSpawn: boolean): void {
+    this.specOn = false;
+    this.specTarget = null;
+    this.bikeModel.root.visible = true;
+    this.remotes.clearNet();
+    if (toSpawn) this.positionBikeAtSpawn();
+    this.callbacks.onNetChange?.();
+  }
+
+  private bellSound(): BellSound {
+    if (!this.bellSnd) {
+      this.bellSnd = new BellSound(this.sound);
+    }
+    return this.bellSnd;
+  }
+
+  /** Ring the bell (key B, pad d-pad up, the touch bell). False when not racing or too soon. */
+  public ringBell(): boolean {
+    this.bellSound().unlock();
+    try {
+      return this.net.react('bell');
+    } catch (err) {
+      console.error('net react', err);
+      return false;
+    }
+  }
+
+  /** A bell rang: show it over the ringer's tag and play it from where they are. */
+  private hearBell(peer: string, self: boolean): void {
+    if (self) {
+      this.bellSound().play(0.75, 0);
+      return;
+    }
+    if (!this.mpRace && !this.specOn) return;
+    this.remotes.ringBell(peer);
+    const pose = this.remotes.poseOf(peer);
+    if (!pose) return;
+    const cam = this.camera.position;
+    const dx = pose.x - cam.x;
+    const dy = pose.y + 1 - cam.y;
+    const dz = pose.z - cam.z;
+    const dist = Math.hypot(dx, dy, dz);
+    const right = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+    const side = dist > 0.01 ? (right.x * dx + right.y * dy + right.z * dz) / dist : 0;
+    const mix = bellMix(dist, side);
+    if (mix.level > 0) this.bellSound().play(mix.level, mix.pan);
   }
 
   /** Test hook: `n` fake riders replaying the local rider's poses (delayed, offset sideways). */
@@ -670,6 +873,7 @@ export class GameEngine {
     this.wrongWayTimer = 0;
     this.pendHop = false;
     this.pendBarspin = false;
+    this.input.clearPresses();
     this.camera.clearViewOffset();
     this.qualityHold = 2.5;
     this.loadZoneWorld(zoneId);
@@ -704,6 +908,8 @@ export class GameEngine {
     this.callbacks.onModeChange('riding');
     this.callbacks.onPauseChange(false);
     this.callbacks.onHudUpdate();
+    this.events.emit({ type: 'mode', mode: 'riding' });
+    this.events.emit({ type: 'run_begin', zoneId, race: !!this.mpRace });
   }
 
   public restartRun(): void {
@@ -722,6 +928,7 @@ export class GameEngine {
       for (const f of trail.feats) {
         if (s > f.s0 - 12 && s < f.s0 + f.len + 4) s = Math.max(3, f.s0 - 14);
       }
+      s = trail.splitSafeS(s); // a split's centreline is its island
       for (const st of this.world.structures) {
         if (st.id === 'start_deck') continue;
         const m = trail.locate(st.x, st.z, 20);
@@ -739,6 +946,7 @@ export class GameEngine {
     this.camInitialized = false;
     this.fpBlend = 1;
     this.pushPopup('REWIND', 0, '#93c5fd');
+    this.events.emit({ type: 'rewind' });
   }
 
   public openMenu(): void {
@@ -763,6 +971,7 @@ export class GameEngine {
     this.positionBikeAtSpawn();
     this.callbacks.onModeChange('menu');
     this.callbacks.onPauseChange(false);
+    this.events.emit({ type: 'mode', mode: 'menu' });
   }
 
   public openGarage(): void {
@@ -777,6 +986,7 @@ export class GameEngine {
     this.bikeModel.setFirstPerson(false);
     this.positionBikeAtSpawn();
     this.callbacks.onModeChange('garage');
+    this.events.emit({ type: 'mode', mode: 'garage' });
   }
 
   public startReplay(replay: SavedReplay): void {
@@ -785,6 +995,9 @@ export class GameEngine {
     this.camera.clearViewOffset();
     this.sound.unlock();
     this.loadZoneWorld(replay.zoneId);
+    if (this.world && replay.sig !== this.world.trail.signature()) {
+      this.pushToast('OLDER LAYOUT', 'Recorded before this trail changed', '#fbbf24');
+    }
     const spec = getBikeById(replay.bikeId);
     const upg = getBikeUpgrades(this.profile, replay.bikeId);
     this.bikeModel.rebuild(spec, upg, replay.livery);
@@ -801,12 +1014,18 @@ export class GameEngine {
     this.camInitialized = false;
     this.bikeModel.setFirstPerson(false);
     this.callbacks.onModeChange('replay');
+    this.events.emit({ type: 'mode', mode: 'replay' });
   }
 
   public setReplayCam(cam: ReplayCamMode): void {
     this.replayCam = cam;
     this.bikeModel.setFirstPerson(cam === 'helmet');
     this.camInitialized = false;
+  }
+
+  /** The current run's recorded frames (read-only; used to share a run as a ghost link). */
+  public getRunFrames(): ReturnType<ReplayRecorder['getFrames']> {
+    return this.recorder.getFrames();
   }
 
   public saveCurrentRunReplay(): SavedReplay | null {
@@ -822,6 +1041,7 @@ export class GameEngine {
       this.runStats.score,
       this.runStats.finished
     );
+    if (this.world && this.world.zoneId === this.currentZoneId) saved.sig = this.world.trail.signature();
     this.replays = saveReplay(saved);
     this.callbacks.onReplaysChange(this.replays);
     this.pushToast('REPLAY SAVED', `${meta.name} · ${saved.duration.toFixed(1)}s`, '#38bdf8');
@@ -838,6 +1058,7 @@ export class GameEngine {
     this.paused = force !== undefined ? force : !this.paused;
     if (this.paused) this.sound.silenceContinuous();
     this.callbacks.onPauseChange(this.paused);
+    this.events.emit({ type: 'pause', paused: this.paused });
   }
 
   public cycleCamera(): void {
@@ -872,7 +1093,7 @@ export class GameEngine {
     this.runStats.bunnyHops += 1;
     const s = this.physics.state;
     this.particles.burst(s.x, s.y, s.z, -s.vx * 0.15, 0.6, -s.vz * 0.15, s.surface, 8);
-    void charge;
+    this.events.emit({ type: 'hop', charge });
   }
 
   private handlePumpBoost(gain: number): void {
@@ -880,6 +1101,7 @@ export class GameEngine {
     this.runStats.pumpBoosts += 1;
     this.runStats.score += 100;
     this.pushPopup(`PUMP +${Math.max(1, Math.round(gain * 3.6))} KM/H`, 100, '#38bdf8');
+    this.events.emit({ type: 'pump', gain });
   }
 
   private handleTrick(name: string, points: number, color: string): void {
@@ -892,6 +1114,7 @@ export class GameEngine {
     if (name === '360' || name === '720' || name === '1080') this.runStats.spins += 1;
     if (name === 'NO-HANDER') this.runStats.noHanders += 1;
     this.addComboTrick(name, points, color);
+    this.events.emit({ type: 'trick', name, points });
   }
 
   private handleManualComplete(timeSec: number, dist: number): void {
@@ -900,6 +1123,7 @@ export class GameEngine {
     const pts = Math.round(timeSec * 140 + dist * 6);
     this.runStats.score += pts;
     this.pushPopup(`MANUAL ${timeSec.toFixed(1)}s`, pts, '#fbbf24');
+    this.events.emit({ type: 'manual', time: timeSec, dist });
   }
 
   private handleStoppieComplete(timeSec: number): void {
@@ -907,6 +1131,7 @@ export class GameEngine {
     const pts = Math.round(timeSec * 240);
     this.runStats.score += pts;
     this.pushPopup(`STOPPIE ${timeSec.toFixed(1)}s`, pts, '#38bdf8');
+    this.events.emit({ type: 'stoppie', time: timeSec });
   }
 
   private handleBump(severity: number): void {
@@ -934,6 +1159,7 @@ export class GameEngine {
     if (airHeight > this.runStats.maxAirHeight) this.runStats.maxAirHeight = airHeight;
     if (airTime > this.runStats.maxAirTime) this.runStats.maxAirTime = airTime;
 
+    const scoreBefore = this.runStats.score;
     if (airHeight > 1.6) this.addComboTrick(`${airHeight.toFixed(1)} m AIR`, Math.round(airHeight * 80), '#fb923c');
 
     if (quality !== 'sketchy') {
@@ -962,6 +1188,7 @@ export class GameEngine {
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
     this.runStats.comboTricks = [];
+    this.events.emit({ type: 'landing', quality, impactSpeed, airHeight, airTime, isDrop, banked: this.runStats.score - scoreBefore });
   }
 
   private handleCrash(reason: string): void {
@@ -976,6 +1203,7 @@ export class GameEngine {
     const s = this.physics.state;
     this.particles.burst(s.x, s.y + 0.3, s.z, s.vx * 0.3, 2.2, s.vz * 0.3, s.surface, 34);
     this.pushPopup(reason.toUpperCase(), 0, '#f87171');
+    this.events.emit({ type: 'crash', reason });
   }
 
   /** Controller vibration, where the browser and pad support it. */
@@ -1014,19 +1242,24 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
     const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
-    this.worldTime += rawDt;
+    this.worldTime += this.captureHold === 'photo' ? 0 : rawDt;
 
     this.watchFrameRate(rawDt);
     this.tickNet(rawDt);
 
-    if (this.mode === 'riding') this.updateRiding(rawDt);
-    else if (this.mode === 'menu') this.updateMenuCamera(rawDt);
+    if (this.captureHold === 'photo') {
+      // Photo mode: the world holds still and the capture code moves the camera.
+    } else if (this.mode === 'riding') this.updateRiding(rawDt);
+    else if (this.mode === 'menu') {
+      if (!this.updateSpectating(rawDt)) this.updateMenuCamera(rawDt);
+    }
     else if (this.mode === 'garage') this.updateGarageCamera(rawDt);
     else if (this.mode === 'replay') this.updateReplay(rawDt);
-    if (this.mode !== 'riding' && this.remotes.count > 0) this.remotes.hideAll();
+    if (this.mode !== 'menu' && this.specOn) this.stopSpectating(false);
+    if (this.mode !== 'riding' && !this.specOn && this.remotes.count > 0) this.remotes.hideAll();
     // Drives the rider's smoothed motion (body absorption, hands, spin lead). Frozen while paused
     // (except in a race, where the world keeps running under the pause overlay).
-    if (!this.paused || this.mpRace) this.bikeModel.update(rawDt);
+    if ((!this.paused || this.mpRace) && this.captureHold !== 'photo') this.bikeModel.update(rawDt);
 
     const bp = this.bikeModel.root.position;
     if (this.world) this.world.updateVisuals(this.worldTime, rawDt, bp);
@@ -1045,7 +1278,8 @@ export class GameEngine {
 
     this.flash = Math.max(0, this.flash - rawDt * 1.6);
     this.post.setFlash(this.flash * 0.7);
-    this.particles.update(rawDt);
+    if (this.captureHold !== 'photo') this.particles.update(rawDt);
+    this.events.emitFrame(rawDt);
     this.post.render();
   };
 
@@ -1085,7 +1319,7 @@ export class GameEngine {
    * session, so it cannot oscillate.
    */
   private watchFrameRate(dt: number): void {
-    if (document.hidden || this.paused) return;
+    if (document.hidden || this.paused || this.captureHold) return;
     if (this.qualityHold > 0) {
       this.qualityHold -= dt;
       return;
@@ -1148,7 +1382,8 @@ export class GameEngine {
       const o: Partial<InputState> = { ...override };
       if (autopilotCap > 0 && this.world) {
         const st = this.physics.state;
-        const look = this.world.trail.poseAt(Math.max(0, st.trailS) + 6 + Math.abs(st.speed) * 0.55);
+        const sAhead = Math.max(0, st.trailS) + 6 + Math.abs(st.speed) * 0.55;
+        const look = this.world.trail.poseAt(sAhead, this.world.trail.laneAim(sAhead, this.debugLane, sAhead - st.trailS));
         const err = wrapPi(Math.atan2(look.x - st.x, look.z - st.z) - st.yaw);
         if (override.steer === undefined) o.steer = Math.max(-1, Math.min(1, err * 2.6));
         if (override.lean === undefined) o.lean = st.grounded && Math.abs(o.steer ?? 0) > 0.35 ? o.steer : 0;
@@ -1170,15 +1405,26 @@ export class GameEngine {
     }
   }
 
-  /** Test hook: put the rider on the trail at distance s. */
+  /** Test hook: put the rider on the trail at distance s (see `placeAt`). */
   public debugWarp(s: number, speed = 8): void {
+    this.placeAt(s, speed);
+  }
+
+  /**
+   * Put the bike on the ground at distance `s`, rolling at `speed` m/s along the trail. Inside a
+   * split it goes in a lane (default the safe one), never on the island.
+   */
+  public placeAt(s: number, speed = 0, lane: LanePref = 'safe'): void {
     if (!this.world) return;
-    const pose = this.world.trail.poseAt(s);
+    const trail = this.world.trail;
+    const at = Math.max(0, Math.min(trail.length, s));
+    const pose = trail.poseAt(at, trail.laneLat(at, lane));
     const g = this.world.sampleGround(pose.x, pose.z, 1e6);
     this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, speed);
     this.poseEpoch++;
-    this.prevTrailS = s;
-    this.lastSafeS = s;
+    this.prevTrailS = at;
+    this.lastSafeS = at;
+    this.wrongWayTimer = 0;
     this.camInitialized = false;
   }
 
@@ -1204,6 +1450,7 @@ export class GameEngine {
       if (rc >= 0) {
         this.runStarted = true;
         this.sound.playCheckpoint();
+        this.events.emit({ type: 'run_go' });
         // The race countdown overlay draws the big GO for the first 0.9 s; only a rider who loads in
         // later than that (slow device) gets the small popup instead, so there's never two.
         if (rc >= 0.9) this.pushPopup('GO', 0, '#a3e635');
@@ -1216,6 +1463,7 @@ export class GameEngine {
       }
     }
     if (mp) input.restartPressed = false;
+    if (mp && input.bellPressed && !this.paused) this.ringBell();
 
     if (input.cameraTogglePressed) this.cycleCamera();
     if (input.checkpointPressed) this.respawnAtCheckpoint();
@@ -1292,6 +1540,7 @@ export class GameEngine {
           this.runStarted = true;
           this.sound.playCheckpoint();
           this.pushPopup('GO', 0, '#a3e635');
+          this.events.emit({ type: 'run_go' });
         }
       }
       if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime += dt;
@@ -1322,6 +1571,13 @@ export class GameEngine {
     }
 
     this.checkHopLogs(s);
+    const line = this.world ? this.lines.update(this.world.trail, s, this.runStats) : null;
+    if (line) {
+      this.runStats.score += line.points;
+      if (line.text) this.pushPopup(line.text, line.points, line.color);
+      if (line.points) this.sound.playTrick();
+      this.events.emit(line.event);
+    }
 
     const stepDist = Math.hypot(s.x - prevX, s.z - prevZ);
     if (s.grounded && !s.crashed && stepDist > 0.001 && stepDist < 3) {
@@ -1331,6 +1587,7 @@ export class GameEngine {
 
     this.emitTrailParticles(dt, s);
     this.checkCheckpoints(s);
+    this.tutorial.update(dt);
     this.checkCargoTags(s);
     this.evaluateZoneChallenges();
 
@@ -1355,7 +1612,7 @@ export class GameEngine {
       const pose = packPose(this.modelState, t, this.poseEpoch);
       if (mp && !mp.closed) {
         try {
-          this.net.sendPose(pose, this.netProgress());
+          this.net.sendPose(pose, this.netProgress(), this.runStats.score);
         } catch (err) {
           if (!this.netErrorLogged) console.error('net sendPose', err);
           this.netErrorLogged = true;
@@ -1389,6 +1646,7 @@ export class GameEngine {
   /** Coaching: say the one thing that matters for what is coming up in the next couple of seconds. */
   private computeHint(s: BikePhysicsState): string {
     if (!this.world || !this.profile.settings.showKeyHints) return '';
+    if (this.tutorial.active) return ''; // the skills park coaches on its own card
     if (s.crashed || this.runStats.finished) return '';
     if (this.mpRace && !this.runStarted) return 'On the grid — brakes on until <b>GO</b>, then <kbd>W</kbd> to pedal';
     if (!this.runStarted) return '<kbd>W</kbd> pedal &nbsp; <kbd>A</kbd><kbd>D</kbd> steer &nbsp; <kbd>S</kbd> brake — the clock starts at the gate';
@@ -1402,7 +1660,10 @@ export class GameEngine {
     if (s.trailS < 0) return '';
     const trail = this.world.trail;
     const ahead = 10 + Math.abs(s.speed) * 1.9;
+    const lh = laneHint(trail, s, ahead); // split lines: name the lanes, describe the rider's lane
+    if (lh !== null) return lh;
     for (const f of trail.feats) {
+      if (f.lane !== undefined) continue;
       const d = f.s0 - s.trailS;
       if (d < -f.len || d > ahead) continue;
       if (d < -2 && f.kind !== 'rollers' && f.kind !== 'mud' && f.kind !== 'rocks' && f.kind !== 'roots') continue;
@@ -1485,6 +1746,7 @@ export class GameEngine {
           if (min >= log.height * 0.9) {
             this.clearedLogIds.add(log.id);
             this.runStats.logsCleared += 1;
+            this.events.emit({ type: 'log_clear', id: log.id });
             this.runStats.score += 220;
             this.sound.playTrick();
             this.pushPopup(`CLEARED ${log.label.toUpperCase()}`, 220, '#a3e635');
@@ -1518,6 +1780,11 @@ export class GameEngine {
         this.finishNetRace();
         return;
       }
+      if (this.currentZoneId === 'skills_park') {
+        // The skills park keeps no records (best time, ghost, medal, replay): the tutorial shows its own card.
+        this.events.emit({ type: 'finish', stats: { ...this.runStats }, newRecord: false, race: false });
+        return;
+      }
 
       let newRecord = false;
       const prevBest = this.profile.bestTimes[this.currentZoneId];
@@ -1527,6 +1794,15 @@ export class GameEngine {
         this.profile.bestSplits[this.currentZoneId] = this.splitTimes.slice();
         saveGhost(this.currentZoneId, this.runStats.finishTime, this.recorder.getFrames());
         newRecord = true;
+      } else {
+        // No ghost to chase (a ghost recorded on an older layout of the trail is dropped), or this run
+        // beat the one stored: this run becomes the ghost, with its splits, until a faster one replaces it.
+        const stored = loadOwnGhost(this.currentZoneId);
+        if (!stored || this.runStats.finishTime < stored.time) {
+          saveGhost(this.currentZoneId, this.runStats.finishTime, this.recorder.getFrames());
+          if (!this.profile.bestSplits) this.profile.bestSplits = {};
+          if (!this.profile.bestSplits[this.currentZoneId]) this.profile.bestSplits[this.currentZoneId] = this.splitTimes.slice();
+        }
       }
       const prevScore = this.profile.bestScores[this.currentZoneId] ?? 0;
       if (this.runStats.score > prevScore) this.profile.bestScores[this.currentZoneId] = Math.round(this.runStats.score);
@@ -1542,9 +1818,11 @@ export class GameEngine {
       saveProfile(this.profile);
       this.callbacks.onProfileChange(this.profile);
       this.callbacks.onRunFinished({ ...this.runStats }, newRecord, this.runCoinsEarned);
+      this.events.emit({ type: 'finish', stats: { ...this.runStats }, newRecord, race: false });
     } else {
       this.sound.playCheckpoint();
       this.runStats.score += 150;
+      this.events.emit({ type: 'checkpoint', index: cpIdx, time: this.runStats.elapsedTime });
     }
   }
 
@@ -1880,6 +2158,9 @@ export class GameEngine {
   private qualityHold = 3;
   private basePixelRatio = 1;
   private debugHop = 0;
+  /** Test hook: which lane of a split line the debugSim autopilot rides. */
+  public debugLane: LanePref = 'safe';
+  private lines = new LineTracker();
 
   /** No rider input this frame (paused in a race, or held on the grid). Keeps the camera toggle. */
   private neutraliseInput(input: InputState): void {

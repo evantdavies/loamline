@@ -5,7 +5,8 @@ import { BikePhysicsState, SurfaceType } from '../types';
  *
  * Signal flow:  bed (riding loops) ┐
  *               fx  (one-shots)    ├─> compressor -> trim -> soft clip -> master volume -> out
- *               amb (trail bed)    ┘
+ *               amb (trail bed)    │
+ *               music -> duck      ┘   (Music.ts plays into `getMusicPort()`; loud effects duck it)
  * Continuous sounds use a fixed set of long-lived nodes created once in `unlock()`;
  * events use short-lived nodes that stop themselves. Nothing exists before `unlock()`.
  */
@@ -69,6 +70,42 @@ interface NoiseOpts {
 }
 
 const MAX_EVENT_VOICES = 96;
+
+/**
+ * The master limiter shared by effects and music: compressor -> trim -> soft clip. Exported so the
+ * offline music renders in tests measure exactly what a player hears.
+ */
+export function createLimiter(ctx: BaseAudioContext): { input: AudioNode; output: AudioNode } {
+  // Compressor tuned as a gentle limiter. Browsers add automatic make-up gain
+  // (about +5 dB at these settings), so a trim follows it; the soft clipper is a
+  // hard guarantee that the signal never exceeds 0.85 before the volume control.
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -10;
+  comp.knee.value = 8;
+  comp.ratio.value = 12;
+  comp.attack.value = 0.003;
+  comp.release.value = 0.16;
+  const trim = ctx.createGain();
+  trim.gain.value = 0.72;
+  const clip = ctx.createWaveShaper();
+  const curve = new Float32Array(2049);
+  for (let i = 0; i < curve.length; i++) {
+    const x = (i / (curve.length - 1)) * 2 - 1;
+    const a = Math.abs(x);
+    const y = a <= 0.6 ? a : 0.6 + 0.28 * Math.tanh((a - 0.6) / 0.28);
+    curve[i] = Math.sign(x) * y;
+  }
+  clip.curve = curve;
+  comp.connect(trim);
+  trim.connect(clip);
+  return { input: comp, output: clip };
+}
+
+/** Tonic pitch class of the stingers as written: trick and split chimes are in A, the others in C. */
+const STINGER_A = 9;
+const STINGER_C = 0;
+/** The bike bell is written on D (2349 Hz, D7). */
+const STINGER_D = 2;
 const SILENT = 0.0001;
 
 function clamp01(v: number): number {
@@ -120,6 +157,14 @@ export class SoundEngine {
 
   private volume = 0.7;
   private initialized = false;
+  private unlockListeners: Array<() => void> = [];
+  private musicIn: GainNode | null = null;
+  private musicDuck: GainNode | null = null;
+  private musicKey: number | null = null;
+  private musicMinor = false;
+  private limiterOut: AudioNode | null = null;
+  private mixTap: MediaStreamAudioDestinationNode | null = null;
+  private mixTapUsers = 0;
   private voices = 0;
   private airWhooshed = false;
   private lastWhoosh = -10;
@@ -133,32 +178,19 @@ export class SoundEngine {
         this.ctx = ctx;
 
         // ---- Master chain -------------------------------------------------
-        // Compressor tuned as a gentle limiter. Browsers add automatic make-up gain
-        // (about +5 dB at these settings), so a trim follows it; the soft clipper is a
-        // hard guarantee that the signal never exceeds 0.85 before the volume control.
-        const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -10;
-        comp.knee.value = 8;
-        comp.ratio.value = 12;
-        comp.attack.value = 0.003;
-        comp.release.value = 0.16;
-        const trim = ctx.createGain();
-        trim.gain.value = 0.72;
-        const clip = ctx.createWaveShaper();
-        const curve = new Float32Array(2049);
-        for (let i = 0; i < curve.length; i++) {
-          const x = (i / (curve.length - 1)) * 2 - 1;
-          const a = Math.abs(x);
-          const y = a <= 0.6 ? a : 0.6 + 0.28 * Math.tanh((a - 0.6) / 0.28);
-          curve[i] = Math.sign(x) * y;
-        }
-        clip.curve = curve;
+        const limiter = createLimiter(ctx);
+        const comp = limiter.input;
+        this.limiterOut = limiter.output;
         this.masterGain = ctx.createGain();
         this.masterGain.gain.value = this.volume;
-        comp.connect(trim);
-        trim.connect(clip);
-        clip.connect(this.masterGain);
+        limiter.output.connect(this.masterGain);
         this.masterGain.connect(ctx.destination);
+
+        // Music enters the same limiter through a ducking gain.
+        this.musicIn = ctx.createGain();
+        this.musicDuck = ctx.createGain();
+        this.musicIn.connect(this.musicDuck);
+        this.musicDuck.connect(comp);
 
         this.bedBus = ctx.createGain();
         this.bedBus.gain.value = 1.5;
@@ -371,6 +403,121 @@ export class SoundEngine {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    if (this.initialized && this.unlockListeners.length > 0) {
+      const ls = this.unlockListeners;
+      this.unlockListeners = [];
+      for (const cb of ls) {
+        try {
+          cb();
+        } catch (err) {
+          console.error('audio unlock listener', err);
+        }
+      }
+    }
+  }
+
+  // ======================================================================
+  // Music hooks (used by Music.ts)
+  // ======================================================================
+
+  /** Run `cb` once the audio context exists (after the first user gesture). Immediately if it does. */
+  public onUnlock(cb: () => void): void {
+    if (this.initialized) cb();
+    else this.unlockListeners.push(cb);
+  }
+
+  /** Where the music plugs in: the shared context and an input into the master limiter. */
+  public getMusicPort(): { ctx: AudioContext; input: AudioNode } | null {
+    if (!this.initialized || !this.ctx || !this.musicIn) return null;
+    return { ctx: this.ctx, input: this.musicIn };
+  }
+
+  /**
+   * The music's key, so the tonal stingers (trick, split, task, finish) are played in it instead of
+   * their written A / C. `null` (no music) restores the written pitches.
+   */
+  public setMusicKey(tonicPitchClass: number | null, minor = false): void {
+    this.musicKey = tonicPitchClass === null || !Number.isFinite(tonicPitchClass) ? null : ((Math.round(tonicPitchClass) % 12) + 12) % 12;
+    this.musicMinor = !!minor;
+  }
+
+  /** Frequency ratio moving a stinger written with tonic `written` into the music's key (within ±6 semitones). */
+  private keyRatio(written: number): number {
+    if (this.musicKey === null) return 1;
+    let d = (this.musicKey - written + 12) % 12;
+    if (d > 6) d -= 12;
+    return Math.pow(2, d / 12);
+  }
+
+  /**
+   * A bike bell heard from a direction: `level` 0..1 (distance already applied), `pan` -1 (left) ..
+   * 1 (right). Goes through the master chain and volume like every other effect, tuned to the music's
+   * key. Returns false when audio isn't running yet (the caller may fall back or skip).
+   */
+  public playBell(level: number, pan: number): boolean {
+    if (!this.ready() || !this.ctx || !this.fxBus) return false;
+    if (this.ctx.state !== 'running') return false;
+    const lv = clamp01(level);
+    if (lv < 0.02) return true;
+    let dest: AudioNode = this.fxBus;
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, Number.isFinite(pan) ? pan : 0));
+      p.connect(this.fxBus);
+      dest = p;
+    }
+    const t = this.ctx.currentTime + 0.01;
+    const base = 2349.3 * this.keyRatio(STINGER_D) * (0.997 + Math.random() * 0.006);
+    // Two strikes (ding-ding): a bright fundamental and two inharmonic overtones ringing down.
+    for (const [dt, k] of [[0, 1], [0.13, 0.78]] as const) {
+      this.tone({ t: t + dt, dur: 0.95, f: base, peak: 0.2 * lv * k, attack: 0.004, type: 'triangle', dest });
+      this.tone({ t: t + dt, dur: 0.45, f: base * 2.42, peak: 0.085 * lv * k, attack: 0.004, dest });
+      this.tone({ t: t + dt, dur: 0.22, f: base * 4.1, peak: 0.04 * lv * k, attack: 0.003, dest });
+    }
+    return true;
+  }
+
+  /**
+   * A live MediaStream of the final mix (effects + music, after the limiter, before the volume
+   * control), for recording. Created on demand; call `releaseMixStream()` once per successful call
+   * when done. Null before the audio unlock or where the browser can't do it.
+   */
+  public captureMixStream(): MediaStream | null {
+    const ctx = this.ctx;
+    if (!this.initialized || !ctx || !this.limiterOut || typeof ctx.createMediaStreamDestination !== 'function') return null;
+    try {
+      if (!this.mixTap) {
+        this.mixTap = ctx.createMediaStreamDestination();
+        this.limiterOut.connect(this.mixTap);
+      }
+      this.mixTapUsers++;
+      return this.mixTap.stream;
+    } catch {
+      return null;
+    }
+  }
+
+  public releaseMixStream(): void {
+    if (!this.mixTap) return;
+    this.mixTapUsers = Math.max(0, this.mixTapUsers - 1);
+    if (this.mixTapUsers > 0) return;
+    try {
+      this.limiterOut?.disconnect(this.mixTap);
+    } catch {
+      // already disconnected
+    }
+    this.mixTap = null;
+  }
+
+  /** Dip the music under an important effect: `depth` 0..1 for about `hold` seconds. */
+  private duck(depth: number, hold: number): void {
+    if (!this.ctx || !this.musicDuck) return;
+    const t = this.ctx.currentTime;
+    const p = this.musicDuck.gain;
+    const floor = Math.max(0.25, 1 - depth);
+    p.cancelScheduledValues(t);
+    p.setTargetAtTime(floor, t, 0.02);
+    p.setTargetAtTime(1, t + hold, 0.25);
   }
 
   // ======================================================================
@@ -760,6 +907,7 @@ export class SoundEngine {
     const t = this.ctx.currentTime;
     const c = Math.max(0.15, clamp01(intensity));
     const prof = SURFACES[surface] ?? SURFACES.dirt;
+    if (c > 0.5) this.duck(0.25 * c, 0.15);
 
     // Suspension / tyre thump: deeper and longer the harder the hit
     this.tone({ t, dur: 0.15 + 0.09 * c, f: prof.thump, f2: 36, glide: 0.15, peak: 0.27 * c });
@@ -821,7 +969,8 @@ export class SoundEngine {
   public playTrick(): void {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
-    const notes = [659.25, 880, 1108.73]; // E5 A5 C#6
+    const k = this.keyRatio(STINGER_A);
+    const notes = [659.25 * k, 880 * k, (this.musicMinor ? 1046.5 : 1108.73) * k]; // E5 A5 C#6 (C6 in a minor key)
     notes.forEach((f, i) => {
       const tt = t + i * 0.042;
       this.tone({ t: tt, dur: 0.18 + i * 0.05, f, peak: 0.085, type: 'triangle' });
@@ -834,7 +983,9 @@ export class SoundEngine {
   public playCheckpoint(ahead?: boolean): void {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
-    const notes = ahead === false ? [880, 659.25] : [659.25, 880, 1318.51];
+    const k = this.keyRatio(STINGER_A);
+    const notes = (ahead === false ? [880, 659.25] : [659.25, 880, 1318.51]).map((f) => f * k);
+    this.duck(0.2, 0.3);
     notes.forEach((f, i) => {
       const tt = t + i * 0.07;
       const last = i === notes.length - 1;
@@ -861,7 +1012,9 @@ export class SoundEngine {
   public playChallengeComplete(): void {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 1046.5];
+    const k = this.keyRatio(STINGER_C);
+    const notes = [523.25, this.musicMinor ? 622.25 : 659.25, 783.99, 1046.5].map((f) => f * k);
+    this.duck(0.25, 0.5);
     notes.forEach((f, i) => {
       const tt = t + i * 0.075;
       const last = i === notes.length - 1;
@@ -875,6 +1028,9 @@ export class SoundEngine {
     if (!this.ready() || !this.ctx || !this.fxBus) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
+    // The music resolves to a major tonic at the finish, so the fanfare stays major in every key.
+    const k = this.keyRatio(STINGER_C);
+    this.duck(0.35, 1.2);
     // Brass colour: saw + triangle through a shared low-pass
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
@@ -882,7 +1038,8 @@ export class SoundEngine {
     lp.frequency.linearRampToValueAtTime(2600, t + 0.45);
     lp.Q.value = 0.6;
     lp.connect(this.fxBus);
-    const brass = (tt: number, dur: number, f: number, peak: number): void => {
+    const brass = (tt: number, dur: number, f0: number, peak: number): void => {
+      const f = f0 * k;
       this.tone({ t: tt, dur, f, peak: peak * 0.55, type: 'sawtooth', attack: 0.018, dest: lp });
       this.tone({ t: tt, dur, f: f * 1.003, peak, type: 'triangle', attack: 0.018, dest: lp });
     };
@@ -894,7 +1051,7 @@ export class SoundEngine {
     brass(hold, 1.1, 659.25, 0.045);
     brass(hold, 1.1, 783.99, 0.05);
     brass(hold, 1.2, 1046.5, 0.04);
-    this.tone({ t: hold, dur: 0.5, f: 130.81, peak: 0.07, attack: 0.02 }); // floor under the chord
+    this.tone({ t: hold, dur: 0.5, f: 130.81 * k, peak: 0.07, attack: 0.02 }); // floor under the chord
   }
 
   /**
@@ -906,6 +1063,7 @@ export class SoundEngine {
     const c = Math.max(0.15, clamp01(intensity));
     const t = this.ctx.currentTime;
     const len = 0.9 + 1.5 * c;
+    this.duck(0.25 * c, len * 0.6);
 
     // Crowd body: two vowel-ish bands swelling and fading
     this.noise({ t, dur: len, peak: 0.38 * c, attack: 0.22, f: 780, f2: 1050, q: 1.3, pink: true });
@@ -992,6 +1150,7 @@ export class SoundEngine {
   public playCrash(): void {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
+    this.duck(0.45, 0.6);
     // Body hitting the ground
     this.tone({ t, dur: 0.34, f: 125, f2: 32, peak: 0.3 });
     this.noise({ t, dur: 0.3, peak: 0.24, filter: 'lowpass', f: 650, q: 0.5 });

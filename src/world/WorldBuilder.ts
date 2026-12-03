@@ -4,10 +4,11 @@ import { Birds, buildCourseTape, buildLanterns, buildSpectators, buildTrailDress
 import { buildLandmarks } from './Landmarks';
 import { hash2 } from './noise';
 import { buildScenery, KeepOut, merge, part, windUniforms } from './Scenery';
+import { buildSplitDressing } from './SplitDressing';
 import { buildTerrain } from './Terrain';
 import { THEMES, ZoneTheme } from './Themes';
 import { Trail } from './Trail';
-import { ZONE_DESIGNS } from './Zones';
+import { getZoneDesign } from './Zones';
 import {
   buildStructureMesh,
   kickerHeight,
@@ -22,7 +23,7 @@ const flat = (color: number, extra: Partial<THREE.MeshStandardMaterialParameters
   new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, flatShading: true, ...extra });
 
 export function buildWorld(zoneId: ZoneId): WorldData {
-  const design = ZONE_DESIGNS[zoneId];
+  const design = getZoneDesign(zoneId);
   const theme = THEMES[design.theme];
   const trail = design.build();
   const terrain = buildTerrain(trail, theme, design.seed);
@@ -66,7 +67,8 @@ export function buildWorld(zoneId: ZoneId): WorldData {
 
   for (const m of trail.markers) {
     if (m.kind !== 'bridge' && m.kind !== 'kicker') continue;
-    const pose = trail.poseAt(m.s);
+    // Lane structures (a skinny in one lane of a split) sit off the centreline.
+    const pose = trail.poseAt(m.s, m.lat);
     const len = m.data.len;
     // Anchor the deck line to the trail at both ends so the ramp starts flush with the dirt.
     const yIn = trail.poseAt(m.s - len / 2).y;
@@ -264,8 +266,12 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   for (const f of trail.feats) {
     if (f.lipAt === undefined) continue;
     const pose = trail.poseAt(f.s0 + f.lipAt - 0.3);
+    // A lane jump gets its stakes at the lane's own edges: the outer verge and the island side.
+    const sp = f.split !== undefined ? trail.splits[f.split] : null;
+    const ih = sp ? trail.splitGeom(sp, f.s0 + f.lipAt).ih : 0;
     for (const side of [-1, 1]) {
-      const p = trail.poseAt(f.s0 + f.lipAt - 0.3, side * (pose.halfW + 0.5));
+      const lat = sp && f.lane !== undefined ? (side === f.lane ? f.lane * (pose.halfW + 0.5) : f.lane * Math.max(0.3, ih - 0.3)) : side * (pose.halfW + 0.5);
+      const p = trail.poseAt(f.s0 + f.lipAt - 0.3, lat);
       const gy = groundY(p.x, p.z);
       const stake = new THREE.Mesh(stakeGeo, white);
       stake.position.set(p.x, gy + 0.7, p.z);
@@ -350,7 +356,12 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   buildSpectators(group, trail, terrain.heightAt, design.seed, keepOut);
   buildLandmarks({ group, themeId: design.theme, trail, heightAt: terrain.heightAt, seed: design.seed, keepOut, waterY });
   buildScenery(group, trail, terrain, theme, design.seed, obstacles, keepOut, waterY);
-  buildTrailDressing(group, trail, theme, groundY, design.seed);
+  // The shared dressing spreads features across the full width; lane features are dressed by the split
+  // dressing instead, so it sees a view of the trail without them.
+  const mainFeats = trail.feats.filter((f) => f.lane === undefined);
+  const dressView = mainFeats.length === trail.feats.length ? trail : (Object.create(trail, { feats: { value: mainFeats } }) as Trail);
+  buildTrailDressing(group, dressView, theme, groundY, design.seed);
+  buildSplitDressing(group, trail, theme, groundY, obstacles, design.seed);
   buildCourseTape(group, trail, theme, groundY, !!theme.night);
   if (theme.night) buildLanterns(group, trail, theme.night.lantern, groundY);
   const motes = new Motes(theme.motes);

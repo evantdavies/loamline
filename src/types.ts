@@ -1,4 +1,4 @@
-export type ZoneId =
+export type BuiltinZoneId =
   | 'honey_run'
   | 'red_mesa'
   | 'mossback'
@@ -8,6 +8,16 @@ export type ZoneId =
   | 'night_shift'
   | 'whiteout'
   | 'first_light';
+
+/**
+ * A trail made by the generator or the trail builder. The id carries everything needed to rebuild
+ * the trail (seed and parameters, or a packed trail script), so a ghost link or a multiplayer room
+ * only has to pass the id around. See `src/world/TrailGen.ts`.
+ */
+export type GeneratedZoneId = `gen:${string}`;
+
+/** The nine built-in trails, the skills park, or a generated trail. */
+export type ZoneId = BuiltinZoneId | 'skills_park' | GeneratedZoneId;
 
 export type SurfaceType =
   | 'dirt'
@@ -69,6 +79,8 @@ export interface GameSettings {
   fov: number;
   shadows: boolean;
   volume: number;
+  /** Generated soundtrack level 0..1 (0 = music off, nothing runs). See src/audio/Music.ts. */
+  musicVolume?: number;
   units: 'kmh' | 'mph';
   showKeyHints: boolean;
 }
@@ -190,6 +202,8 @@ export interface InputState {
   pausePressed: boolean;        // Esc / P
   usingGamepad: boolean;
   tiltAngleDeg: number;
+  /** Multiplayer bell: B / pad d-pad up (optional: set by InputManager.poll). */
+  bellPressed?: boolean;
 }
 
 export interface BikePhysicsState {
@@ -295,6 +309,9 @@ export interface RunStats {
   currentCheckpoint: number;
   totalCheckpoints: number;
   collectedTagIds: string[];
+  /** Split lines ridden this run (either lane), and hard lanes ridden cleanly. */
+  linesRidden?: number;
+  hardLines?: number;
 }
 
 export interface ReplayFrame {
@@ -328,6 +345,8 @@ export interface ReplayFrame {
 
 export interface SavedReplay {
   id: string;
+  /** Layout fingerprint of the trail when this was recorded (`Trail.signature()`); absent on older replays. */
+  sig?: string;
   zoneId: ZoneId;
   zoneName: string;
   bikeId: string;
@@ -352,6 +371,25 @@ export interface PlayerProfile {
   seenIntro?: boolean;
   /** Display name shown to other riders in multiplayer. */
   playerName?: string;
+  /** Skills park: moves learned (station id -> true) and whether the completion bonus was paid. Read it through `readSkills`. */
+  skillsPark?: { learned: Record<string, boolean>; rewarded?: boolean };
+  /** Generated trails: daily streak and reward, endless options, recently ridden ids. Read it through `genState` (src/ui/trailsStore.ts). */
+  genTrails?: GenTrailsProfile;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
+}
+
+/** Generated-trail bookkeeping kept in the profile (see src/ui/trailsStore.ts). */
+export interface GenTrailsProfile {
+  /** Consecutive UTC days with a finished trail of the day. */
+  streak: number;
+  bestStreak: number;
+  /** yyyymmdd of the last trail of the day finished (0 = never). */
+  lastDaily: number;
+  /** yyyymmdd of the last daily reward paid. */
+  rewardedDaily: number;
+  /** Most recently ridden generated ids, newest first. Records of other generated trails are pruned. */
+  recent: string[];
+  /** Last options used for random trails. */
+  endless?: { length: 's' | 'm' | 'l'; difficulty: number; style: 'f' | 'j' | 't' | 'x'; theme: number };
 }

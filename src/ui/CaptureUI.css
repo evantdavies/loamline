@@ -1,0 +1,375 @@
+/* Photo mode + clip export (CaptureUI, PhotoMode, ClipExport). */
+
+#ll-capture {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+/* While photo mode or a recording is up, the game HUD and visor mud stay out of the picture. */
+body.ll-capture-on #ui-layer,
+body.ll-capture-on #visor-mud-layer,
+body.ll-capture-rec #ui-layer,
+body.ll-capture-rec #visor-mud-layer {
+  display: none !important;
+}
+body.ll-clip-open .replay-bar {
+  display: none;
+}
+
+.cap-replay-btns {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.cap-race-note {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(460px, calc(100vw - 32px));
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(16, 17, 21, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(245, 244, 240, 0.8);
+  font-family: var(--m-sans);
+  font-size: 0.76rem;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+}
+
+.cap-toast {
+  position: absolute;
+  left: 50%;
+  top: 18px;
+  transform: translateX(-50%);
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: rgba(16, 17, 21, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text);
+  font-family: var(--m-sans);
+  font-size: 0.82rem;
+}
+
+/* ---------------------------------------------------------------- photo mode */
+.cap-photo {
+  position: absolute;
+  inset: 0;
+}
+
+.cap-stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.cap-stage:active {
+  cursor: grabbing;
+}
+
+.cap-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 1.1em;
+  background: linear-gradient(to bottom, rgba(8, 9, 11, 0), rgba(8, 9, 11, 0.72));
+  color: #f5f4f0;
+  font-family: 'DM Sans', system-ui, sans-serif;
+  font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cap-caption b {
+  font-family: 'Chakra Petch', 'DM Sans', system-ui, sans-serif;
+  font-weight: 800;
+}
+.cap-cap-trail {
+  color: rgba(245, 244, 240, 0.78);
+}
+.cap-cap-stat {
+  margin-left: auto;
+}
+
+.cap-panel,
+.cap-card {
+  background: rgba(17, 18, 22, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-family: var(--m-sans);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cap-panel {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  width: 300px;
+}
+
+.cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.cap-head h2 {
+  font-family: var(--m-display);
+  font-size: 1.12rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #fff;
+  margin: 0;
+}
+
+.cap-body {
+  padding: 10px 16px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cap-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.cap-sec:last-of-type {
+  border-bottom: 0;
+}
+
+.cap-lbl {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+.cap-val {
+  font-family: var(--m-mono);
+  letter-spacing: 0;
+  text-transform: none;
+  color: rgba(245, 244, 240, 0.86);
+}
+
+.cap-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cap-wrap {
+  flex-wrap: wrap;
+}
+.cap-grow {
+  flex: 1;
+}
+.cap-range {
+  width: 100%;
+  flex: 1;
+  min-width: 0;
+  height: 6px;
+}
+.cap-step {
+  padding: 6px 9px;
+}
+
+.cap-note {
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+.cap-note b {
+  color: rgba(245, 244, 240, 0.9);
+}
+.cap-warn {
+  color: #fca5a5;
+}
+.cap-status {
+  min-height: 1.2em;
+  font-size: 0.76rem;
+  color: #bef264;
+}
+.cap-keys {
+  margin-top: 4px;
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: rgba(245, 244, 240, 0.45);
+}
+.cap-keys kbd {
+  font-family: var(--m-mono);
+  font-size: 0.66rem;
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.cap-hidden-hint {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(16, 17, 21, 0.7);
+  color: rgba(245, 244, 240, 0.8);
+  font-size: 0.74rem;
+  pointer-events: none;
+  opacity: 0;
+  display: none;
+}
+.cap-ui-hidden .cap-panel {
+  display: none;
+}
+.cap-ui-hidden .cap-hidden-hint {
+  display: block;
+  animation: cap-hint 2.6s ease forwards;
+}
+@keyframes cap-hint {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ---------------------------------------------------------------- clip export */
+.cap-clip {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100vh - 100px);
+  display: flex;
+  flex-direction: column;
+}
+.cap-clip .cap-card {
+  max-height: 100%;
+}
+/* Wide screens: keep the bike (centre of the frame) in view while choosing the section. */
+@media (min-width: 900px) {
+  .cap-clip {
+    left: auto;
+    right: 14px;
+    top: 14px;
+    bottom: auto;
+    transform: none;
+    width: 360px;
+    max-height: calc(100vh - 28px);
+  }
+}
+.cap-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 10px;
+}
+
+.cap-rec {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(16, 17, 21, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.8rem;
+}
+.cap-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: cap-blink 1s steps(2) infinite;
+  flex: none;
+}
+@keyframes cap-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.cap-rec-lbl {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cap-rec-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  min-width: 40px;
+}
+.cap-rec-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: #f4f3ef;
+}
+
+/* ---------------------------------------------------------------- phones */
+@media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
+  .cap-panel {
+    top: auto;
+    left: 8px;
+    right: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 46vh;
+  }
+  .cap-head {
+    padding: 8px 12px;
+  }
+  .cap-body {
+    padding: 6px 12px 10px;
+  }
+  .cap-keys {
+    display: none;
+  }
+  .cap-clip {
+    bottom: max(8px, env(safe-area-inset-bottom));
+  }
+  .cap-range {
+    height: 8px;
+  }
+  .cap-panel .pill-btn,
+  .cap-clip .pill-btn {
+    padding: 8px 11px;
+  }
+}
+@media (max-height: 500px) and (min-width: 641px) {
+  .cap-panel {
+    top: 8px;
+    bottom: 8px;
+    right: 8px;
+    width: 280px;
+  }
+}

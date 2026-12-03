@@ -80,6 +80,11 @@ export class InputManager {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
+    // Typing in a text box (rider name, room code, trail code…) is not riding input.
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      return;
+    }
     if (
       code === 'Space' ||
       code === 'ArrowUp' ||
@@ -100,6 +105,11 @@ export class InputManager {
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
   };
+
+  /** Forget key presses made before a run began (in the menus), so they don't fire on its first frame. */
+  public clearPresses(): void {
+    this.justPressed.clear();
+  }
 
   private onBlur = (): void => {
     this.keySteer = 0;
@@ -228,6 +238,7 @@ export class InputManager {
     s.setMarkerPressed = this.justPressed.has('KeyT');
     s.gotoMarkerPressed = this.justPressed.has('KeyY');
     s.pausePressed = this.justPressed.has('Escape') || this.justPressed.has('KeyP');
+    s.bellPressed = this.justPressed.has('KeyB');
 
     // Gamepad API (Left Stick = Steer, RT/LT = Pedal/Brake, Right Stick = Pitch & Sideways Lean)
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -280,6 +291,7 @@ export class InputManager {
       if (btnJust(3)) s.cameraTogglePressed = true;
       if (btnJust(5)) s.checkpointPressed = true;
       if (btnJust(9)) s.pausePressed = true;
+      if (btnJust(12)) s.bellPressed = true; // d-pad up: multiplayer bell
 
       this.prevGamepadButtons = pad.buttons.map((b) => Boolean(b?.pressed));
     }

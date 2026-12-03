@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { NET_PROTOCOL } from '../../src/net/types';
 import { JOIN_WAIT_MS } from '../../src/net/NetSession';
 import { ident, setupRoom, World } from './harness';
 
@@ -168,10 +169,10 @@ test('protocol mismatch: joiner of a foreign room and foreign joiner both get a 
   const w = new World({ latency: 20 });
   // A peer on another protocol version hosts ZZZZZ.
   const foreign = w.hub.raw('p99', 'ZZZZZ');
-  const snapV2 = { t: 'room', v: 2, e: 1, whatever: true };
-  w.sim.schedule(100, () => foreign.send(snapV2));
-  w.sim.schedule(1100, () => foreign.send(snapV2));
-  w.sim.schedule(2100, () => foreign.send(snapV2));
+  const snapForeign = { t: 'room', v: NET_PROTOCOL + 1, e: 1, whatever: true };
+  w.sim.schedule(100, () => foreign.send(snapForeign));
+  w.sim.schedule(1100, () => foreign.send(snapForeign));
+  w.sim.schedule(2100, () => foreign.send(snapForeign));
   const a = w.add('Ann');
   a.session.joinRoom('ZZZZZ', ident('Ann'));
   await w.until(() => a.state.status === 'error', 6000, 'version error');

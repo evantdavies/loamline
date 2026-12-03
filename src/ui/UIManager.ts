@@ -4,6 +4,11 @@ import { getZoneMeta, ZONES } from '../data/zones';
 import { EngineMode, GameEngine, ReplayCamMode } from '../engine/GameEngine';
 import { SessionEvent } from '../net/types';
 import { MultiplayerUI } from './MultiplayerUI';
+import { TutorialUI } from './TutorialUI';
+import { CaptureUI } from './CaptureUI';
+import { GhostShareUI } from './GhostShareUI';
+import { TrailsUI } from './TrailsUI';
+import { bindMusicSetting, musicSettingRowHtml } from '../audio/MusicSettings';
 import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
 
 type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings' | 'intro';
@@ -37,6 +42,14 @@ export class UIManager {
   private touchHud = false;
   /** Multiplayer screens (entry, lobby, race overlays). */
   private mp: MultiplayerUI;
+  /** Skills park: station card, checklist, menu entry. */
+  private tutorialUi: TutorialUI;
+  /** Photo mode, clip export, highlights (buttons here, the rest loads on first use). */
+  private capture: CaptureUI;
+  /** Ghost links: challenge card, rival chips, share buttons, HUD gap (see GhostShareUI). */
+  private ghostShare: GhostShareUI;
+  /** Generated trails: daily, random, shared trail links, the builder (see TrailsUI). */
+  private trails: TrailsUI;
   /** A trail is building behind the loading card: nothing may redraw over it. */
   private loading = false;
   // Cached HUD element refs; values are diffed so the DOM is only touched on change.
@@ -60,7 +73,31 @@ export class UIManager {
         if (this.engine.mode === 'menu') this.render();
       },
     });
+    this.tutorialUi = new TutorialUI(engine, { render: () => this.render(), touchActive: () => this.touchActive() });
+    this.capture = new CaptureUI(engine, root);
+    this.ghostShare = new GhostShareUI(engine, {
+      render: () => this.render(),
+      startZone: (z) => {
+        if (this.engine.profile.seenIntro) return this.engine.startZone(z);
+        this.pendingZone = z;
+        this.menuSub = 'intro';
+        this.render();
+      },
+    });
+    this.trails = new TrailsUI(engine, {
+      render: () => this.render(),
+      openIntro: (z) => {
+        this.pendingZone = z;
+        this.menuSub = 'intro';
+        this.render();
+      },
+      rivalsHtml: (z) => this.ghostShare.zoneCardHtml(z),
+      bindRivals: (el) => this.ghostShare.bind(el),
+    });
     this.mp.checkInviteLink();
+    // Trail first: it stands down while a ghost is in the address, and the ghost check then clears the address.
+    this.trails.checkTrailLink();
+    this.ghostShare.checkLink();
     this.render();
   }
 
@@ -211,6 +248,7 @@ export class UIManager {
             </div>
             <span class="nav-arrow" aria-hidden="true">→</span>
           </button>
+          ${this.tutorialUi.menuNavHtml()}
           ${this.mp.menuNavHtml()}
           <button class="nav-btn" data-action="open-garage">
             <div class="nav-btn-main">
@@ -258,6 +296,7 @@ export class UIManager {
 
     this.bindMenuEvents();
     this.mp.mountMenu(this.root);
+    this.tutorialUi.mountMenu(this.root);
   }
 
   private buildZonesModalHtml(): string {
@@ -316,6 +355,7 @@ export class UIManager {
             </div>
             <span class="btn accent zone-cta">Ride →</span>
           </div>
+          ${this.ghostShare.zoneCardHtml(z.id)}
           <div class="progress-track" title="Tasks ${doneCount}/${z.challenges.length}"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
         </div>
       `;
@@ -349,7 +389,7 @@ export class UIManager {
           </div>
           ${summary}
           <div class="panel-body">
-            <div class="zones-grid">${cards}</div>
+            ${this.trails.zonesHtml()}<div class="zones-grid">${cards}</div>
           </div>
         </div>
       </div>
@@ -393,6 +433,7 @@ export class UIManager {
                 this.mp.introPending()
                   ? this.mp.introFootHtml()
                   : `<span>Tips appear organically as you ride. ${this.touchActive() ? 'Keyboard &amp; gamepad work too.' : 'Gamepad &amp; touch supported.'}</span>
+              ${this.tutorialUi.introButtonHtml()}
               <button class="btn lime" data-action="intro-go">Start Ride →</button>`
               }
             </div>
@@ -588,6 +629,7 @@ export class UIManager {
               </div>
               <input id="set-vol" class="ui-range" type="range" min="0" max="1" step="0.05" value="${s.volume}" />
             </div>
+${musicSettingRowHtml(s)}
 
             <div class="setting-row">
               <div>
@@ -750,6 +792,8 @@ export class UIManager {
       this.engine.startZone(this.pendingZone ?? 'honey_run');
     });
 
+    this.ghostShare.bind(this.root);
+    this.trails.bind(this.root);
     this.bindSettingsControls();
   }
 
@@ -827,6 +871,7 @@ export class UIManager {
         this.engine.applySettings();
       });
     }
+    bindMusicSetting(this.root, this.engine);
     if (units) {
       units.addEventListener('change', () => {
         s.units = units.value as typeof s.units;
@@ -1112,7 +1157,7 @@ export class UIManager {
     if (this.finishModalData) {
       overlayHtml = this.buildFinishModalHtml();
     } else if (this.engine.paused) {
-      overlayHtml = this.showPauseSettings ? this.buildSettingsModalHtml(true) : inRace ? this.mp.pauseHtml() : this.buildPauseModalHtml();
+      overlayHtml = this.showPauseSettings ? this.buildSettingsModalHtml(true) : inRace ? this.mp.pauseHtml() + this.capture.raceNoteHtml() : this.buildPauseModalHtml();
     }
 
     const finishS = world ? world.checkpoints[world.checkpoints.length - 1].s : 1;
@@ -1151,6 +1196,7 @@ export class UIManager {
               <div class="h2-progress-dot" id="h2-dot"></div>
             </div>
             <div class="h2-target">${inRace ? this.mp.targetHtml() : targetHtml}</div>
+            ${inRace ? '' : this.ghostShare.hudHtml()}
             <div class="h2-feed" id="h2-feed"></div>
           </div>
 
@@ -1230,6 +1276,7 @@ export class UIManager {
 
     if (showTouch && !this.engine.paused && !this.finishModalData && !raceDone) this.bindTouchControls();
     this.bindPauseAndFinishEvents();
+    this.ghostShare.bind(this.root);
     this.mp.bindRiding(this.root);
   }
 
@@ -1255,6 +1302,7 @@ export class UIManager {
     const r = this.hudRefs;
 
     this.setText('time', r.timer, formatTime(rs.elapsedTime));
+    this.ghostShare.patchHud(this.root);
     if (r.timer) r.timer.classList.toggle('idle', !e.runStarted);
 
     // Split vs personal best.
@@ -1398,6 +1446,7 @@ export class UIManager {
               <button class="btn" data-pause-act="checkpoint">Rewind a Few Seconds</button>
               <button class="btn" data-pause-act="camera">Switch Camera</button>
               <button class="btn" data-pause-act="save-replay">Save Replay Clip</button>
+              ${this.capture.pauseHtml()}
               <button class="btn" data-pause-act="settings">Settings</button>
               <button class="btn danger" data-pause-act="menu">Exit to Menu</button>
             </div>
@@ -1435,7 +1484,7 @@ export class UIManager {
     const meta = getZoneMeta(st.zoneId);
     const doneCount = meta.challenges.filter((c) => this.engine.profile.completedChallenges[c.id]).length;
     const curIdx = ZONES.findIndex((z) => z.id === st.zoneId);
-    const nextZone = ZONES[(curIdx + 1) % ZONES.length];
+    const nextZone = this.trails.nextZoneAfter(st.zoneId) ?? ZONES[(curIdx + 1) % ZONES.length];
     const medal = this.engine.getMedalFor(st.zoneId, st.finishTime);
     const medalName = medal ? `${medal.charAt(0).toUpperCase() + medal.slice(1)} Medal` : 'Run Complete';
     const row = (m: MedalName): string =>
@@ -1462,7 +1511,7 @@ export class UIManager {
 
     return `
       <div class="panel-backdrop pointer-auto">
-        <div class="panel-window fin" style="width:min(580px,94vw)">
+        <div class="panel-window fin fin-fit" style="width:min(580px,94vw)">
           <div class="fin-head" style="--zone:${meta.accent}">
             <div class="fin-medal ${medal ?? 'none'}">${medal ? medal.charAt(0).toUpperCase() : '✓'}</div>
             <div>
@@ -1490,12 +1539,15 @@ export class UIManager {
               <div><span>Tasks</span><strong>${doneCount}/${meta.challenges.length}</strong></div>
             </div>
             <div class="fin-tricks"><span class="fin-tricks-lbl">Tricks</span>${trickLine || '<span class="none">None — throw a 90° whip off the next lip</span>'}</div>
-            <div class="fin-actions">
-              ${this.engine.replays[0] ? `<button class="btn" data-finish-act="watch-replay">Replay</button>` : ''}
-              <button class="btn" data-finish-act="menu">Menu</button>
-              <button class="btn" data-finish-act="retry">Ride Again</button>
-              <button class="btn lime" data-finish-act="next" data-next-zone="${nextZone.id}">Next: ${nextZone.name} →</button>
-            </div>
+            ${this.ghostShare.finishHtml(st)}
+            ${this.trails.finishExtraHtml(st.zoneId)}
+          </div>
+          <div class="fin-actions">
+            ${this.engine.replays[0] ? `<button class="btn" data-finish-act="watch-replay">Replay</button>` : ''}
+            ${this.capture.finishHtml()}
+            <button class="btn" data-finish-act="menu">Menu</button>
+            <button class="btn" data-finish-act="retry">Ride Again</button>
+            <button class="btn lime" data-finish-act="next" data-next-zone="${nextZone.id}">Next: ${nextZone.name} →</button>
           </div>
         </div>
       </div>
@@ -1535,6 +1587,7 @@ export class UIManager {
     });
 
     this.bindSettingsControls();
+    this.trails.bindFinish(this.root);
 
     this.root.querySelectorAll('[data-finish-act]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -1803,6 +1856,7 @@ export class UIManager {
               )
               .join('')}
           </div>
+          ${this.capture.replayHtml()}
         </div>
       </div>
     `;

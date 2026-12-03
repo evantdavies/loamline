@@ -1,9 +1,23 @@
 import { getBikeById } from '../data/bikes';
 import { saveProfile } from '../data/storage';
-import { getZoneMeta, ZONES } from '../data/zones';
+import { getZoneMeta, isZoneId, ZONES } from '../data/zones';
 import type { EngineMode, GameEngine } from '../engine/GameEngine';
-import { isValidRoomCode, MAX_RIDERS, normaliseRoomCode, RoomPlayer, SessionEvent, SessionState } from '../net/types';
-import { RunStats, ZoneId } from '../types';
+import { MODE_BLURBS, MODE_NAMES } from '../net/series';
+import {
+  EMOTES,
+  GAME_MODES,
+  GameMode,
+  isValidRoomCode,
+  MAX_RIDERS,
+  normaliseRoomCode,
+  ReactionKind,
+  RoomPlayer,
+  SessionEvent,
+  SessionState,
+} from '../net/types';
+import { RunStats, ZoneId, ZoneMeta } from '../types';
+import { dailyZoneId, randomZoneId } from '../world/TrailGen';
+import './mp-modes.css';
 
 /** What the multiplayer screens need from the UIManager that hosts them. */
 export interface MultiplayerHost {
@@ -27,6 +41,29 @@ interface Notice {
 
 const NOTICE_MS = 4200;
 const NOTICE_MAX = 3;
+/** How long an emote stays beside a rider's name. */
+const EMOTE_MS = 4500;
+const EMOTE_LABELS: Record<ReactionKind, string> = { bell: 'Ding!', hi: 'Hi!', gg: 'Good race', go: 'Let’s ride' };
+const MODE_SHORT: Record<GameMode, string> = { race: 'First to the bottom', jam: 'Highest trick score', elim: 'Slowest rider out' };
+
+/** Generated trails (trail of the day, random) are offered once the generator is in this build. */
+function genTrailsAvailable(): boolean {
+  try {
+    return isZoneId(dailyZoneId());
+  } catch {
+    return false;
+  }
+}
+function isGenerated(id: ZoneId): boolean {
+  return typeof id === 'string' && id.startsWith('gen:');
+}
+function zoneMeta(id: ZoneId): ZoneMeta {
+  try {
+    return getZoneMeta(id);
+  } catch {
+    return ZONES[0];
+  }
+}
 
 /** Text from other people's browsers goes through here before it touches innerHTML. */
 export function esc(raw: unknown): string {
@@ -77,6 +114,10 @@ export function parseRoomInput(raw: string): string {
   return normaliseRoomCode(v);
 }
 
+function pts(n: number): string {
+  return Math.round(Number.isFinite(n) ? n : 0).toLocaleString();
+}
+
 /** Racers in standing order: finishers by time, then the rest by place / progress. */
 function racersInOrder(st: SessionState): RoomPlayer[] {
   return st.players
@@ -97,6 +138,9 @@ function diffPips(difficulty: number): string {
   const d = Math.max(0, Math.min(5, Math.round(difficulty)));
   return Array.from({ length: 5 }, (_, i) => `<i class="diff-pip${i < d ? ' on' : ''}"></i>`).join('');
 }
+
+const BELL_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2c-3.1 0-5.1 2.4-5.1 5.6v3.3c0 1.3-.6 2.4-1.7 3.2l-.6.4h14.8l-.6-.4c-1.1-.8-1.7-1.9-1.7-3.2V8.8c0-3.2-2-5.6-5.1-5.6z" fill="currentColor"/><circle cx="12" cy="18.6" r="1.9" fill="currentColor"/></svg>';
 
 /**
  * Every multiplayer screen: the entry dialog, connecting / error, the lobby, the live and final
@@ -130,6 +174,13 @@ export class MultiplayerUI {
   private notices: Notice[] = [];
   private pauseLoop = 0;
 
+  // ---- reactions / spectating ----
+  private emotes = new Map<string, { kind: ReactionKind; until: number }>();
+  private emoteTimer = 0;
+  private bellFlashUntil = 0;
+  private specTick = 0;
+  private menuRoot: HTMLElement | null = null;
+
   // ---- DOM ----
   private menuHost: HTMLElement | null = null;
   private menuHtml = '';
@@ -140,6 +191,27 @@ export class MultiplayerUI {
   constructor(engine: GameEngine, host: MultiplayerHost) {
     this.engine = engine;
     this.host = host;
+    // Spectating: ← / → (or A / D) switch rider; the view refreshes a few times a second.
+    window.addEventListener('keydown', (ev) => {
+      if (!this.engine.spectating || this.engine.mode !== 'menu') return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (ev.code === 'ArrowLeft' || ev.code === 'KeyA') this.engine.spectateCycle(-1);
+      else if (ev.code === 'ArrowRight' || ev.code === 'KeyD') this.engine.spectateCycle(1);
+      else return;
+      ev.preventDefault();
+    });
+    try {
+      this.engine.events.onFrame(() => {
+        if (!this.engine.spectating || this.engine.mode !== 'menu') return;
+        const now = performance.now();
+        if (now - this.specTick < 250) return;
+        this.specTick = now;
+        this.refreshMenu();
+      });
+    } catch {
+      /* engine without events (tests) */
+    }
   }
 
   private get state(): SessionState {
@@ -276,9 +348,34 @@ export class MultiplayerUI {
       case 'lobby':
         this.localFinish = null;
         break;
+      case 'reaction':
+        if (e.kind === 'bell') {
+          if (e.player.self) {
+            this.bellFlashUntil = performance.now() + 350;
+            window.setTimeout(() => this.tick(), 380);
+          }
+        } else {
+          this.emotes.set(e.player.id, { kind: e.kind, until: performance.now() + EMOTE_MS });
+          window.clearTimeout(this.emoteTimer);
+          this.emoteTimer = window.setTimeout(() => this.onNetChange(), EMOTE_MS + 50);
+        }
+        break;
       default:
         break;
     }
+  }
+
+  /** Emote chip beside a rider's name (empty when they haven't sent one lately). */
+  private emoteChip(id: string): string {
+    const e = this.emotes.get(id);
+    if (!e || e.until < performance.now()) return '';
+    return `<span class="mp-emote-chip k-${e.kind}">${esc(EMOTE_LABELS[e.kind])}</span>`;
+  }
+
+  private emoteBarHtml(): string {
+    return `<div class="mp-emotes" role="group" aria-label="Quick messages">${EMOTES.map(
+      (k) => `<button class="mp-emote k-${k}" data-mp="emote" data-k="${k}">${esc(EMOTE_LABELS[k])}</button>`,
+    ).join('')}</div>`;
   }
 
   /** After any room state change. */
@@ -368,6 +465,7 @@ export class MultiplayerUI {
   }
 
   public mountMenu(root: HTMLElement): void {
+    this.menuRoot = root;
     this.menuHost = root.querySelector<HTMLElement>('#mp-menu');
     this.menuHtml = '';
     const el = this.menuHost;
@@ -396,6 +494,9 @@ export class MultiplayerUI {
     const el = this.menuHost;
     if (!el || !el.isConnected) return;
     const html = this.menuActive() ? this.buildMenuPanel() : '';
+    // While watching a race the menu itself steps aside: the view is the race.
+    const shell = this.menuRoot?.querySelector<HTMLElement>('.menu-shell');
+    if (shell) shell.classList.toggle('mp-shell-hidden', html.includes('mp-spec-root'));
     if (html === this.menuHtml) return;
     const body = el.querySelector<HTMLElement>('.panel-body');
     const scroll = body ? body.scrollTop : 0;
@@ -424,7 +525,10 @@ export class MultiplayerUI {
     if (st.status === 'error' && !this.errorAcked) return this.errorHtml();
     if (st.status === 'in_room') {
       if (st.phase === 'lobby') return this.lobbyHtml();
-      if (st.phase === 'results') return this.panel('mp-results-window', this.resultsHeadHtml(), this.resultsBodyHtml(), this.resultsFootHtml());
+      if (st.phase === 'results') {
+        return this.panel('mp-results-window', this.resultsHeadHtml(), `${this.resultsBodyHtml()}<div class="mp-ov-series">${this.seriesLineHtml()}</div>${this.emoteBarHtml()}`, this.resultsFootHtml());
+      }
+      if (this.engine.spectating) return this.spectatorHtml();
       return this.livePanelHtml();
     }
     return this.entryHtml();
@@ -476,7 +580,7 @@ export class MultiplayerUI {
         <input id="mp-name" class="mp-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" enterkeyhint="done" value="${esc(name)}" />
       </label>
       <div class="mp-entry-grid">${this.fromLink ? join + create : create + join}</div>
-      <p class="mp-note">Everyone rides their own bike and passes straight through each other. Fastest time to the bottom wins; a host can start alone to try it out.</p>`;
+      <p class="mp-note">Everyone rides their own bike and passes straight through each other. Race to the bottom, out-trick each other in a Trick Jam, or knock riders out round by round in Elimination. A host can start alone to try it out.</p>`;
     return this.panel('mp-entry', head, body);
   }
 
@@ -574,24 +678,47 @@ export class MultiplayerUI {
         : '';
 
     let trailHtml: string;
-    if (isHost) {
-      trailHtml = `<div class="mp-trails" role="radiogroup" aria-label="Trail">${ZONES.map((z) => {
-        const on = z.id === st.zoneId;
-        return `
-          <button class="mp-trail${on ? ' on' : ''}" data-mp="zone" data-zone="${z.id}" style="--zone:${z.accent}" role="radio" aria-checked="${on}">
-            <span class="mp-trail-main"><span class="mp-trail-sub">${z.subtitle}</span><b>${z.name}</b></span>
+    const daily = genTrailsAvailable() ? dailyZoneId() : null;
+    const card = (z: ZoneMeta, attrs: string, on: boolean, sub: string, name: string): string => `
+          <button class="mp-trail${on ? ' on' : ''}" ${attrs} style="--zone:${safeColor(z.accent, '#a3e635')}" role="radio" aria-checked="${on}">
+            <span class="mp-trail-main"><span class="mp-trail-sub">${esc(sub)}</span><b>${esc(name)}</b></span>
             <span class="mp-trail-meta"><span class="zone-diff" title="Difficulty">${diffPips(z.difficulty)}</span><span>~${formatClock(z.parTime)}</span></span>
           </button>`;
-      }).join('')}</div>`;
+    if (isHost) {
+      let gen = '';
+      if (daily) {
+        const dm = zoneMeta(daily);
+        gen += card(dm, 'data-mp="zone-daily"', st.zoneId === daily, 'Trail of the day', dm.name);
+        if (isGenerated(st.zoneId) && st.zoneId !== daily) {
+          const cm = zoneMeta(st.zoneId);
+          gen += card(cm, 'data-mp="zone-random" title="Roll another"', true, 'Random trail · tap to re-roll', cm.name);
+        } else {
+          gen += `
+          <button class="mp-trail mp-trail-roll" data-mp="zone-random" style="--zone:#38bdf8" role="radio" aria-checked="false">
+            <span class="mp-trail-main"><span class="mp-trail-sub">Random trail</span><b>Roll a new one</b></span>
+            <span class="mp-trail-meta"><span class="mp-roll" aria-hidden="true">⟳</span></span>
+          </button>`;
+        }
+      }
+      trailHtml = `<div class="mp-trails" role="radiogroup" aria-label="Trail">${gen}${ZONES.map((z) =>
+        card(z, `data-mp="zone" data-zone="${z.id}"`, z.id === st.zoneId, z.subtitle, z.name),
+      ).join('')}</div>`;
     } else {
+      const sub = daily && st.zoneId === daily ? 'Trail of the day' : isGenerated(st.zoneId) ? 'Random trail' : zone.subtitle;
       trailHtml = `
-        <div class="mp-trail on static" style="--zone:${zone.accent}">
-          <span class="mp-trail-main"><span class="mp-trail-sub">${zone.subtitle}</span><b>${zone.name}</b></span>
+        <div class="mp-trail on static" style="--zone:${safeColor(zone.accent, '#a3e635')}">
+          <span class="mp-trail-main"><span class="mp-trail-sub">${esc(sub)}</span><b>${esc(zone.name)}</b></span>
           <span class="mp-trail-meta"><span class="zone-diff" title="Difficulty">${diffPips(zone.difficulty)}</span><span>~${formatClock(zone.parTime)}</span></span>
         </div>
-        <p class="mp-trail-desc">${zone.description}</p>
-        <p class="mp-note">The host picks the trail.</p>`;
+        <p class="mp-trail-desc">${esc(zone.description)}</p>
+        <p class="mp-note">The host picks the mode and the trail.</p>`;
     }
+    const modeHtml = isHost
+      ? `<div class="mp-modes" role="radiogroup" aria-label="Game mode">${GAME_MODES.map((m) => {
+          const on = m === st.mode;
+          return `<button class="mp-mode${on ? ' on' : ''}" data-mp="mode" data-m="${m}" role="radio" aria-checked="${on}"><b>${MODE_NAMES[m]}</b><span>${MODE_SHORT[m]}</span></button>`;
+        }).join('')}</div><p class="mp-mode-desc">${MODE_BLURBS[st.mode]}</p>`
+      : `<div class="mp-modes static"><div class="mp-mode on"><b>${MODE_NAMES[st.mode]}</b><span>${MODE_SHORT[st.mode]}</span></div></div><p class="mp-mode-desc">${MODE_BLURBS[st.mode]}</p>`;
 
     const others = players.filter((p) => !p.host);
     const readyCount = others.filter((p) => p.ready).length;
@@ -623,9 +750,12 @@ export class MultiplayerUI {
           <div class="mp-sec-title">Riders <b>${players.length}/${MAX_RIDERS}</b></div>
           <div class="mp-roster">${roster}</div>
           ${empty}
+          ${players.length > 1 ? this.emoteBarHtml() : ''}
         </section>
         <section>
-          <div class="mp-sec-title">Trail ${isHost ? '<b>you choose</b>' : ''}</div>
+          <div class="mp-sec-title">Mode ${isHost ? '<b>you choose</b>' : ''}</div>
+          ${modeHtml}
+          <div class="mp-sec-title mp-sec-gap">Trail</div>
           ${trailHtml}
         </section>
       </div>`;
@@ -635,7 +765,7 @@ export class MultiplayerUI {
         <button class="btn" data-mp="garage">Garage</button>
         ${
           isHost
-            ? `<button class="btn lime mp-big" data-mp="start">${allReady || others.length === 0 ? 'Start race →' : 'Start anyway →'}</button>`
+            ? `<button class="btn lime mp-big" data-mp="start">${allReady || others.length === 0 ? (st.mode === 'elim' ? 'Start series →' : st.mode === 'jam' ? 'Start jam →' : 'Start race →') : 'Start anyway →'}</button>`
             : `<button class="btn mp-big mp-ready${me?.ready ? ' on' : ''}" data-mp="ready" aria-pressed="${me?.ready ? 'true' : 'false'}">${me?.ready ? '✓ Ready' : 'Ready'}</button>`
         }
       </div>`;
@@ -653,7 +783,7 @@ export class MultiplayerUI {
       <div class="mp-rider${p.self ? ' self' : ''}${p.away ? ' away' : ''}">
         <i class="mp-swatch" style="--c:${safeColor(p.identity.livery?.primaryColor)}"></i>
         <div class="mp-rider-main">
-          <div class="mp-rider-name"><span class="mp-name-txt">${esc(p.identity.name)}</span>${p.self ? '<span class="mp-tag you">You</span>' : ''}</div>
+          <div class="mp-rider-name"><span class="mp-name-txt">${esc(p.identity.name)}</span>${p.self ? '<span class="mp-tag you">You</span>' : ''}${this.emoteChip(p.id)}</div>
           <div class="mp-rider-sub">${esc(bike)}${flags ? ` · <span class="mp-flag">${flags}</span>` : ''}</div>
         </div>
         ${right}
@@ -668,8 +798,8 @@ export class MultiplayerUI {
     let title = 'Race starting';
     let line = 'Loading the trail…';
     if (st.spectating || (me && !me.inRace)) {
-      title = 'Race in progress';
-      line = 'You joined mid-race. You’ll line up with everyone for the next one.';
+      title = st.series ? `Round ${st.series.round} in progress` : 'Race in progress';
+      line = this.watchReason();
     } else if (me?.retired) {
       title = 'You retired';
       line = 'The race is still running. Results show here when it closes.';
@@ -688,6 +818,90 @@ export class MultiplayerUI {
     return this.panel('mp-live', head, body, foot);
   }
 
+  /** Why the local player is watching rather than riding. */
+  private watchReason(): string {
+    const st = this.state;
+    const me = this.self();
+    if (me?.inRace && me.finished) return `You finished ${ordinal(me.place || 1)}. Watching the others.`;
+    if (me?.inRace && me.retired) return 'You retired. Watching the rest of the race.';
+    if (st.series && me && me.outRound > 0) return `You’re out (round ${me.outRound}). Watching round ${st.series.round}.`;
+    if (st.series && me && me.outRound < 0) return 'You joined mid-series. You’ll ride in the next one.';
+    return 'You joined mid-race. You’ll line up with everyone for the next one.';
+  }
+
+  // =====================================================================================
+  // Spectating: the race through a chase camera on another rider
+  // =====================================================================================
+
+  private spectatorHtml(): string {
+    const st = this.state;
+    const zone = zoneMeta(st.zoneId);
+    const racers = racersInOrder(st);
+    const watchId = this.engine.spectateTargetId;
+    const target = st.players.find((p) => p.id === watchId);
+    const clock = this.engine.net.raceClock();
+    const finishS = this.finishDistance();
+    const jam = st.mode === 'jam';
+
+    let status = '';
+    if (st.loading) status = `Waiting for riders to load · ${st.loading.loaded}/${st.loading.total}`;
+    else if (Number.isFinite(clock) && clock < 0) status = `Starting in ${Math.ceil(-clock)}s`;
+    else if (Number.isFinite(clock)) status = `<b class="mp-mono">${formatClock(clock)}</b>`;
+    if (st.raceEndsIn !== null) status += ` · closes in ${Math.ceil(st.raceEndsIn)}s`;
+
+    const val = (p: RoomPlayer): string => {
+      if (jam) return `${pts(p.score)} pts`;
+      if (p.finishTime !== null) return formatTime(p.finishTime);
+      if (p.left) return 'LEFT';
+      if (p.retired) return 'OUT';
+      return finishS > 0 ? `${Math.round(Math.max(0, Math.min(1, p.progress / finishS)) * 100)}%` : '';
+    };
+    const who = target
+      ? `<i class="mp-swatch" style="--c:${safeColor(target.identity.livery?.primaryColor)}"></i><b class="mp-name-txt">${esc(target.identity.name)}</b><em>${target.place ? ordinal(target.place) : ''}${target.finished ? ' · finished' : ''} · ${val(target)}</em>`
+      : `<b>Waiting for riders…</b>`;
+    const rows = racers
+      .map((p, i) => {
+        const cls = ['mp-s-row', 'mp-spec-row', p.id === watchId ? 'watching' : '', p.self ? 'self' : '', p.left || p.retired ? 'out' : '', p.finished ? 'done' : ''].filter(Boolean).join(' ');
+        const can = !p.self && !p.left && !p.retired;
+        return `<button class="${cls}" ${can ? `data-mp="watch" data-id="${esc(p.id)}"` : 'disabled'} aria-pressed="${p.id === watchId}"><b>${p.place || i + 1}</b><i class="mp-swatch" style="--c:${safeColor(p.identity.livery?.primaryColor)}"></i><span class="mp-name-txt">${esc(p.identity.name)}</span>${p.finished ? '<span class="mp-tick">✓</span>' : ''}<em>${val(p)}</em></button>`;
+      })
+      .join('');
+    const now = performance.now();
+    const notices = this.notices
+      .filter((n) => n.until > now)
+      .map((n) => `<div class="mp-notice ${n.tone}">${n.name ? `<span class="mp-name-txt">${esc(n.name)}</span>` : ''}<span class="mp-notice-txt">${esc(n.text)}</span></div>`)
+      .join('');
+    const series = st.series ? ` · ROUND ${st.series.round}` : '';
+    return `
+      <div class="mp-spec-root" role="region" aria-label="Watching the race">
+        <button class="mp-spec-tap" data-mp="spec-next" aria-label="Watch the next rider" tabindex="-1"></button>
+        <div class="mp-spec-top">
+          <div class="mp-spec-card">
+            <div class="mp-spec-eyebrow"><i class="mp-live-dot"></i>WATCHING · ${esc(MODE_NAMES[st.mode].toUpperCase())}${series} · ${esc(zone.name.toUpperCase())}</div>
+            <div class="mp-spec-who">${who}</div>
+            <div class="mp-spec-status">${status}</div>
+          </div>
+          <div class="mp-spec-list" aria-label="Standings">${rows}</div>
+        </div>
+        <div class="mp-notices mp-spec-notices" aria-live="polite">${notices}</div>
+        <div class="mp-spec-bottom">
+          <div class="mp-spec-nav">
+            <button class="btn mp-spec-arrow" data-mp="spec-prev" aria-label="Previous rider">‹</button>
+            <span class="mp-spec-hint">${this.host.touchActive() ? 'Tap to switch rider' : '<kbd>←</kbd><kbd>→</kbd> switch rider'}</span>
+            <button class="btn mp-spec-arrow" data-mp="spec-next" aria-label="Next rider">›</button>
+          </div>
+          <div class="mp-spec-foot">
+            <span class="mp-spec-why">${esc(this.watchReason())}</span>
+            <span class="mp-spec-btns">
+              ${st.isHost ? `<button class="btn" data-mp="end">End ${st.series ? 'round' : 'race'}</button>` : ''}
+              <button class="btn" data-mp="garage">Garage</button>
+              <button class="btn danger" data-mp="leave">Leave</button>
+            </span>
+          </div>
+        </div>
+      </div>`;
+  }
+
   // =====================================================================================
   // Standings tables
   // =====================================================================================
@@ -699,12 +913,23 @@ export class MultiplayerUI {
     if (racers.length === 0) return `<div class="mp-empty">No riders in this race.</div>`;
     const best = racers.reduce<number | null>((m, p) => (p.finishTime !== null && (m === null || p.finishTime < m) ? p.finishTime : m), null);
     const finishS = this.finishDistance();
+    const jam = st.mode === 'jam';
     const rows = racers
       .map((p, i) => {
         const place = p.place > 0 ? p.place : i + 1;
         let time: string;
         let gap: string;
-        if (p.finishTime !== null) {
+        if (jam) {
+          time = `${pts(p.score)}`;
+          gap =
+            p.finishTime !== null
+              ? formatTime(p.finishTime)
+              : final || p.left || p.retired
+                ? '<span class="mp-dnf">DNF</span>'
+                : finishS
+                  ? `${Math.round(Math.max(0, Math.min(1, p.progress / finishS)) * 100)}%`
+                  : '<span class="mp-riding">riding</span>';
+        } else if (p.finishTime !== null) {
           time = formatTime(p.finishTime);
           gap = best !== null && p.finishTime > best ? `+${((Math.round(p.finishTime * 100) - Math.round(best * 100)) / 100).toFixed(2)}` : best !== null ? '—' : '';
         } else if (final || p.left || p.retired) {
@@ -717,20 +942,25 @@ export class MultiplayerUI {
         const tags = [p.self ? '<span class="mp-tag you">You</span>' : '', p.left ? '<span class="mp-tag left">Left</span>' : '', p.retired ? '<span class="mp-tag left">Retired</span>' : '', p.away && !p.left ? '<span class="mp-tag away">Away</span>' : '']
           .filter(Boolean)
           .join('');
+        const outTag = st.series && p.outRound === st.series.round && final ? '<span class="mp-tag left">Out</span>' : '';
         const medal = p.finishTime !== null && place <= 3 ? ` m${place}` : '';
+        const scoreCol = jam ? '' : p.finishTime !== null ? Math.round(p.score).toLocaleString() : final ? '—' : '';
         return `
           <div class="mp-tr${p.self ? ' self' : ''}${p.left || p.retired ? ' out' : ''}">
             <span class="mp-pl${medal}">${p.finishTime !== null || !final ? place : '—'}</span>
-            <span class="mp-who"><i class="mp-swatch" style="--c:${safeColor(p.identity.livery?.primaryColor)}"></i><span class="mp-name-txt">${esc(p.identity.name)}</span>${tags}</span>
+            <span class="mp-who"><i class="mp-swatch" style="--c:${safeColor(p.identity.livery?.primaryColor)}"></i><span class="mp-name-txt">${esc(p.identity.name)}</span>${tags}${outTag}${this.emoteChip(p.id)}</span>
             <span class="mp-num">${time}${p.finished ? ' <span class="mp-tick" aria-label="finished">✓</span>' : ''}</span>
             <span class="mp-num mp-gap">${gap}</span>
-            <span class="mp-num mp-score">${p.finishTime !== null ? Math.round(p.score).toLocaleString() : final ? '—' : ''}</span>
+            <span class="mp-num mp-score">${scoreCol}</span>
           </div>`;
       })
       .join('');
+    const head = jam
+      ? `<span>#</span><span>Rider</span><span class="mp-num">Score</span><span class="mp-num mp-gap">${final ? 'Time' : 'Time / %'}</span><span class="mp-num mp-score"></span>`
+      : `<span>#</span><span>Rider</span><span class="mp-num">${final ? 'Time' : 'Time / %'}</span><span class="mp-num mp-gap">Gap</span><span class="mp-num mp-score">Score</span>`;
     return `
-      <div class="mp-table${final ? ' final' : ' live'}">
-        <div class="mp-tr mp-th"><span>#</span><span>Rider</span><span class="mp-num">${final ? 'Time' : 'Time / %'}</span><span class="mp-num mp-gap">Gap</span><span class="mp-num mp-score">Score</span></div>
+      <div class="mp-table${final ? ' final' : ' live'}${jam ? ' jam' : ''}">
+        <div class="mp-tr mp-th">${head}</div>
         ${rows}
       </div>`;
   }
@@ -743,27 +973,71 @@ export class MultiplayerUI {
 
   private resultsHeadHtml(): string {
     const st = this.state;
-    const zone = getZoneMeta(st.zoneId);
+    const zone = zoneMeta(st.zoneId);
     const racers = racersInOrder(st);
     const winner = racers.find((p) => p.finishTime !== null);
-    const title = winner ? `${winner.self ? 'You win' : `${esc(winner.identity.name)} wins`}` : 'No finishers';
+    const name = (p: RoomPlayer): string => (p.self ? 'You' : esc(p.identity.name));
+    let title = winner ? `${winner.self ? 'You win' : `${esc(winner.identity.name)} wins`}` : 'No finishers';
+    let extra = winner?.finishTime != null ? ` <span class="mp-mono">${formatTime(winner.finishTime)}</span>` : '';
+    let eyebrow = `RESULTS · ${esc(zone.name.toUpperCase())} · RACE ${st.raceId}`;
+    if (st.mode === 'jam') {
+      eyebrow = `TRICK JAM · ${esc(zone.name.toUpperCase())}`;
+      extra = winner ? ` <span class="mp-mono">${pts(winner.score)} pts</span>` : '';
+    }
+    const se = st.series;
+    if (se) {
+      eyebrow = `ELIMINATION · ROUND ${se.round} · ${esc(zone.name.toUpperCase())}`;
+      const champ = st.players.find((p) => p.id === se.winnerId);
+      const out = se.lastOut.map((id) => st.players.find((p) => p.id === id)).filter((p): p is RoomPlayer => !!p);
+      if (se.done) {
+        title = champ ? (champ.self ? 'You win the series' : `${esc(champ.identity.name)} wins the series`) : 'Series over';
+        extra = '';
+      } else {
+        title = out.length ? `${out.map(name).join(' & ')} ${out.length === 1 && !out[0].self ? 'is' : 'are'} out` : 'Nobody out — run it again';
+        extra = '';
+      }
+    }
     return `
-      <div class="panel-header mp-room-head" style="--zone:${zone.accent}">
+      <div class="panel-header mp-room-head" style="--zone:${safeColor(zone.accent, '#a3e635')}">
         <div class="mp-code-block">
-          <div class="panel-eyebrow">RESULTS · ${zone.name.toUpperCase()} · RACE ${st.raceId}</div>
-          <h2 class="mp-results-title">${title}${winner?.finishTime != null ? ` <span class="mp-mono">${formatTime(winner.finishTime)}</span>` : ''}</h2>
+          <div class="panel-eyebrow">${eyebrow}</div>
+          <h2 class="mp-results-title">${title}${extra}</h2>
         </div>
       </div>`;
   }
 
+  /** Elimination: who is still in, and when the next round starts. */
+  private seriesLineHtml(): string {
+    const st = this.state;
+    const se = st.series;
+    if (!se) return '';
+    const me = this.self();
+    const still = st.players.filter((p) => p.outRound === 0 && !p.left);
+    const chips = still.map((p) => `<span class="mp-still${p.self ? ' self' : ''}">${esc(p.identity.name)}</span>`).join('');
+    let line: string;
+    if (se.done) line = `Series over after ${se.round} round${se.round === 1 ? '' : 's'}.`;
+    else if (se.nextIn !== null) line = `Round ${se.round + 1} starts in <b>${Math.ceil(se.nextIn)}s</b>${me && me.outRound !== 0 ? ' — you’ll watch it' : ''}`;
+    else line = `Round ${se.round + 1} is next.`;
+    return `<div class="mp-series"><span class="mp-series-line">${line}</span>${se.done ? '' : `<span class="mp-series-still"><small>Still in</small>${chips}</span>`}</div>`;
+  }
+
   private resultsBodyHtml(): string {
     const me = this.self();
+    const st = this.state;
     let mine = '';
     if (me && me.inRace) {
-      mine =
-        me.finishTime !== null
-          ? `<div class="mp-mine">You finished <b>${ordinal(me.place || 1)}</b> in <b class="mp-mono">${formatTime(me.finishTime)}</b></div>`
-          : `<div class="mp-mine dim">You didn’t finish this one.</div>`;
+      if (st.mode === 'jam') {
+        mine =
+          me.finishTime !== null
+            ? `<div class="mp-mine">You placed <b>${ordinal(me.place || 1)}</b> with <b class="mp-mono">${pts(me.score)}</b> points</div>`
+            : `<div class="mp-mine dim">You didn’t finish this one, so your score doesn’t count.</div>`;
+      } else {
+        mine =
+          me.finishTime !== null
+            ? `<div class="mp-mine">You finished <b>${ordinal(me.place || 1)}</b> in <b class="mp-mono">${formatTime(me.finishTime)}</b></div>`
+            : `<div class="mp-mine dim">You didn’t finish this one.</div>`;
+      }
+      if (st.series && me.outRound === st.series.round) mine += `<div class="mp-mine dim">You’re out of the series${st.series.done ? '' : ' — watch the rest from here'}.</div>`;
     }
     return `${mine}${this.tableHtml(true)}`;
   }
@@ -771,17 +1045,19 @@ export class MultiplayerUI {
   private resultsFootHtml(): string {
     const st = this.state;
     const hostP = st.players.find((p) => p.host);
+    const se = st.series;
+    const running = !!se && !se.done;
     if (st.isHost) {
       return `
-        <div class="mp-foot-note">Run it back, or pick another trail in the lobby.</div>
+        <div class="mp-foot-note">${running ? 'The next round starts by itself.' : 'Run it back, or pick another trail in the lobby.'}</div>
         <div class="mp-foot-btns">
           <button class="btn danger" data-mp="leave">Leave</button>
-          <button class="btn" data-mp="to-lobby">Back to lobby</button>
-          <button class="btn lime mp-big" data-mp="again">Race again →</button>
+          <button class="btn" data-mp="to-lobby">${running ? 'End series' : 'Back to lobby'}</button>
+          <button class="btn lime mp-big" data-mp="again">${running ? 'Next round now →' : se ? 'New series →' : st.mode === 'jam' ? 'Jam again →' : 'Race again →'}</button>
         </div>`;
     }
     return `
-      <div class="mp-foot-note"><i class="mp-live-dot idle"></i>Waiting for ${hostP ? esc(hostP.identity.name) : 'the host'} to start the next race…</div>
+      <div class="mp-foot-note"><i class="mp-live-dot idle"></i>${running ? 'Next round starts by itself…' : `Waiting for ${hostP ? esc(hostP.identity.name) : 'the host'} to start the next race…`}</div>
       <div class="mp-foot-btns"><button class="btn danger" data-mp="leave">Leave room</button></div>`;
   }
 
@@ -806,6 +1082,7 @@ export class MultiplayerUI {
         <div class="mp-standings" id="mp-standings" aria-label="Live standings"></div>
         <div class="mp-notices" id="mp-notices" aria-live="polite"></div>
         <div class="mp-countdown" id="mp-countdown" aria-live="assertive"></div>
+        <div class="mp-bellwrap" id="mp-bellwrap"></div>
         <div id="mp-overlay"></div>
       </div>`;
   }
@@ -880,6 +1157,7 @@ export class MultiplayerUI {
       target: q('mp-target'),
       pauseClock: q('mp-pause-clock'),
       pauseTable: q('mp-pause-table'),
+      bell: q('mp-bellwrap'),
     };
     this.cache = {};
     if (this.layer) this.layer.addEventListener('click', (ev) => this.onClick(ev));
@@ -911,19 +1189,25 @@ export class MultiplayerUI {
     let target = '';
     if (inRoom) {
       const n = racers.length;
-      if (st.phase === 'results') target = 'RACE CLOSED';
-      else if (me && me.place > 0 && Number.isFinite(clock) && clock >= 0) target = `${ordinal(me.place).toUpperCase()} OF ${n}`;
-      else target = `RACE · ${n} RIDER${n === 1 ? '' : 'S'}`;
+      const label = st.series ? `ROUND ${st.series.round}` : st.mode === 'jam' ? 'JAM' : 'RACE';
+      if (st.phase === 'results') target = st.series ? `ROUND ${st.series.round} CLOSED` : `${label} CLOSED`;
+      else if (me && me.place > 0 && Number.isFinite(clock) && clock >= 0) target = `${st.series ? `${label} · ` : ''}${ordinal(me.place).toUpperCase()} OF ${n}${st.mode === 'jam' ? ` · ${pts(me.score)} PTS` : ''}`;
+      else target = `${label} · ${n} RIDER${n === 1 ? '' : 'S'}`;
       if (st.raceEndsIn !== null && st.phase === 'racing') target += ` · CLOSES ${Math.ceil(st.raceEndsIn)}s`;
     }
     this.put('target', r.target, esc(target));
 
     // ---- countdown: from the shared clock only ----
     let cd = '';
-    if (inRoom && lined && !paused && Number.isFinite(clock) && (st.phase === 'countdown' || st.phase === 'racing') && clock < 0.9) {
+    const modeLine = `<div class="mp-cd-mode">${MODE_NAMES[st.mode]}${st.series ? ` · Round ${st.series.round}` : ''}</div>`;
+    if (inRoom && lined && !paused && st.loading && st.phase === 'countdown') {
+      // The host holds the 3-2-1 until everyone's trail has loaded.
+      const names = racers.map((p) => `<span class="${p.self ? 'me ' : ''}${p.loaded ? 'ok' : 'wait'}">${esc(p.identity.name)}</span>`).join('');
+      cd = `<div class="mp-cd ready">${modeLine}<div class="mp-cd-lbl">Waiting for riders</div><div class="mp-cd-sub">${st.loading.loaded}/${st.loading.total} loaded · starting anyway in ${st.loading.endsIn}s</div><div class="mp-cd-riders">${names}</div></div>`;
+    } else if (inRoom && lined && !paused && Number.isFinite(clock) && (st.phase === 'countdown' || st.phase === 'racing') && clock < 0.9) {
       if (clock < -3) {
-        const names = racers.map((p) => `<span${p.self ? ' class="me"' : ''}>${esc(p.identity.name)}</span>`).join('');
-        cd = `<div class="mp-cd ready"><div class="mp-cd-lbl">Get ready</div><div class="mp-cd-sub">Starting in ${Math.ceil(-clock)}s · hold your brakes</div><div class="mp-cd-riders">${names}</div></div>`;
+        const names = racers.map((p) => `<span${p.self ? ' class="me"' : ''}>${esc(p.identity.name)}${this.emoteChip(p.id)}</span>`).join('');
+        cd = `<div class="mp-cd ready">${modeLine}<div class="mp-cd-lbl">Get ready</div><div class="mp-cd-sub">Starting in ${Math.ceil(-clock)}s · hold your brakes · <kbd>B</kbd> bell</div><div class="mp-cd-riders">${names}</div></div>`;
       } else if (clock < 0) {
         const n = Math.ceil(-clock);
         cd = `<div class="mp-cd num n${n}" data-n="${n}">${n}</div>`;
@@ -935,7 +1219,7 @@ export class MultiplayerUI {
 
     // ---- overlay: finished-and-waiting, or results ----
     let overlayKey = '';
-    if (inRoom && st.phase === 'results') overlayKey = `results:${st.raceId}:${st.isHost}`;
+    if (inRoom && st.phase === 'results') overlayKey = `results:${st.raceId}:${st.isHost}:${st.series?.done ?? ''}`;
     else if (inRoom && this.localFinished() && (st.phase === 'racing' || st.phase === 'countdown')) overlayKey = `finish:${st.raceId}`;
     if (this.cache.overlayKey !== overlayKey) {
       this.cache.overlayKey = overlayKey;
@@ -948,15 +1232,28 @@ export class MultiplayerUI {
       const ov = r.overlay;
       if (overlayKey.startsWith('results')) {
         this.put('ovTable', ov.querySelector<HTMLElement>('#mp-ov-table'), this.resultsBodyHtml());
+        this.put('ovSeries', ov.querySelector<HTMLElement>('#mp-ov-series'), this.seriesLineHtml());
       } else {
         this.put('ovTable', ov.querySelector<HTMLElement>('#mp-ov-table'), this.tableHtml(false));
         const closes = st.raceEndsIn !== null ? `Race closes in <b>${Math.ceil(Math.max(0, st.raceEndsIn))}s</b>` : 'Waiting for the others to finish…';
         this.put('ovCloses', ov.querySelector<HTMLElement>('#mp-ov-closes'), closes);
         const place = me && me.place > 0 ? me.place : 0;
         this.put('ovPlace', ov.querySelector<HTMLElement>('#mp-ov-place'), place ? `${place}<small>${ordinal(place).slice(-2)}</small>` : '✓');
-        this.put('ovSub', ov.querySelector<HTMLElement>('#mp-ov-sub'), place ? `${ordinal(place)} of ${racers.length} so far` : 'Finished');
+        this.put('ovSub', ov.querySelector<HTMLElement>('#mp-ov-sub'), place ? `${ordinal(place)} of ${racers.length} so far${st.mode === 'jam' && me ? ` · ${pts(me.score)} pts` : ''}` : 'Finished');
+        const riding = racers.some((p) => !p.self && !p.finished && !p.left && !p.retired);
+        this.put('ovWatch', ov.querySelector<HTMLElement>('#mp-ov-watch'), riding ? '<button class="btn" data-mp="watch-live">Watch the others →</button>' : '');
       }
     }
+
+    // ---- bell (touch / click; B and the pad's d-pad up work too) ----
+    const canRing = inRoom && lined && !paused && !overlayKey && (st.phase === 'countdown' || st.phase === 'racing') && !!me?.inRace && !me.finished && !me.retired;
+    const flash = now < this.bellFlashUntil;
+    this.put(
+      'bell',
+      r.bell,
+      canRing ? `<button class="mp-bell${flash ? ' rung' : ''}" data-mp="bell" aria-label="Ring your bell">${BELL_SVG}${this.host.touchActive() ? '' : '<kbd>B</kbd>'}</button>` : '',
+    );
+
 
     // ---- compact standings ----
     // Before GO everyone is on 0%: the countdown card lists the riders instead.
@@ -1010,6 +1307,7 @@ export class MultiplayerUI {
         let val: string;
         if (p.left) val = 'LEFT';
         else if (p.retired) val = 'OUT';
+        else if (this.state.mode === 'jam') val = pts(p.score);
         else if (p.finishTime !== null) val = leaderT !== null && p.finishTime > leaderT ? `+${(p.finishTime - leaderT).toFixed(1)}` : formatTime(p.finishTime);
         else if (p.away) val = 'AWAY';
         else if (finishS > 0) val = `${Math.round(Math.max(0, Math.min(1, p.progress / finishS)) * 100)}%`;
@@ -1026,7 +1324,7 @@ export class MultiplayerUI {
         <div class="panel-backdrop pointer-auto mp-over">
           <div class="panel-window mp-window mp-results-window">
             ${this.resultsHeadHtml()}
-            <div class="panel-body" id="mp-ov-table"></div>
+            <div class="panel-body"><div id="mp-ov-table"></div><div class="mp-ov-series" id="mp-ov-series"></div>${this.emoteBarHtml()}</div>
             <div class="mp-foot">${this.resultsFootHtml()}</div>
           </div>
         </div>`;
@@ -1041,8 +1339,8 @@ export class MultiplayerUI {
           <div class="fin-head" style="--zone:${zone.accent}">
             <div class="fin-medal mp-place" id="mp-ov-place"></div>
             <div>
-              <div class="fin-zone">${zone.name} · Finished</div>
-              <div class="fin-time">${formatTime(time)}</div>
+              <div class="fin-zone">${esc(zone.name)} · Finished</div>
+              <div class="fin-time">${formatTime(time)}${st.mode === 'jam' ? ` <small class="mp-fin-pts">${pts(me?.score ?? this.localFinish?.score ?? 0)} pts</small>` : ''}</div>
               <div class="fin-sub" id="mp-ov-sub"></div>
             </div>
           </div>
@@ -1051,8 +1349,8 @@ export class MultiplayerUI {
             <div id="mp-ov-table"></div>
           </div>
           <div class="mp-foot">
-            <div class="mp-foot-note">Results appear when the race closes.</div>
-            <div class="mp-foot-btns"><button class="btn danger" data-mp="leave">Leave room</button></div>
+            <div class="mp-foot-note">Results appear when the ${st.series ? 'round' : st.mode === 'jam' ? 'jam' : 'race'} closes.</div>
+            <div class="mp-foot-btns"><span id="mp-ov-watch"></span><button class="btn danger" data-mp="leave">Leave room</button></div>
           </div>
         </div>
       </div>`;
@@ -1164,6 +1462,48 @@ export class MultiplayerUI {
         }
         return;
       }
+      case 'zone-daily':
+      case 'zone-random': {
+        if (!this.state.isHost || !genTrailsAvailable()) return;
+        const id = action === 'zone-daily' ? dailyZoneId() : randomZoneId();
+        if (isZoneId(id) && id !== this.state.zoneId) {
+          net.setZone(id);
+          this.refreshMenu();
+        }
+        return;
+      }
+      case 'mode': {
+        const m = el.dataset.m as GameMode | undefined;
+        if (m && GAME_MODES.includes(m) && this.state.isHost) {
+          net.setMode(m);
+          this.refreshMenu();
+        }
+        return;
+      }
+      case 'emote': {
+        const k = el.dataset.k as ReactionKind | undefined;
+        if (k && EMOTES.includes(k) && !net.react(k)) {
+          el.classList.add('wait');
+          window.setTimeout(() => el.classList.remove('wait'), 400);
+        }
+        return;
+      }
+      case 'bell':
+        this.engine.ringBell();
+        return;
+      case 'spec-prev':
+        this.engine.spectateCycle(-1);
+        return;
+      case 'spec-next':
+        this.engine.spectateCycle(1);
+        return;
+      case 'watch':
+        if (el.dataset.id) this.engine.spectatePick(el.dataset.id);
+        return;
+      case 'watch-live':
+        // Finished: leave the finish card and watch the rest live (the race keeps our result).
+        this.engine.openMenu();
+        return;
       default:
         return;
     }
@@ -1205,7 +1545,8 @@ export class MultiplayerUI {
     this.dialogOpen = true;
     const net = this.engine.net;
     if (a.kind === 'create') {
-      const zone = ZONES.some((z) => z.id === this.engine.currentZoneId) ? this.engine.currentZoneId : 'honey_run';
+      const cur = this.engine.currentZoneId;
+      const zone = ZONES.some((z) => z.id === cur) || (isGenerated(cur) && isZoneId(cur)) ? cur : 'honey_run';
       const code = net.createRoom(this.engine.getRiderIdentity(), zone);
       if (code) this.setUrlRoom(code);
     } else {
