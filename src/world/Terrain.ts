@@ -457,13 +457,16 @@ function buildRibbon(
   colorAt: (x: number, z: number, h: number, slope: number, out: THREE.Color) => void,
   slopeAt: (x: number, z: number) => number
 ): THREE.Mesh {
-  // Row positions: regular spacing plus every feature corner so lips and drops stay crisp.
+  // Row positions: fine along-trail spacing plus dense subdivision over sculpted jumps/features.
   const rowS: number[] = [];
-  for (let s = 0; s <= trail.length; s += 1.25) rowS.push(s);
+  for (let s = 0; s <= trail.length; s += 0.78) rowS.push(s);
   rowS.push(trail.length);
   for (const f of trail.feats) {
     for (const b of f.breaks) rowS.push(clamp(f.s0 + b, 0, trail.length));
     rowS.push(f.s0, f.s0 + f.len);
+    if (f.kind === 'table' || f.kind === 'double' || f.kind === 'mound' || f.kind === 'rollers' || f.kind === 'ledge') {
+      for (let d = 0.35; d < f.len; d += 0.38) rowS.push(clamp(f.s0 + d, 0, trail.length));
+    }
   }
   rowS.sort((a, b) => a - b);
   const rows: number[] = [];

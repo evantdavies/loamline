@@ -23,9 +23,9 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.seg(30, { turn: -110, grade: -0.06 }); // linked berms
       t.seg(12, { grade: -0.07 });
       t.seg(28, { turn: 80, grade: -0.06 });
-      t.seg(18, { grade: -0.08 });
-      t.table(1.7, { lip: 28, deck: 4.8, grade: -0.04 });
-      t.mark('token', { label: 'Gull Table', lat: 0, up: 3.4, at: -9 });
+      t.seg(18, { grade: -0.1 });
+      t.table(2.05, { lip: 30, deck: 7.0, grade: -0.08 });
+      t.mark('token', { label: 'Gull Table', lat: 0, up: 3.9, at: -11 });
       t.seg(24, { grade: -0.07 });
       t.checkpoint('Split 1');
       t.seg(40, { grade: -0.07, sideSlope: -0.3 }); // exposed traverse
@@ -39,9 +39,9 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.rollers(4, 0.5, 9.5, { grade: -0.04 });
       t.seg(8, { grade: -0.06 });
       t.seg(30, { turn: 115, grade: -0.06 });
-      t.seg(18, { grade: -0.08 });
-      t.double(2.0, 6.2, { lip: 30, grade: -0.05 });
-      t.mark('token', { label: 'Blowhole Gap', lat: 0, up: 3.9, at: -9 });
+      t.seg(18, { grade: -0.1 });
+      t.double(2.25, 7.2, { lip: 31, grade: -0.08 });
+      t.mark('token', { label: 'Blowhole Gap', lat: 0, up: 4.3, at: -11 });
       t.seg(24, { grade: -0.06 });
       t.checkpoint('Split 2');
       t.seg(36, { grade: -0.07, sideSlope: 0.26 }); // last traverse
@@ -52,8 +52,8 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.seg(14, { grade: -0.04 });
       t.seg(28, { turn: 90, grade: -0.06 });
       t.mark('token', { label: 'Lookout Corner', lat: 1.8, up: 1.9, at: -14 });
-      t.seg(18, { grade: -0.09 });
-      t.table(2.2, { lip: 30, deck: 5.8, grade: -0.04 });
+      t.seg(18, { grade: -0.1 });
+      t.table(2.4, { lip: 32, deck: 7.4, grade: -0.08 });
       t.seg(26, { grade: -0.05 });
       t.seg(24, { turn: -50, grade: -0.04 });
       t.seg(26, { grade: -0.02, width: 7 });
@@ -89,11 +89,11 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.seg(12, { grade: -0.08 });
       t.checkpoint('Split 1');
       t.seg(26, { turn: -100, grade: -0.07, sideSlope: -0.2 });
-      t.seg(12, { grade: -0.08 });
-      t.woodKicker(5.6, 28, { grade: -0.03, deck: 3.2 });
-      t.mark('token', { label: 'Powder Shot', lat: 0, up: 4.0, at: 3.5 });
-      t.seg(4.0, { grade: -0.06 });
-      t.mound(1.5, { grade: -0.05, land: 27 });
+      t.seg(12, { grade: -0.09 });
+      t.woodKicker(5.8, 29, { grade: -0.04, deck: 3.2 });
+      t.mark('token', { label: 'Powder Shot', lat: 0, up: 4.3, at: 4.4 });
+      t.seg(5.8, { grade: -0.08 });
+      t.mound(1.85, { grade: -0.07, land: 29 });
       t.seg(16, { grade: -0.07 });
       t.roots(16, 0.09, { grade: -0.08 });
       t.log(0.3);
@@ -112,9 +112,9 @@ export const EXTRA_ZONE_DESIGNS: Partial<Record<ZoneId, { theme: string; seed: n
       t.bridge(22, 1.8, { grade: -0.02, deck: 2.9, rampIn: 10, rampOut: 0 }); // ride off the end
       t.seg(22, { grade: -0.16 });
       t.seg(26, { turn: 95, grade: -0.07, sideSlope: 0.16 });
-      t.seg(14, { grade: -0.08 });
-      t.table(1.8, { lip: 28, deck: 5, grade: -0.04 });
-      t.mark('token', { label: 'Last Drift', lat: 0, up: 3.5, at: -9 });
+      t.seg(16, { grade: -0.1 });
+      t.table(2.15, { lip: 30, deck: 7.0, grade: -0.08 });
+      t.mark('token', { label: 'Last Drift', lat: 0, up: 4.0, at: -11 });
       t.seg(18, { grade: -0.07 });
       t.seg(22, { turn: -75, grade: -0.07, sideSlope: -0.14 }); // tight S-berms
       t.seg(10, { grade: -0.06 });

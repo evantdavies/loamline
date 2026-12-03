@@ -62,7 +62,7 @@ export function buildSpectators(
   const rest = merge([
     part(new THREE.BoxGeometry(0.15, 0.84, 0.17), 0x2a2d33, mat4(-0.11, 0.42, 0)),
     part(new THREE.BoxGeometry(0.15, 0.84, 0.17), 0x2a2d33, mat4(0.11, 0.42, 0)),
-    part(new THREE.IcosahedronGeometry(0.15, 0), skin, mat4(0, 1.58, 0)),
+    part(new THREE.IcosahedronGeometry(0.15, 1), skin, mat4(0, 1.58, 0)),
     part(new THREE.BoxGeometry(0.1, 0.1, 0.1), skin, mat4(-0.43, 1.76, 0)),
     part(new THREE.BoxGeometry(0.1, 0.1, 0.1), skin, mat4(0.43, 1.76, 0)),
   ]);
@@ -133,7 +133,7 @@ export function buildTrailDressing(
         const sc = 0.14 + rng() * rng() * 0.34;
         const y = groundAt(pose.x, pose.z);
         tmp.copy(rockCol).multiplyScalar(0.75 + rng() * 0.5);
-        const base = rng() < 0.5 ? new THREE.DodecahedronGeometry(1, 0) : new THREE.IcosahedronGeometry(1, 0);
+        const base = rng() < 0.5 ? new THREE.DodecahedronGeometry(1, 1) : new THREE.IcosahedronGeometry(1, 1);
         // Mostly buried: slabs and baby-heads poking a few centimetres proud.
         rockParts.push(part(base, tmp, mat4(pose.x, y - sc * 0.3, pose.z, rng() * 0.5, rng() * 6.3, rng() * 0.5, sc * (1 + rng() * 0.8), sc * 0.42, sc)));
       }
@@ -142,7 +142,7 @@ export function buildTrailDressing(
       const hw = pose0.halfW + 0.6;
       for (let k = -1; k < f.len * 0.42 + 1; k++) {
         let prev: THREE.Vector3 | null = null;
-        for (let lat = -hw; lat <= hw + 0.01; lat += 0.45) {
+        for (let lat = -hw; lat <= hw + 0.01; lat += 0.3) {
           const d = (Math.PI / 2 + 2 * Math.PI * k - lat * 0.55 - Math.sin(lat * 0.9) * 0.8) / 2.4;
           if (d < 0.3 || d > f.len - 0.3) {
             prev = null;
@@ -158,7 +158,7 @@ export function buildTrailDressing(
               new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()),
               new THREE.Vector3(1, 1, 1)
             );
-            rootParts.push(part(new THREE.CylinderGeometry(0.05, 0.062, len * 1.06, 5, 1), hash2(k, lat) > 0.5 ? 0x5a3d24 : 0x6a4a2c, m));
+            rootParts.push(part(new THREE.CylinderGeometry(0.05, 0.062, len * 1.06, 10, 1), hash2(k, lat) > 0.5 ? 0x5a3d24 : 0x6a4a2c, m));
           }
           prev = v;
         }
@@ -170,7 +170,7 @@ export function buildTrailDressing(
         const pose0 = trail.poseAt(s);
         const pose = trail.poseAt(s, (rng() * 2 - 1) * pose0.halfW * 0.5);
         const r = 0.7 + rng() * 0.9;
-        const g = new THREE.CircleGeometry(r, 7);
+        const g = new THREE.CircleGeometry(r, 16);
         g.rotateX(-Math.PI / 2);
         puddleParts.push(part(g, 0x3a2c22, mat4(pose.x, groundAt(pose.x, pose.z) + 0.035, pose.z, 0, rng() * 6.3, 0, 1, 1, 0.55 + rng() * 0.4)));
       }
@@ -184,7 +184,7 @@ export function buildTrailDressing(
       for (const side of [-1, 1]) {
         const p = trail.poseAt(s, side * (pose0.halfW + 1.3));
         const y = groundAt(p.x, p.z);
-        signParts.push(part(new THREE.CylinderGeometry(0.035, 0.045, 1.5, 5, 1), 0x4a3524, mat4(p.x, y + 0.7, p.z)));
+        signParts.push(part(new THREE.CylinderGeometry(0.035, 0.045, 1.5, 10, 1), 0x4a3524, mat4(p.x, y + 0.7, p.z)));
         // Diamond board facing up the trail, with a black bar across it.
         const face = p.yaw + Math.PI;
         signParts.push(part(new THREE.BoxGeometry(0.62, 0.62, 0.04), 0xf2c21c, mat4(p.x, y + 1.6, p.z, 0, face, Math.PI / 4)));
@@ -370,7 +370,7 @@ export function buildCourseTape(
     if (run.length >= 3) {
       for (let i = 0; i < run.length; i++) {
         const p = run[i];
-        parts.push(part(new THREE.CylinderGeometry(0.028, 0.034, 1.25, 5), 0x2b2e33, mat4(p.x, p.y + 0.55, p.z)));
+        parts.push(part(new THREE.CylinderGeometry(0.028, 0.034, 1.25, 10), 0x2b2e33, mat4(p.x, p.y + 0.55, p.z)));
         if (i === 0) continue;
         const q = run[i - 1];
         // Two bands of tape, sagging a little between the poles.
@@ -453,7 +453,7 @@ export function buildLanterns(
     const z = pose.z + pose.rz * lat;
     const y = groundAt(x, z);
     const H = 2.3;
-    postParts.push(part(new THREE.CylinderGeometry(0.035, 0.05, H, 5), 0x2a2622, mat4(x, y + H / 2, z)));
+    postParts.push(part(new THREE.CylinderGeometry(0.035, 0.05, H, 10), 0x2a2622, mat4(x, y + H / 2, z)));
     // The arm reaches in over the trail edge.
     const ax = x - pose.rx * side * 0.28;
     const az = z - pose.rz * side * 0.28;
@@ -465,7 +465,7 @@ export function buildLanterns(
     // Light pool: a soft disc draped over whatever is underneath.
     const R = 5.2;
     const RINGS = [0, 0.45, 1];
-    const SEG = 14;
+    const SEG = 22;
     const pt = (ri: number, a: number): [number, number, number, number] => {
       const r = R * RINGS[ri];
       const px = lx + Math.cos(a) * r;

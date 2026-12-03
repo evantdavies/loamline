@@ -57,16 +57,18 @@ class Kit {
 
   /** Upright cylinder / cone sitting on y. */
   public cyl(rt: number, rb: number, h: number, seg: number, c: number, x = 0, y = 0, z = 0, ry = 0, glow = false): void {
-    this.add(new THREE.CylinderGeometry(rt, rb, h, seg), c, mat4(x, y + h / 2, z, 0, ry, 0), glow);
+    const smoothSeg = seg >= 5 ? Math.max(seg, 12) : seg;
+    this.add(new THREE.CylinderGeometry(rt, rb, h, smoothSeg), c, mat4(x, y + h / 2, z, 0, ry, 0), glow);
   }
 
   /** Round bar between two points. */
-  public tube(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, r: number, c: number, seg = 6, r2 = r): void {
+  public tube(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, r: number, c: number, seg = 10, r2 = r): void {
     const d = new THREE.Vector3(x2 - x1, y2 - y1, z2 - z1);
     const len = d.length();
     const q = new THREE.Quaternion().setFromUnitVectors(UP, d.normalize());
     const m = new THREE.Matrix4().compose(new THREE.Vector3((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2), q, ONE);
-    this.add(new THREE.CylinderGeometry(r2, r, len, seg), c, m);
+    const smoothSeg = seg >= 5 ? Math.max(seg, 10) : seg;
+    this.add(new THREE.CylinderGeometry(r2, r, len, smoothSeg), c, m);
   }
 
   /** Square bar between two points (w across, h up). */
@@ -88,10 +90,10 @@ class Kit {
 
   /** Faceted boulder centred on (x, y, z). */
   public rock(r: number, c: number, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1, rot = 0): void {
-    this.add(new THREE.DodecahedronGeometry(r, 0), c, mat4(x, y, z, rot, rot * 1.7, rot * 0.6, sx, sy, sz));
+    this.add(new THREE.DodecahedronGeometry(r, 1), c, mat4(x, y, z, rot, rot * 1.7, rot * 0.6, sx, sy, sz));
   }
 
-  public ball(r: number, c: number, x: number, y: number, z: number, detail = 1, sy = 1, glow = false): void {
+  public ball(r: number, c: number, x: number, y: number, z: number, detail = 2, sy = 1, glow = false): void {
     this.add(new THREE.IcosahedronGeometry(r, detail), c, mat4(x, y, z, 0, 0, 0, 1, sy, 1), glow);
   }
 }

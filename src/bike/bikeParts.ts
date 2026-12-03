@@ -230,13 +230,13 @@ function buildWheel(opts: WheelOpts, mats: BikeMaterials, geos: THREE.BufferGeom
       [tyreOuter - 0.043, -0.027],
       [tyreOuter - 0.017, -0.029],
     ],
-    24,
+    36,
     RUBBER,
     origin
   );
 
   // Knobs: a centre row plus staggered shoulder blocks.
-  const knobCount = 24;
+  const knobCount = 30;
   const knobCol = '#111214';
   for (let i = 0; i < knobCount; i++) {
     const ang = (i / knobCount) * Math.PI * 2;
@@ -271,19 +271,19 @@ function buildWheel(opts: WheelOpts, mats: BikeMaterials, geos: THREE.BufferGeom
       [rimInner, 0.011],
       [rimInner, -0.011],
     ],
-    24,
+    36,
     opts.rimColor,
     origin
   );
 
   // Hub shell + flanges.
   const hubHalf = opts.rear ? 0.062 : 0.05;
-  set.metal.cylX(0, 0, 0, 0.017, hubHalf * 2, 6, DARK);
-  set.metal.cylX(0.03, 0, 0, 0.028, 0.006, 8, DARK);
-  set.metal.cylX(-0.03, 0, 0, 0.028, 0.006, 8, DARK);
+  set.metal.cylX(0, 0, 0, 0.017, hubHalf * 2, 12, DARK);
+  set.metal.cylX(0.03, 0, 0, 0.028, 0.006, 14, DARK);
+  set.metal.cylX(-0.03, 0, 0, 0.028, 0.006, 14, DARK);
 
-  // Spokes (three-sided slivers, laced tangentially).
-  const spokes = 16;
+  // Spokes (laced tangentially).
+  const spokes = 24;
   for (let i = 0; i < spokes; i++) {
     const side = i % 2 === 0 ? 1 : -1;
     const aRim = (i / spokes) * Math.PI * 2;
@@ -291,9 +291,9 @@ function buildWheel(opts: WheelOpts, mats: BikeMaterials, geos: THREE.BufferGeom
     set.metal.tube(
       v3(side * 0.03, Math.cos(aHub) * 0.026, Math.sin(aHub) * 0.026),
       v3(side * 0.004, Math.cos(aRim) * (rimInner + 0.003), Math.sin(aRim) * (rimInner + 0.003)),
-      0.0028,
-      0.0028,
-      3,
+      0.0026,
+      0.0026,
+      4,
       STEEL,
       { caps: false }
     );
@@ -309,7 +309,7 @@ function buildWheel(opts: WheelOpts, mats: BikeMaterials, geos: THREE.BufferGeom
       [rotorR - 0.02, 0.0012],
       [rotorR - 0.02, -0.0012],
     ],
-    14,
+    24,
     SILVER,
     v3(rotorX, 0, 0)
   );
@@ -408,21 +408,21 @@ export function buildBike(
   // Front triangle
   // ---------------------------------------------------------------------------
   const frame = new PartSet();
-  paint.tube(frame.paint, headBot, headTop, 0.032, 0.031, 8, false);
-  frame.metal.tube(headBot.clone().addScaledVector(u, -0.01), headBot, 0.034, 0.034, 8, DARK);
-  frame.metal.tube(headTop, headTop.clone().addScaledVector(u, 0.008), 0.033, 0.03, 8, DARK);
+  paint.tube(frame.paint, headBot, headTop, 0.032, 0.031, 12, false);
+  frame.metal.tube(headBot.clone().addScaledVector(u, -0.01), headBot, 0.034, 0.034, 12, DARK);
+  frame.metal.tube(headTop, headTop.clone().addScaledVector(u, 0.008), 0.033, 0.03, 12, DARK);
   // Head badge
   {
     const c = headBot.clone().lerp(headTop, 0.5).addScaledVector(n, 0.0315);
     frame.paint.box(c.x, c.y, c.z, 0.03, 0.05, 0.006, paint.decal, -rake, 0, 0);
   }
-  paint.tube(frame.paint, dtBB, dtHead, 0.035, 0.033, 8, true, 0.86);
-  paint.tube(frame.paint, ttSeat, ttHead, 0.022, 0.027, 8, true, 0.92);
-  paint.tube(frame.paint, bb, seatTop, 0.023, 0.021, 8, false);
+  paint.tube(frame.paint, dtBB, dtHead, 0.035, 0.033, 12, true, 0.86);
+  paint.tube(frame.paint, ttSeat, ttHead, 0.022, 0.027, 12, true, 0.92);
+  paint.tube(frame.paint, bb, seatTop, 0.023, 0.021, 12, false);
   // Seat-tube brace (low-standover kink)
   {
     const onTT = ttSeat.clone().lerp(ttHead, 0.2);
-    paint.tube(frame.paint, onTT, seatTop.clone().addScaledVector(seatDir, -0.022), 0.015, 0.015, 6, false);
+    paint.tube(frame.paint, onTT, seatTop.clone().addScaledVector(seatDir, -0.022), 0.015, 0.015, 10, false);
   }
   // Head-tube gusset
   paint.tube(
@@ -431,10 +431,10 @@ export function buildBike(
     ttHead.clone().lerp(ttSeat, 0.14).add(v3(0, -0.012, 0)),
     0.013,
     0.013,
-    4,
+    8,
     false
   );
-  frame.paint.cylX(bb.x, bb.y, bb.z, 0.037, 0.09, 8, paint.primary);
+  frame.paint.cylX(bb.x, bb.y, bb.z, 0.037, 0.09, 12, paint.primary);
   // Down-tube guard near the BB
   {
     const dtDir = dtHead.clone().sub(dtBB).normalize();
@@ -755,7 +755,7 @@ export function buildBike(
   upper.metal.box(0, -0.016, 0.012, sx * 2 + 0.056, 0.036, 0.058, DARK);
   const stTop = dc ? headLen + 0.03 : -0.016;
   for (const side of [-1, 1]) {
-    upper.metal.tube(v3(side * sx, stTop, 0.014), v3(side * sx, -(travelF + 0.15), 0.014), rst, rst, 8, stanchionCol);
+    upper.metal.tube(v3(side * sx, stTop, 0.014), v3(side * sx, -(travelF + 0.15), 0.014), rst, rst, 12, stanchionCol);
   }
   const clampPt = v3();
   if (dc) {
@@ -788,18 +788,18 @@ export function buildBike(
   const gripLocal: THREE.Vector3[] = [];
   const leverL = new THREE.Group();
   const leverR = new THREE.Group();
-  bar.metal.tube(v3(-0.046, 0, 0), v3(0.046, 0, 0), 0.0165, 0.0165, 7, DARK);
+  bar.metal.tube(v3(-0.046, 0, 0), v3(0.046, 0, 0), 0.0165, 0.0165, 12, DARK);
   for (const side of [-1, 1]) {
     const p1 = v3(side * 0.045, 0, 0);
     const p2 = v3(side * 0.118, rise * 0.82, -0.008);
     const p3 = v3(side * 0.39, rise + 0.012, -0.046);
     const d = p3.clone().sub(p2).normalize();
-    bar.metal.tube(p1, p2, 0.015, 0.012, 7, DARK);
-    bar.metal.tube(p2, p3.clone().addScaledVector(d, -0.128), 0.012, 0.0115, 7, DARK);
+    bar.metal.tube(p1, p2, 0.015, 0.012, 12, DARK);
+    bar.metal.tube(p2, p3.clone().addScaledVector(d, -0.128), 0.012, 0.0115, 12, DARK);
     const gIn = p3.clone().addScaledVector(d, -0.132);
-    bar.matte.tube(gIn, p3, 0.0172, 0.0172, 7, '#15161a');
-    bar.metal.tube(gIn.clone().addScaledVector(d, -0.008), gIn, 0.0195, 0.0195, 7, accent);
-    bar.metal.tube(p3, p3.clone().addScaledVector(d, 0.006), 0.019, 0.016, 7, DARK);
+    bar.matte.tube(gIn, p3, 0.0172, 0.0172, 12, '#15161a');
+    bar.metal.tube(gIn.clone().addScaledVector(d, -0.008), gIn, 0.0195, 0.0195, 12, accent);
+    bar.metal.tube(p3, p3.clone().addScaledVector(d, 0.006), 0.019, 0.016, 12, DARK);
     gripLocal.push(p3.clone().addScaledVector(d, -0.064));
     // Brake perch + master cylinder
     const perch = p3.clone().addScaledVector(d, -0.172);
@@ -836,12 +836,12 @@ export function buildBike(
   const yLt = -(travelF + 0.056);
   const forkCol = livery.forkColor;
   for (const side of [-1, 1]) {
-    lower.metal.tube(v3(side * sx, yLt, 0.014), v3(side * sx, yLt + 0.014, 0.014), 0.0285, 0.026, 8, DARKER);
-    lower.paint.tube(v3(side * sx, yLt, 0.014), v3(side * sx, -a2c + 0.05, 0.02), 0.0272, 0.0245, 8, forkCol);
-    lower.paint.tube(v3(side * sx, -a2c + 0.05, 0.02), v3(side * sx, -a2c - 0.022, forkOffset - 0.002), 0.0245, 0.019, 8, forkCol);
+    lower.metal.tube(v3(side * sx, yLt, 0.014), v3(side * sx, yLt + 0.014, 0.014), 0.0285, 0.026, 12, DARKER);
+    lower.paint.tube(v3(side * sx, yLt, 0.014), v3(side * sx, -a2c + 0.05, 0.02), 0.0272, 0.0245, 12, forkCol);
+    lower.paint.tube(v3(side * sx, -a2c + 0.05, 0.02), v3(side * sx, -a2c - 0.022, forkOffset - 0.002), 0.0245, 0.019, 12, forkCol);
     lower.paint.box(side * sx, -a2c, forkOffset, 0.03, 0.044, 0.046, forkCol);
     // Arch leg
-    lower.paint.tube(v3(side * sx, yLt - 0.045, 0.034), v3(side * 0.04, yLt + 0.03, 0.058), 0.014, 0.013, 5, forkCol);
+    lower.paint.tube(v3(side * sx, yLt - 0.045, 0.034), v3(side * 0.04, yLt + 0.03, 0.058), 0.014, 0.013, 10, forkCol);
     // Decal
     lower.paint.box(side * (sx + 0.0262), yLt - 0.11, 0.016, 0.003, 0.085, 0.022, paint.decal);
   }

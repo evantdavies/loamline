@@ -160,11 +160,11 @@ export function buildWorld(zoneId: ZoneId): WorldData {
       const px = pose.x + pose.rx * side * half;
       const pz = pose.z + pose.rz * side * half;
       const gy = groundY(px, pz);
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.17, h + 0.6, 6), timber);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.17, h + 0.6, 14), timber);
       // Local X of the arch points to the rider's LEFT (world +X at yaw 0), right vector is -X.
       post.position.set(-side * half, gy + h * 0.5 - 0.3, 0);
       post.castShadow = true;
-      const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.7, 5), timberDark);
+      const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.7, 10), timberDark);
       brace.position.set(-side * (half - 0.55), gy + h - 0.75, 0);
       brace.rotation.z = -side * 0.75;
       arch.add(post, brace);
@@ -202,7 +202,7 @@ export function buildWorld(zoneId: ZoneId): WorldData {
     const gy = groundY(x, z);
     g.position.set(x, gy, z);
     g.rotation.y = yaw;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, height, 5), dark);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, height, 10), dark);
     pole.position.y = height * 0.5;
     const sail = new THREE.Group();
     sail.position.y = height * 0.58;
@@ -257,7 +257,7 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   }
 
   // Lip markers: stakes with pennants so jumps read clearly from the saddle.
-  const stakeGeo = new THREE.CylinderGeometry(0.03, 0.04, 1.5, 5);
+  const stakeGeo = new THREE.CylinderGeometry(0.03, 0.04, 1.5, 10);
   const pennantGeo = new THREE.BufferGeometry();
   pennantGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0.16, 0, 0, -0.16, 0, 0, 0, -0.5, 0, -0.16, 0, 0, 0.16, 0, 0, 0, -0.5], 3));
   pennantGeo.computeVertexNormals();
@@ -289,8 +289,9 @@ export function buildWorld(zoneId: ZoneId): WorldData {
     const pose = trail.poseAt(m.s, side * (far + near) * 0.5);
     const log = new THREE.Mesh(
       merge([
-        part(new THREE.CylinderGeometry(r * 1.04, r * 1.08, width, 8, 1), 0x6a4526),
-        part(new THREE.CylinderGeometry(r * 0.86, r * 0.86, width + 0.02, 8, 1), 0xd9b88a),
+        part(new THREE.CylinderGeometry(r * 1.04, r * 1.08, width, 20, 3), 0x6a4526),
+        part(new THREE.CylinderGeometry(r * 0.88, r * 0.88, width + 0.016, 20, 1), 0xc49f70),
+        part(new THREE.CylinderGeometry(r * 0.68, r * 0.68, width + 0.026, 20, 1), 0xd9b88a),
       ]),
       new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true })
     );
@@ -429,15 +430,15 @@ function buildCowbell(): THREE.Group {
     metalness: 0.6,
     flatShading: true,
   });
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.36, 0.5, 6, 1), brass);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.36, 0.5, 14, 2), brass);
   body.scale.z = 0.72;
   body.castShadow = true;
-  const strap = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.045, 5, 10, Math.PI), flat(0xb5452c, { roughness: 0.7 }));
+  const strap = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.045, 8, 18, Math.PI), flat(0xb5452c, { roughness: 0.7 }));
   strap.position.y = 0.25;
-  const clapper = new THREE.Mesh(new THREE.IcosahedronGeometry(0.08, 0), flat(0x3a2a1a));
+  const clapper = new THREE.Mesh(new THREE.IcosahedronGeometry(0.08, 1), flat(0x3a2a1a));
   clapper.position.y = -0.3;
   const halo = new THREE.Mesh(
-    new THREE.TorusGeometry(0.62, 0.035, 5, 20),
+    new THREE.TorusGeometry(0.62, 0.035, 8, 32),
     new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.55 })
   );
   halo.rotation.x = Math.PI / 2;

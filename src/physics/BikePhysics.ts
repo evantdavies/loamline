@@ -88,6 +88,8 @@ export class BikePhysics {
   private supportValid = false;
   private airMaxY = 0;
   private travel = 0;
+  private lipSlope = 0;
+  private lipSlopeTimer = 0;
   private landSlope = 0;
   private barspinBuffer = 0;
   private spinVel = 0;
@@ -204,6 +206,8 @@ export class BikePhysics {
     this.supportValid = false;
     this.airMaxY = y;
     this.travel = 0;
+    this.lipSlope = 0;
+    this.lipSlopeTimer = 0;
   }
 
   // ===========================================================================================
@@ -621,7 +625,19 @@ export class BikePhysics {
     if (compress < -0.015) this.noContact += dt;
     else this.noContact = 0;
     // Only ground that is actually carrying the bike can redirect it; a face falling away cannot.
-    if (compress > 0) this.travel = travelNext;
+    if (compress > 0) {
+      this.travel = travelNext;
+      if (travelNext > 0.16) {
+        this.lipSlope = Math.max(this.lipSlope, travelNext);
+        this.lipSlopeTimer = 0.09;
+      } else if (this.lipSlopeTimer > 0) {
+        this.lipSlopeTimer -= dt;
+        if (this.lipSlopeTimer <= 0) this.lipSlope = 0;
+      }
+    } else if (this.lipSlopeTimer > 0) {
+      this.lipSlopeTimer -= dt;
+      if (this.lipSlopeTimer <= 0) this.lipSlope = 0;
+    }
     s.y = Math.max(support, this.ext);
     s.speed = v;
     const travelUse = clamp(compress / TRAVEL, 0, 1);
@@ -643,7 +659,9 @@ export class BikePhysics {
     }
 
     // ---- leave the ground once the wheels have truly unloaded --------------------------------
-    if (compress < -0.12 || this.noContact > 0.075) {
+    const leavingLip = this.lipSlope > 0.2 && v > 5.0 && compress < -0.045;
+    if (leavingLip || compress < -0.12 || this.noContact > 0.075) {
+      if (!leavingLip && this.lipSlope <= 0.2) this.lipSlope = 0;
       this.beginAir(false);
       return;
     }
@@ -698,6 +716,14 @@ export class BikePhysics {
     s.manualDist = 0;
     s.stoppieActive = false;
     s.stoppieTime = 0;
+
+    // Preserve true tangent launch pop off sculpted jump lips so suspension sag never eats the jump.
+    if (!fromHop && this.lipSlope > 0.2 && s.speed > 5.0) {
+      const lipVy = s.speed * Math.sin(this.lipSlope) * 1.02;
+      if (s.vy < lipVy) s.vy = lipVy;
+    }
+    this.lipSlope = 0;
+    this.lipSlopeTimer = 0;
 
     // Horizontal velocity is whatever the ground step last produced.
     // Switch the reference point from the wheelbase midpoint to "under the centre of mass" so
@@ -806,7 +832,7 @@ export class BikePhysics {
 
     // Small heading trim; the flight path itself cannot change.
     const spinning = this.spinDir !== 0 || this.spinHold > 0;
-    this.yawRate += ((spinning ? 0 : input.steer * 0.75) - this.yawRate) * Math.min(1, dt * 6);
+    this.yawRate += ((spinning ? 0 : input.steer * 0.15) - this.yawRate) * Math.min(1, dt * 6);
     s.yaw += this.yawRate * dt;
     s.steerAngle += (input.steer * 0.4 - s.steerAngle) * Math.min(1, dt * 10);
 
@@ -824,23 +850,24 @@ export class BikePhysics {
     if (s.y > this.airMaxY) this.airMaxY = s.y;
 
     // ---- style: 90-degree Jackson Goldstone whips & 360 spins ----------------------------------
-    // Spins: steer and lean hard the same way and the whip keeps going, all the way round. Once
-    // thrown, a spin always carries on to the full turn.
-    const spinKeys = Math.abs(input.steer) > 0.45 && Math.abs(input.lean) > 0.5 && input.steer * input.lean > 0;
+    // Time until touchdown, measured against the actual landing ground ahead (NOT a flat tabletop
+    // deck directly underneath the wheels, which used to trick height checks into choking whips!).
+    const fall = (h: number): number => (s.vy + Math.sqrt(Math.max(0, s.vy * s.vy + 2 * GRAVITY * Math.max(0, h)))) / GRAVITY;
+    let airLeft = fall(above);
+    for (let i = 0; i < 2; i++) {
+      const g = world.sampleGround(s.x + s.vx * airLeft, s.z + s.vz * airLeft, s.y + 0.5);
+      airLeft = fall(s.y - g.height);
+    }
+    const totalFlight = s.airTime + airLeft;
+
+    // Spins: deliberate full steer + full lean held the same way when there is plenty of air.
+    // Crucially, `wantSpin` NEVER cancels a whip when `spinDir === 0`!
+    const spinKeys = Math.abs(input.steer) > 0.68 && Math.abs(input.lean) > 0.68 && input.steer * input.lean > 0;
     const wantSpin = spinKeys && s.airTime > 0.04;
     this.spinHold = wantSpin ? this.spinHold + dt : 0;
     if (!spinKeys) this.spinNeedRelease = false;
-    // Like flips, spins only start when there is enough air left to get round.
-    if (this.spinDir === 0 && !this.spinNeedRelease && this.spinHold > 0.07) {
-      // Time until touchdown, measured against the ground where the bike will actually come down.
-      const fall = (h: number): number => (s.vy + Math.sqrt(Math.max(0, s.vy * s.vy + 2 * GRAVITY * Math.max(0, h)))) / GRAVITY;
-      let airLeft = fall(above);
-      for (let i = 0; i < 2; i++) {
-        const g = world.sampleGround(s.x + s.vx * airLeft, s.z + s.vz * airLeft, s.y + 0.5);
-        airLeft = fall(s.y - g.height);
-      }
-      // 1.12: the spin takes a moment to wind up and eases into the last few degrees.
-      if (airLeft > (Math.PI * 2 * 1.12) / (9.4 * spec.agility)) this.spinDir = Math.sign(input.lean);
+    if (this.spinDir === 0 && !this.spinNeedRelease && this.spinHold > 0.09) {
+      if (airLeft > (Math.PI * 2 * 1.14) / (9.4 * spec.agility)) this.spinDir = Math.sign(input.lean);
     }
     if (this.spinDir !== 0) {
       const TAU = Math.PI * 2;
@@ -851,7 +878,6 @@ export class BikePhysics {
       this.spinVel += (target - this.spinVel) * Math.min(1, dt * 22);
       const stepAngle = this.spinVel * dt;
       if (stepAngle >= remaining) {
-        // Round and square again. Let go and throw it again for a 720.
         s.spinAngle = 0;
         this.spinVel = 0;
         this.spinDir = 0;
@@ -861,38 +887,41 @@ export class BikePhysics {
       } else {
         s.spinAngle += this.spinDir * stepAngle;
       }
-      // The whole bike is turning: bleed out any separate whip on top of it.
       this.whipVel = 0;
       s.whipAngle += (0 - s.whipAngle) * Math.min(1, dt * 12);
     } else {
-      // Proper 90° Jackson Goldstone whip: kick the rear end all the way perpendicular (~1.64 rad = 94°)
-      // with punchy snap-out, and pull it briskly back inline when released before touchdown.
+      // Proper 90° Jackson Goldstone whip:
+      // - Zero cancellation from steering or tabletop decks (`totalFlight` sees the real landing!)
+      // - Kicks rear wheel out to ~94° (1.64 rad) with flat bike lay-over
+      // - Automatically tucks back inline in the final 0.19s before touchdown if still held, or
+      //   immediately when the rider releases lean!
       const WHIP_MAX = 1.64;
-      const airRoom = smooth(0.02, 0.12, s.airTime) * smooth(0.24, 0.62, Math.max(above, s.airPeakHeight));
+      const airRoom = smooth(0.01, 0.08, s.airTime) * smooth(0.28, 0.48, totalFlight);
       const whipIn = clamp(input.lean, -1, 1);
-      if (Math.abs(whipIn) > 0.12 && !wantSpin) {
+      const mustBringBack = s.airTime > 0.22 && airLeft < 0.23 && s.vy < -1.2;
+      if (Math.abs(whipIn) > 0.1 && !mustBringBack) {
         const whipTarget = whipIn * WHIP_MAX * airRoom;
-        const counterSnap = whipIn * s.whipAngle < -0.08 ? 1.65 : 1.0;
-        this.whipVel += ((whipTarget - s.whipAngle) * 136 * counterSnap - this.whipVel * 14.5) * dt;
+        const counterSnap = whipIn * s.whipAngle < -0.08 ? 1.7 : 1.0;
+        this.whipVel += ((whipTarget - s.whipAngle) * 152 * counterSnap - this.whipVel * 14.8) * dt;
       } else {
-        const landPull = s.vy < -0.8 && above < 1.8 ? 1.55 : 1.0;
-        this.whipVel += (-s.whipAngle * 146 * landPull - this.whipVel * 16.8) * dt;
+        const urgency = mustBringBack ? 2.1 : s.vy < -0.8 && airLeft < 0.38 ? 1.55 : 1.15;
+        this.whipVel += (-s.whipAngle * 168 * urgency - this.whipVel * 18.0) * dt;
       }
       s.whipAngle = clamp(s.whipAngle + this.whipVel * dt, -1.72, 1.72);
 
-      if (!this.whipAwardedInAir && Math.abs(s.whipAngle) > 0.72 && s.airTime > 0.18 && Math.max(above, s.airPeakHeight) > 0.65) {
+      if (!this.whipAwardedInAir && Math.abs(s.whipAngle) > 0.68 && s.airTime > 0.14 && totalFlight > 0.42) {
         this.whipAwardedInAir = true;
         this.cb.onTrick('WHIP', 300, '#38bdf8');
       }
-      if (!this.fatWhipAwardedInAir && Math.abs(s.whipAngle) > 1.42 && s.airTime > 0.22 && Math.max(above, s.airPeakHeight) > 0.75) {
+      if (!this.fatWhipAwardedInAir && Math.abs(s.whipAngle) > 1.38 && s.airTime > 0.18 && totalFlight > 0.48) {
         this.fatWhipAwardedInAir = true;
         this.cb.onTrick('90° WHIP', 260, '#fbbf24');
       }
     }
 
     const whipNorm = clamp(s.whipAngle / 1.58, -1.06, 1.06);
-    const rollTarget = this.spinDir !== 0 ? -s.leanAngle * 0.42 : -whipNorm * 1.04 - input.steer * 0.14;
-    s.roll += (rollTarget - s.roll) * Math.min(1, dt * 12.5);
+    const rollTarget = this.spinDir !== 0 ? -s.leanAngle * 0.42 : -whipNorm * 1.05 - input.steer * 0.12;
+    s.roll += (rollTarget - s.roll) * Math.min(1, dt * 13.5);
 
     // No-hander: let go of the bars for as long as you dare.
     const nhTarget = input.noHandHeld && above > 0.7 && s.airTime > 0.1 && !s.barspinActive ? 1 : 0;

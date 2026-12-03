@@ -169,9 +169,9 @@ export class InputManager {
     const keyLeanBack = this.keys.has('ArrowDown') || this.keys.has('KeyK') ? 1 : 0;
     const keyLeanFwd = this.keys.has('ArrowUp') || this.keys.has('KeyI') ? 1 : 0;
 
-    // Sideways = Body Lean Left / Right (carving on ground, whip/roll in air)
-    const keyLeanLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyJ') ? 1 : 0;
-    const keyLeanRight = this.keys.has('ArrowRight') || this.keys.has('KeyL') ? 1 : 0;
+    // Sideways = Body Lean Left / Right (carving on ground, 90° whip in air)
+    const keyLeanLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyJ') || this.keys.has('KeyQ') ? 1 : 0;
+    const keyLeanRight = this.keys.has('ArrowRight') || this.keys.has('KeyL') || this.keys.has('KeyE') ? 1 : 0;
 
     let throttle = Math.max(keyThrottle, this.touch.throttle);
     let brake = Math.max(keyBrake, this.touch.brake);

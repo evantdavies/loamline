@@ -190,26 +190,25 @@ export function createRideInput(): RideInput {
   };
 }
 
-// ---- Palette (original rider design) ----------------------------------------
+// ---- Pro Downhill / Freeride Kit Palette ------------------------------------
+// Full-face helmet, black wrap goggles, long-sleeve athletic jersey, tapered DH pants, black flat-pedal shoes.
 const COL = {
-  helmet: '#0c5c63',
-  helmetDark: '#083f45',
-  lens: '#ff7a1c',
-  lensFrame: '#1a1c20',
-  jersey: '#d9a514',
-  jerseyShade: '#bf8d0c',
-  band: '#2a2c31',
-  shorts: '#34373d',
-  shortsDark: '#26282d',
-  pad: '#1b1c20',
-  skin: '#d39a6e',
-  glove: '#3a3d43',
-  gloveDark: '#1d1e22',
-  sock: '#e6e2d6',
-  shoe: '#b58d5c',
-  sole: '#8a5a2b',
-  pack: '#2f4858',
-  strap: '#1f2125',
+  helmet: '#f0eee8',
+  helmetDark: '#1b1e24',
+  visorUnderside: '#16181d',
+  lens: '#0c0e13',
+  lensFrame: '#161920',
+  jersey: '#2b303c',
+  jerseyShade: '#1f232c',
+  collar: '#15181f',
+  pants: '#464b57',
+  pantsDark: '#323640',
+  skin: '#cfa07a',
+  glove: '#1a1d24',
+  gloveDark: '#111318',
+  shoe: '#17191f',
+  sole: '#2a231c',
+  strap: '#1c2028',
 };
 
 // ---- Scratch ------------------------------------------------------------------
@@ -323,42 +322,39 @@ export class Rider {
     const matte = this.mats.matte;
     const accent = new THREE.Color(accentColor || '#f97316');
 
-    // ---- Pelvis: shorts + hip pack -------------------------------------------
+    // ---- Pelvis: clean riding pants waist + jersey hem (NO hip pack!) --------
     {
       const g = new GeoBuilder();
       g.loft(
         [
-          ringXZ(-0.115, 0.115, 0.08, 8, -0.005),
-          ringXZ(-0.05, 0.16, 0.105, 8, -0.005),
-          ringXZ(0.04, 0.158, 0.105, 8, 0),
-          ringXZ(0.1, 0.146, 0.098, 8, 0.004),
+          ringXZ(-0.115, 0.114, 0.08, 14, -0.004),
+          ringXZ(-0.045, 0.156, 0.102, 14, -0.004),
+          ringXZ(0.04, 0.154, 0.102, 14, 0),
+          ringXZ(0.095, 0.152, 0.1, 14, 0.003),
         ],
-        [COL.shorts, COL.shorts, COL.shortsDark],
+        [COL.pants, COL.pants, COL.jerseyShade],
         true,
         true
       );
-      // Hip pack + belt
-      g.box(0, 0.075, -0.118, 0.2, 0.085, 0.06, COL.pack, 0.12, 0, 0);
-      g.box(0, 0.08, -0.152, 0.11, 0.045, 0.012, accent, 0.12, 0, 0);
-      g.loft([ringXZ(0.06, 0.153, 0.105, 8, 0.002), ringXZ(0.092, 0.151, 0.103, 8, 0.004)], COL.strap, false, false);
       this.pelvis = this.mesh(g, matte);
+      this.fpHidden.push(this.pelvis);
     }
 
-    // ---- Torso: jersey with dark chest band ------------------------------------
+    // ---- Torso: athletic long-sleeve MTB jersey -------------------------------
     {
       const g = new GeoBuilder();
       const J1 = COL.jersey;
       g.loft(
         [
-          ringXZ(0.055, 0.152, 0.104, 8, 0.0),
-          ringXZ(0.19, 0.15, 0.1, 8, 0.004),
-          ringXZ(0.3, 0.168, 0.112, 8, 0.01),
-          ringXZ(0.375, 0.178, 0.118, 8, 0.012),
-          ringXZ(0.455, 0.186, 0.106, 8, 0.006),
-          ringXZ(0.515, 0.12, 0.078, 8, -0.004),
-          ringXZ(0.545, 0.062, 0.06, 8, -0.002),
+          ringXZ(0.05, 0.153, 0.102, 14, 0.0),
+          ringXZ(0.185, 0.152, 0.1, 14, 0.004),
+          ringXZ(0.3, 0.168, 0.112, 14, 0.01),
+          ringXZ(0.38, 0.18, 0.118, 14, 0.012),
+          ringXZ(0.46, 0.186, 0.106, 14, 0.006),
+          ringXZ(0.515, 0.122, 0.08, 14, -0.003),
+          ringXZ(0.548, 0.068, 0.064, 14, -0.002),
         ],
-        [COL.jerseyShade, J1, COL.band, J1, J1, COL.jerseyShade],
+        [COL.jerseyShade, J1, J1, J1, COL.jerseyShade, COL.collar],
         true,
         true
       );
@@ -366,74 +362,103 @@ export class Rider {
       this.fpHidden.push(this.torso);
     }
 
-    // ---- Neck -------------------------------------------------------------------
+    // ---- Neck (dark collar gaiter / neck base) --------------------------------
     {
       const g = new GeoBuilder();
-      g.tube(v3(0, -0.02, 0), v3(0, BODY.neck + 0.04, 0), 0.05, 0.046, 6, COL.skin);
+      g.tube(v3(0, -0.02, 0), v3(0, BODY.neck + 0.04, 0), 0.052, 0.048, 12, COL.collar);
       this.neck = { mesh: this.mesh(g, matte), rest: 1 };
       this.fpHidden.push(this.neck.mesh);
     }
 
-    // ---- Head: face, open-face trail helmet, visor, mirrored glasses ----------------
+    // ---- Head: Full-Face Downhill MTB Helmet + Black Wrap Goggles -------------
     {
       const g = new GeoBuilder();
-      // Face / jaw
+      // Inner dark liner / neck seal so no gaps show from underneath
       g.loft(
         [
-          ringXZ(-0.118, 0.04, 0.045, 8, 0.022),
-          ringXZ(-0.075, 0.07, 0.078, 8, 0.008),
-          ringXZ(-0.015, 0.084, 0.094, 8, 0.002),
-          ringXZ(0.045, 0.086, 0.096, 8, 0),
+          ringXZ(-0.092, 0.072, 0.084, 14, -0.008),
+          ringXZ(-0.02, 0.094, 0.108, 14, -0.005),
+          ringXZ(0.05, 0.092, 0.104, 14, 0),
         ],
-        COL.skin,
+        COL.helmetDark,
         true,
         true
       );
-      g.box(0, -0.03, 0.098, 0.022, 0.034, 0.024, COL.skin, -0.25, 0, 0);
-      // Helmet shell: deeper at the back, cut high over the brow
+      // Small bridge of skin / brow barely visible inside the goggle eyeport
+      g.box(0, -0.008, 0.084, 0.12, 0.042, 0.03, COL.helmetDark);
+
+      // Outer full-face helmet main shell (cranium + rear + cheek shell)
       const shellRings = [
-        ringXZ(-0.012, 0.116, 0.134, 10, -0.012, 0.05, -0.055),
-        ringXZ(0.052, 0.118, 0.137, 10, -0.012, 0.02, -0.01),
-        ringXZ(0.108, 0.098, 0.115, 10, -0.014, 0.004, 0),
-        ringXZ(0.142, 0.052, 0.066, 10, -0.014, 0, 0),
+        ringXZ(-0.088, 0.104, 0.122, 16, -0.01, 0.02, -0.03),
+        ringXZ(-0.032, 0.116, 0.136, 16, -0.01, 0.01, -0.02),
+        ringXZ(0.038, 0.118, 0.14, 16, -0.01, 0.0, 0),
+        ringXZ(0.098, 0.103, 0.122, 16, -0.012, 0.0, 0),
+        ringXZ(0.14, 0.064, 0.08, 16, -0.014, 0, 0),
       ];
-      g.loft(shellRings, [COL.helmetDark, COL.helmet, COL.helmet], false, true);
-      // Rim underside so you can't see into the shell
-      g.loft([ringXZ(-0.012, 0.116, 0.134, 10, -0.012, 0.05, -0.055), ringXZ(-0.012, 0.08, 0.092, 10, -0.004, 0.05, -0.055)], COL.helmetDark, false, false);
-      // Accent centre stripe following the dome
-      g.box(0, 0.143, -0.012, 0.03, 0.008, 0.12, accent);
-      g.box(0, 0.119, 0.078, 0.03, 0.008, 0.08, accent, 0.6, 0, 0);
-      g.box(0, 0.108, -0.106, 0.03, 0.008, 0.1, accent, -0.72, 0, 0);
-      // Vents
-      for (const side of [-1, 1]) {
-        g.box(side * 0.052, 0.128, 0.0, 0.022, 0.014, 0.075, COL.helmetDark, 0, 0, -side * 0.42);
-      }
-      // Short visor
+      g.loft(shellRings, [COL.helmetDark, COL.helmet, COL.helmet, COL.helmet], true, true);
+
+      // Sleek forward-swept DH full-face chinbar (smooth lofted jaw wedge from cheeks to mouthguard)
       g.loft(
         [
-          ringXY(0.108, 0.078, 0.058, 0.07, 0.2),
-          ringXY(0.16, 0.07, 0.05, 0.059, 0.2),
-          ringXY(0.196, 0.05, 0.044, 0.05, 0.2),
+          ringXY(0.015, 0.106, -0.092, -0.028, 0.26),
+          ringXY(0.078, 0.092, -0.098, -0.032, 0.28),
+          ringXY(0.132, 0.064, -0.096, -0.034, 0.3),
+          ringXY(0.158, 0.038, -0.086, -0.038, 0.34),
         ],
-        COL.helmet,
+        [COL.helmet, COL.helmet, COL.helmet],
         true,
         true
       );
-      // Chin strap
+      // Lower black rubber chinbar edge trim + subtle front mouth vent slit
+      g.loft(
+        [
+          ringXY(0.02, 0.103, -0.098, -0.086, 0.28),
+          ringXY(0.082, 0.089, -0.104, -0.091, 0.3),
+          ringXY(0.148, 0.044, -0.096, -0.083, 0.34),
+        ],
+        [COL.helmetDark, COL.helmetDark],
+        true,
+        true
+      );
+      g.box(0, -0.062, 0.156, 0.044, 0.018, 0.01, COL.helmetDark, 0.08, 0, 0);
+
+      // Top crown aero stripe
+      g.box(0, 0.142, -0.01, 0.03, 0.007, 0.125, accent);
+      g.box(0, 0.114, -0.108, 0.03, 0.007, 0.095, accent, -0.72, 0, 0);
+
+      // Aggressive peaked DH moto visor
+      g.loft(
+        [
+          ringXY(0.086, 0.094, 0.052, 0.068, 0.22),
+          ringXY(0.154, 0.08, 0.06, 0.073, 0.22),
+          ringXY(0.22, 0.05, 0.064, 0.073, 0.26),
+        ],
+        [COL.helmet, COL.helmet],
+        true,
+        true
+      );
+      g.box(0, 0.072, 0.155, 0.028, 0.006, 0.11, accent, -0.08, 0, 0);
+
+      // Wide matte-black goggle strap wrapping cleanly around the full-face shell
       for (const side of [-1, 1]) {
-        g.box(side * 0.082, -0.058, 0.012, 0.006, 0.105, 0.014, COL.strap, -0.22, 0, side * 0.2);
+        g.box(side * 0.116, 0.008, -0.004, 0.012, 0.032, 0.18, COL.strap, 0.03, side * 0.07, 0);
       }
-      // Glasses frame
-      g.box(0, 0.008, 0.094, 0.168, 0.012, 0.022, COL.lensFrame);
+      g.box(0, 0.01, -0.136, 0.154, 0.032, 0.014, COL.strap);
+
+      // Sleek curved matte-black MTB goggle frame (flush in the eyeport)
+      g.box(0, 0.008, 0.112, 0.094, 0.056, 0.024, COL.lensFrame);
       for (const side of [-1, 1]) {
-        g.box(side * 0.086, 0.0, 0.05, 0.006, 0.018, 0.09, COL.lensFrame);
+        g.box(side * 0.066, 0.008, 0.103, 0.054, 0.055, 0.024, COL.lensFrame, 0, side * 0.34, 0);
+        g.box(side * 0.098, 0.008, 0.082, 0.034, 0.052, 0.028, COL.lensFrame, 0, side * 0.72, 0);
       }
       const headMatte = this.mesh(g, matte, this.head);
 
+      // Curved jet-black wrap goggle lens
       const lens = new GeoBuilder();
-      lens.box(0, -0.016, 0.101, 0.156, 0.044, 0.014, COL.lens);
+      lens.box(0, 0.008, 0.121, 0.088, 0.042, 0.012, COL.lens);
       for (const side of [-1, 1]) {
-        lens.box(side * 0.081, -0.016, 0.086, 0.014, 0.04, 0.03, COL.lens, 0, side * 0.5, 0);
+        lens.box(side * 0.064, 0.008, 0.112, 0.05, 0.041, 0.012, COL.lens, 0, side * 0.34, 0);
+        lens.box(side * 0.093, 0.008, 0.092, 0.028, 0.039, 0.014, COL.lens, 0, side * 0.72, 0);
       }
       const headLens = this.mesh(lens, this.mats.metal, this.head);
       this.headMeshes.push(headMatte, headLens);
@@ -441,28 +466,28 @@ export class Rider {
       this.group.add(this.head);
     }
 
-    // ---- Arms ---------------------------------------------------------------------
+    // ---- Arms: Long-Sleeve MTB Jersey + Stealth Black Gloves ------------------
     for (let i = 0; i < 2; i++) {
       const up = new GeoBuilder();
-      up.blob(0, 0, 0, 0.066, COL.jersey, 1, 1, 1, 0);
-      up.tube(v3(0, 0.0, 0), v3(0, BODY.upperArm, 0), 0.054, 0.043, 6, COL.jersey, { caps: false });
-      up.blob(0, BODY.upperArm, 0, 0.046, COL.jerseyShade, 1, 1, 1, 0);
+      up.blob(0, 0, 0, 0.066, COL.jersey, 1, 1, 1, 1);
+      up.tube(v3(0, 0.0, 0), v3(0, BODY.upperArm, 0), 0.055, 0.045, 12, COL.jersey, { caps: false });
+      up.blob(0, BODY.upperArm, 0, 0.046, COL.jerseyShade, 1, 1, 1, 1);
       this.upperArm.push({ mesh: this.mesh(up, matte), rest: BODY.upperArm });
 
       const fore = new GeoBuilder();
-      fore.tube(v3(0, 0, 0), v3(0, BODY.forearm - 0.055, 0), 0.043, 0.033, 6, COL.jersey, { caps: false });
-      fore.tube(v3(0, BODY.forearm - 0.055, 0), v3(0, BODY.forearm + 0.004, 0), 0.036, 0.033, 6, COL.gloveDark);
+      // Long sleeve all the way to the wrist cuff
+      fore.tube(v3(0, 0, 0), v3(0, BODY.forearm - 0.038, 0), 0.045, 0.036, 12, COL.jersey, { caps: false });
+      fore.tube(v3(0, BODY.forearm - 0.042, 0), v3(0, BODY.forearm - 0.024, 0), 0.038, 0.036, 12, accent, { caps: false });
+      fore.tube(v3(0, BODY.forearm - 0.024, 0), v3(0, BODY.forearm + 0.004, 0), 0.036, 0.034, 12, COL.gloveDark);
       this.forearm.push({ mesh: this.mesh(fore, matte), rest: BODY.forearm });
 
-      // Hand frame: origin wrist, +Y toward the knuckles, +Z back of the hand,
-      // +X toward the rider's right. The grip passes under the curled fingers.
-      const inner = i === 0 ? 1 : -1; // thumb side (left hand: thumb toward +X of the hand frame)
+      const inner = i === 0 ? 1 : -1;
       const hand = new GeoBuilder();
       hand.box(0, 0.04, 0.004, 0.09, 0.08, 0.034, COL.glove, 0.1, 0, 0);
       hand.box(0, 0.088, -0.022, 0.09, 0.04, 0.056, COL.glove, 0.3, 0, 0);
       hand.box(0, 0.07, -0.052, 0.086, 0.05, 0.022, COL.gloveDark, 0, 0, 0);
       hand.box(inner * 0.05, 0.05, -0.03, 0.022, 0.06, 0.026, COL.gloveDark, 0.5, 0, 0);
-      hand.box(0, 0.06, 0.023, 0.05, 0.03, 0.006, accent, 0.1, 0, 0);
+      hand.box(0, 0.058, 0.023, 0.046, 0.022, 0.005, COL.gloveDark, 0.1, 0, 0);
       const handMesh = this.mesh(hand, matte);
       this.hand.push(handMesh);
 
@@ -473,43 +498,43 @@ export class Rider {
       this.finger.push(finMesh);
     }
 
-    // ---- Legs ---------------------------------------------------------------------
+    // ---- Legs: Tapered Full-Length DH Riding Pants + Black Flat-Pedal Shoes ----
     for (let i = 0; i < 2; i++) {
       const th = new GeoBuilder();
-      th.blob(0, 0, 0, 0.092, COL.shorts, 1, 1, 1, 0);
-      th.tube(v3(0, 0, 0), v3(0, 0.33, 0), 0.09, 0.07, 6, COL.shorts, { caps: false });
-      th.tube(v3(0, 0.3, 0), v3(0, 0.345, 0), 0.074, 0.073, 6, COL.shortsDark, { caps: true });
-      th.tube(v3(0, 0.33, 0), v3(0, BODY.thigh, 0), 0.056, 0.052, 6, COL.skin, { caps: false });
+      th.blob(0, 0, 0, 0.092, COL.pants, 1, 1, 1, 1);
+      th.tube(v3(0, 0, 0), v3(0, 0.35, 0), 0.092, 0.07, 12, COL.pants, { caps: false });
+      th.tube(v3(0, 0.35, 0), v3(0, BODY.thigh, 0), 0.07, 0.062, 12, COL.pantsDark, { caps: false });
       this.thigh.push({ mesh: this.mesh(th, matte), rest: BODY.thigh });
 
       const sh = new GeoBuilder();
-      // Knee joint + pad (pad sits on the +Z "front" of the segment)
-      sh.blob(0, 0, 0, 0.056, COL.skin, 1, 1, 1, 0);
+      // Articulated knee panel integrated cleanly into the tapered pants
+      sh.blob(0, 0, 0, 0.06, COL.pantsDark, 1, 1, 1, 1);
       sh.loft(
         [
-          ringXZ(-0.06, 0.05, 0.03, 6, 0.04),
-          ringXZ(-0.01, 0.062, 0.036, 6, 0.045),
-          ringXZ(0.07, 0.058, 0.032, 6, 0.036),
-          ringXZ(0.14, 0.046, 0.024, 6, 0.03),
+          ringXZ(-0.05, 0.056, 0.032, 12, 0.036),
+          ringXZ(0.0, 0.064, 0.036, 12, 0.04),
+          ringXZ(0.075, 0.06, 0.032, 12, 0.034),
+          ringXZ(0.14, 0.05, 0.026, 12, 0.028),
         ],
-        COL.pad,
+        COL.pantsDark,
         true,
         true
       );
-      sh.tube(v3(0, 0, 0), v3(0, 0.13, -0.006), 0.052, 0.058, 6, COL.skin, { caps: false });
-      sh.tube(v3(0, 0.13, -0.006), v3(0, 0.33, 0), 0.058, 0.04, 6, COL.skin, { caps: false });
-      sh.tube(v3(0, 0.32, 0), v3(0, BODY.shin + 0.01, 0), 0.043, 0.041, 6, COL.sock);
+      sh.tube(v3(0, 0, 0), v3(0, 0.16, -0.004), 0.062, 0.06, 12, COL.pants, { caps: false });
+      sh.tube(v3(0, 0.16, -0.004), v3(0, BODY.shin - 0.03, 0), 0.06, 0.045, 12, COL.pants, { caps: false });
+      // Tapered elastic ankle cuff meeting the shoe collar (no tall white socks!)
+      sh.tube(v3(0, BODY.shin - 0.03, 0), v3(0, BODY.shin + 0.01, 0), 0.046, 0.043, 12, COL.pantsDark);
       this.shin.push({ mesh: this.mesh(sh, matte), rest: BODY.shin });
 
-      // Foot frame: origin ankle, +Z toes, +Y up. Sole bottom at -ankleHeight.
+      // Sleek black flat-pedal MTB shoe (origin ankle, +Z toes, +Y up)
       const ft = new GeoBuilder();
       const s0 = -BODY.ankleHeight;
       ft.loft(
         [
-          ringXY(-0.08, 0.04, s0, s0 + 0.02, 0.25),
-          ringXY(0.0, 0.05, s0, s0 + 0.02, 0.2),
-          ringXY(0.12, 0.053, s0, s0 + 0.02, 0.2),
-          ringXY(0.2, 0.036, s0, s0 + 0.018, 0.3),
+          ringXY(-0.08, 0.041, s0, s0 + 0.02, 0.25),
+          ringXY(0.0, 0.051, s0, s0 + 0.02, 0.2),
+          ringXY(0.12, 0.054, s0, s0 + 0.02, 0.2),
+          ringXY(0.2, 0.037, s0, s0 + 0.018, 0.3),
         ],
         COL.sole,
         true,
@@ -517,24 +542,27 @@ export class Rider {
       );
       ft.loft(
         [
-          ringXY(-0.076, 0.036, s0 + 0.02, s0 + 0.078, 0.3),
-          ringXY(-0.02, 0.044, s0 + 0.02, s0 + 0.1, 0.3),
-          ringXY(0.04, 0.047, s0 + 0.02, s0 + 0.086, 0.3),
-          ringXY(0.12, 0.049, s0 + 0.02, s0 + 0.056, 0.3),
-          ringXY(0.19, 0.034, s0 + 0.018, s0 + 0.04, 0.3),
+          ringXY(-0.076, 0.038, s0 + 0.02, s0 + 0.08, 0.3),
+          ringXY(-0.02, 0.045, s0 + 0.02, s0 + 0.1, 0.3),
+          ringXY(0.04, 0.048, s0 + 0.02, s0 + 0.086, 0.3),
+          ringXY(0.12, 0.05, s0 + 0.02, s0 + 0.058, 0.3),
+          ringXY(0.192, 0.035, s0 + 0.018, s0 + 0.042, 0.3),
         ],
         COL.shoe,
         true,
         true
       );
-      ft.box(0, s0 + 0.072, 0.055, 0.05, 0.012, 0.07, COL.sock, 0.42, 0, 0);
+      ft.box(0, s0 + 0.072, 0.055, 0.05, 0.012, 0.07, COL.gloveDark, 0.42, 0, 0);
       this.foot.push(this.mesh(ft, matte));
     }
   }
 
   public setFirstPerson(enabled: boolean): void {
     this.firstPerson = enabled;
-    if (!enabled) for (const seg of this.upperArm) seg.mesh.material = this.mats.matte;
+    if (!enabled) {
+      for (const seg of this.upperArm) seg.mesh.material = this.mats.matte;
+      for (const seg of this.thigh) seg.mesh.material = this.mats.matte;
+    }
     for (const m of this.fpHidden) {
       const isLens = m === this.headMeshes[1];
       m.material = enabled ? this.mats.shadowOnly : isLens ? this.mats.metal : this.mats.matte;
@@ -969,6 +997,8 @@ export class Rider {
       _pole.subVectors(kn, _c);
       if (_pole.lengthSq() < 1e-6) _pole.set(0, 0, 1).applyQuaternion(q[F.pelvis]);
       this.poseSegment(this.thigh[i], hip, kn, _pole, BODY.thigh);
+      const thMat = this.firstPerson && this.fpStyle > 0.2 ? this.mats.shadowOnly : this.mats.matte;
+      if (this.thigh[i].mesh.material !== thMat) this.thigh[i].mesh.material = thMat;
       this.poseSegment(this.shin[i], kn, an, _pole, BODY.shin);
       this.foot[i].position.copy(an);
       this.foot[i].quaternion.copy(q[i === 0 ? F.footL : F.footR]);

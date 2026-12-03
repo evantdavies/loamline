@@ -1551,11 +1551,12 @@ export class UIManager {
         knob.style.transform = `translate(${dx}px, ${dy}px)`;
         const nx = dx / maxR;
         const ny = dy / maxR;
-        // Sideways steers, and the rider's body follows the bars a little (grip in berms, whips in the air).
-        // Hard over against the rim is a deliberate full lean: in the air that is what starts a 360.
+        // Sideways steers on the ground, and in the air throws a full 90° whip cleanly.
+        // Holding right against the outer rim starts a 360 spin when there is big air.
         const hardOver = Math.abs(nx) > SPIN_RIM;
+        const airborne = !this.engine.physics.state.grounded;
         touch.steer = -nx;
-        touch.lean = hardOver ? -Math.sign(nx) : -nx * 0.4;
+        touch.lean = hardOver ? -Math.sign(nx) : airborne ? -nx : -nx * 0.45;
         joy.classList.toggle('spin-left', hardOver && nx < 0);
         joy.classList.toggle('spin-right', hardOver && nx > 0);
         // Up and down only count past a wide dead zone, so steering never lifts a wheel by accident.

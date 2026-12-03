@@ -813,9 +813,9 @@ export class GameEngine {
         const st = this.physics.state;
         const look = this.world.trail.poseAt(Math.max(0, st.trailS) + 6 + Math.abs(st.speed) * 0.55);
         const err = wrapPi(Math.atan2(look.x - st.x, look.z - st.z) - st.yaw);
-        o.steer = Math.max(-1, Math.min(1, err * 2.6));
-        o.lean = Math.abs(o.steer) > 0.35 ? o.steer : 0;
-        o.throttle = st.speed < autopilotCap ? 1 : 0;
+        if (override.steer === undefined) o.steer = Math.max(-1, Math.min(1, err * 2.6));
+        if (override.lean === undefined) o.lean = st.grounded && Math.abs(o.steer ?? 0) > 0.35 ? o.steer : 0;
+        if (override.throttle === undefined) o.throttle = st.speed < autopilotCap ? 1 : 0;
         for (const lg of this.world.hopLogs) {
           const tHit = (lg.s - st.trailS) / Math.max(1, st.speed);
           if (tHit > 0.22 && tHit < 0.75) {
@@ -1310,23 +1310,25 @@ export class GameEngine {
 
       const flipping = Math.abs(s.flipAccumulator) > 0.7 || (!s.grounded && Math.abs(wrapPi(s.pitch)) > 1.0);
       const rel = s.grounded ? s.pitch - s.groundPitch : 0;
+      const whipAmt = !s.grounded ? Math.min(1, Math.abs(s.whipAngle) / 1.57) : 0;
       const pitchTarget = flipping
         ? s.pitch - 0.1
         : s.grounded
           ? s.groundPitch * 0.72 + rel * 0.42 - 0.17
-          : wrapPi(s.pitch) * 0.55 - 0.2;
+          : wrapPi(s.pitch) * 0.5 - 0.2 - whipAmt * 0.11;
       // Unwrap so a full flip doesn't snap the view.
       let dp = pitchTarget - this.fpPitch;
       if (flipping) dp = wrapPi(dp);
       this.fpPitch += dp * Math.min(1, dt * (flipping ? 18 : 9));
       if (!flipping) this.fpPitch = wrapPi(this.fpPitch);
-      const rollTarget = s.roll * 0.32 + s.tabletopAmount * 0.32;
+      const rollTarget = s.roll * 0.26 + s.tabletopAmount * 0.32;
       this.fpRoll += (rollTarget - this.fpRoll) * Math.min(1, dt * 8);
       // Calm, damped eye lead into turns (no snappy camera whip).
       const lead = Math.max(-0.18, Math.min(0.18, s.yawVel * 0.085 + s.steerAngle * 0.14));
       this.fpYawLead += (lead - this.fpYawLead) * Math.min(1, dt * 3.8);
 
-      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.14 + s.spinAngle;
+      // Keep head locked down the trail during a whip so the bike swings a true 90° underneath your vision!
+      const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.04 + s.spinAngle;
       const cosP = Math.cos(this.fpPitch);
       const sinP = Math.sin(this.fpPitch);
       const lx = Math.sin(yaw) * cosP;

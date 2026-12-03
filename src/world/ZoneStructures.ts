@@ -137,7 +137,7 @@ function beam(ax: number, ay: number, az: number, bx: number, by: number, bz: nu
     new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()),
     new THREE.Vector3(1, 1, 1)
   );
-  return part(new THREE.CylinderGeometry(thick, thick, len, 5, 1), color, m);
+  return part(new THREE.CylinderGeometry(thick, thick, len, 12, 1), color, m);
 }
 
 /** Planked timber structure with stringers, posts and cross-bracing down to the real ground. */
@@ -151,51 +151,73 @@ export function buildStructureMesh(st: RideableStructure, groundAt: (x: number, 
   const localGround = (lx: number, lz: number): number =>
     groundAt(st.x + lz * sinY + lx * cosY, st.z + lz * cosY - lx * sinY) - st.y;
 
-  // Planks.
-  const plankW = 0.3;
-  const count = Math.max(4, Math.floor(st.length / plankW));
+  // Planks: tight North-Shore cedar decking with subtle individual plank variation.
+  const plankW = 0.21;
+  const count = Math.max(6, Math.floor(st.length / plankW));
   const step = st.length / count;
   for (let i = 0; i < count; i++) {
     const lz = -halfL + (i + 0.5) * step;
     const { slope } = structureProfile(st, lz + halfL);
-    const wob = (hash2(i, st.x) - 0.5) * 0.08;
+    const wob = (hash2(i, st.x) - 0.5) * 0.06;
+    const pitch = -Math.atan(slope + st.grade);
     const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(wob * 0.5, deckY(lz) - 0.03, lz),
-      new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.atan(slope + st.grade), wob * 0.25, 0)),
+      new THREE.Vector3(wob * 0.45, deckY(lz) - 0.03, lz),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, wob * 0.2, 0)),
       new THREE.Vector3(1, 1, 1)
     );
-    parts.push(part(new THREE.BoxGeometry(st.width + wob, 0.06, step * 0.9), WOOD[i % WOOD.length], m));
+    parts.push(part(new THREE.BoxGeometry(st.width + wob, 0.062, step * 0.9), WOOD[i % WOOD.length], m));
   }
 
-  // Stringers under each edge, following the deck.
-  const segs = Math.max(6, Math.ceil(st.length / 0.9));
-  for (const side of [-1, 1]) {
+  // Stringers under each edge (plus centre spine on wide decks), finely segmented along curved kickers/ramps.
+  const segs = Math.max(10, Math.ceil(st.length / 0.45));
+  const stringerXs = st.width > 2.6 ? [-(halfW - 0.18), 0, halfW - 0.18] : [-(halfW - 0.18), halfW - 0.18];
+  for (const sx of stringerXs) {
+    const r = sx === 0 ? 0.072 : 0.088;
     for (let i = 0; i < segs; i++) {
       const z0 = -halfL + (i / segs) * st.length;
       const z1 = -halfL + ((i + 1) / segs) * st.length;
-      parts.push(beam(side * (halfW - 0.18), deckY(z0) - 0.16, z0, side * (halfW - 0.18), deckY(z1) - 0.16, z1, 0.085, WOOD_DARK));
+      parts.push(beam(sx, deckY(z0) - 0.16, z0, sx, deckY(z1) - 0.16, z1, r, WOOD_DARK));
     }
   }
 
-  // Posts and bracing wherever the deck is clear of the ground.
-  const postEvery = 2.6;
+  // Subtle North-Shore timber edge curbs along raised bridge spans (purely visual; deck surface unchanged).
+  if (st.kind === 'bridge') {
+    for (const side of [-1, 1]) {
+      const cx = side * (halfW - 0.06);
+      for (let i = 0; i < segs; i++) {
+        const z0 = -halfL + (i / segs) * st.length;
+        const z1 = -halfL + ((i + 1) / segs) * st.length;
+        const zm = (z0 + z1) * 0.5;
+        if (deckY(zm) - localGround(cx, zm) < 0.35) continue;
+        parts.push(beam(cx, deckY(z0) + 0.038, z0, cx, deckY(z1) + 0.038, z1, 0.036, WOOD[(i + 1) % WOOD.length]));
+      }
+    }
+  }
+
+  // Posts, cross-caps and X-bracing wherever the deck is clear of the ground.
+  const postEvery = 2.4;
   const posts = Math.max(1, Math.round(st.length / postEvery));
   for (let i = 0; i <= posts; i++) {
     const lz = -halfL + 0.25 + (i / posts) * (st.length - 0.5);
     const top = deckY(lz) - 0.12;
     let tall = false;
+    let anyPost = false;
     for (const side of [-1, 1]) {
       const lx = side * (halfW - 0.18);
       const g = localGround(lx, lz);
       if (top - g < 0.3) continue;
+      anyPost = true;
       tall = tall || top - g > 1.1;
-      parts.push(beam(lx, g - 0.35, lz, lx, top, lz, 0.1, WOOD_DARK));
+      parts.push(beam(lx, g - 0.35, lz, lx, top, lz, 0.105, WOOD_DARK));
+    }
+    if (anyPost) {
+      parts.push(beam(-(halfW - 0.12), top - 0.04, lz, halfW - 0.12, top - 0.04, lz, 0.068, WOOD_DARK));
     }
     if (tall) {
       const gL = localGround(-(halfW - 0.18), lz);
       const gR = localGround(halfW - 0.18, lz);
-      parts.push(beam(-(halfW - 0.18), Math.max(gL, top - 2.2) + 0.2, lz, halfW - 0.18, top - 0.15, lz, 0.05, WOOD_DARK));
-      parts.push(beam(halfW - 0.18, Math.max(gR, top - 2.2) + 0.2, lz, -(halfW - 0.18), top - 0.15, lz, 0.05, WOOD_DARK));
+      parts.push(beam(-(halfW - 0.18), Math.max(gL, top - 2.2) + 0.2, lz, halfW - 0.18, top - 0.15, lz, 0.052, WOOD_DARK));
+      parts.push(beam(halfW - 0.18, Math.max(gR, top - 2.2) + 0.2, lz, -(halfW - 0.18), top - 0.15, lz, 0.052, WOOD_DARK));
     }
   }
 

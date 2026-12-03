@@ -84,25 +84,27 @@ const DEG = Math.PI / 180;
 // Jump profile maths
 // ---------------------------------------------------------------------------------------------
 
-/** Concave circular take-off: rises from 0 to h, leaving the lip at `lipDeg`. */
+/** Concave circular take-off: rises from 0 to h, leaving the lip at `lipDeg` with a smooth park radius. */
 function takeoff(h: number, lipDeg: number): { len: number; f: (d: number) => number } {
   const a = lipDeg * DEG;
-  const R = h / (1 - Math.cos(a));
-  const len = R * Math.sin(a);
+  const R = Math.max(9.2, h / (1 - Math.cos(a)));
+  const effH = Math.min(h, R * (1 - Math.cos(a)));
+  const len = Math.sqrt(Math.max(0.01, 2 * R * effH - effH * effH));
+  const scale = effH > 1e-4 ? h / effH : 1;
   return {
     len,
     f: (d) => {
       const u = clamp(d, 0, len);
-      return R - Math.sqrt(Math.max(0, R * R - u * u));
+      return (R - Math.sqrt(Math.max(0, R * R - u * u))) * scale;
     },
   };
 }
 
-/** Landing: rounded knuckle, straight transition at `landDeg`, then a concave run-out to zero. */
+/** Landing: rounded knuckle, long steep transition at `landDeg`, then a plush concave run-out to zero. */
 function landing(h: number, landDeg: number): { len: number; f: (d: number) => number; breaks: number[] } {
   const b = landDeg * DEG;
-  let Rk = 2.6;
-  let Rr = 9.0;
+  let Rk = 3.1;
+  let Rr = 11.5;
   const arcDrop = (Rk + Rr) * (1 - Math.cos(b));
   let straight = 0;
   if (arcDrop > h) {
@@ -203,52 +205,65 @@ export class TrailBuilder {
     );
   }
 
-  /** Tabletop jump: safe to roll, rewarding to clear. */
+  /**
+   * Sculpted bike-park tabletop jump: poppy takeoff lip, dipped saddle deck (safe to roll at slow
+   * speed, generous visual air when sent), and a long speed-matched landing transition.
+   */
   public table(h: number, o: SegOpts & { lip?: number; land?: number; deck?: number } = {}): this {
-    const up = takeoff(h, o.lip ?? 28);
-    const deck = o.deck ?? 4.5;
-    const down = landing(h, o.land ?? 26);
+    const lipDeg = o.lip ?? 30;
+    const up = takeoff(h, lipDeg);
+    const deck = o.deck ?? 6.2;
+    const landH = h * 0.9;
+    const down = landing(landH, o.land ?? 29);
     const len = up.len + deck + down.len;
+    const jumpGrade = o.grade !== undefined ? Math.min(o.grade, -0.065) : Math.min(this.cur.grade, -0.07);
     return this.addFeature(
       {
         kind: 'table',
         len,
         height: (d) => {
           if (d < up.len) return up.f(d);
-          if (d < up.len + deck) return h;
+          if (d < up.len + deck) {
+            const u = (d - up.len) / deck;
+            // Smooth bike-park saddle dip across the table deck: easy to roll, big air clearance!
+            const arch = Math.sin(Math.PI * u);
+            const base = h + (landH - h) * u;
+            return base - h * 0.36 * arch;
+          }
           return down.f(d - up.len - deck);
         },
         breaks: [
-          ...subdivide(0, up.len, 0.55),
-          up.len + deck,
+          ...subdivide(0, up.len, 0.45),
+          ...subdivide(up.len, up.len + deck, 0.9),
           ...down.breaks.map((b) => up.len + deck + b),
-          ...subdivide(up.len + deck, len, 0.9),
+          ...subdivide(up.len + deck, len, 0.75),
         ],
         lipAt: up.len,
         peak: h,
         label: 'Tabletop',
       },
-      o
+      { ...o, grade: jumpGrade }
     );
   }
 
   /**
-   * Gap jump: take-off lip, open gap, landing mound. `landH` 0 makes it a pure kicker onto the
-   * natural trail (use on a downhill grade for step-downs).
+   * Gap jump: take-off lip, open gap, speed-matched landing mound. `landH` 0 makes it a pure kicker
+   * onto the natural trail (use on a downhill grade for step-downs).
    */
   public double(
     h: number,
     gap: number,
     o: SegOpts & { lip?: number; land?: number; landH?: number } = {}
   ): this {
-    const up = takeoff(h, o.lip ?? 30);
-    const landH = o.landH ?? h * 0.92;
-    const backLen = h / Math.tan(68 * DEG);
-    const frontLen = landH > 0 ? landH / Math.tan(58 * DEG) : 0;
-    const down = landH > 0 ? landing(landH, o.land ?? 28) : { len: 0, f: () => 0, breaks: [] as number[] };
+    const up = takeoff(h, o.lip ?? 31);
+    const landH = o.landH ?? h * 0.94;
+    const backLen = h / Math.tan(66 * DEG);
+    const frontLen = landH > 0 ? landH / Math.tan(56 * DEG) : 0;
+    const down = landH > 0 ? landing(landH, o.land ?? 30) : { len: 0, f: () => 0, breaks: [] as number[] };
     const g = Math.max(gap, backLen + frontLen + 0.6);
     const knuckle = up.len + g;
     const len = knuckle + down.len + 0.5;
+    const jumpGrade = o.grade !== undefined ? Math.min(o.grade, -0.07) : Math.min(this.cur.grade, -0.075);
     return this.addFeature(
       {
         kind: 'double',
@@ -261,19 +276,19 @@ export class TrailBuilder {
           return down.f(d - knuckle);
         },
         breaks: [
-          ...subdivide(0, up.len, 0.5),
+          ...subdivide(0, up.len, 0.45),
           up.len + 0.02,
           up.len + backLen,
           knuckle - frontLen,
           knuckle,
           ...down.breaks.map((b) => knuckle + b),
-          ...subdivide(knuckle, knuckle + down.len, 0.9),
+          ...subdivide(knuckle, knuckle + down.len, 0.75),
         ],
         lipAt: up.len,
         peak: Math.max(h, landH),
         label: landH > 0 ? 'Gap Jump' : 'Kicker',
       },
-      o
+      { ...o, grade: jumpGrade }
     );
   }
 

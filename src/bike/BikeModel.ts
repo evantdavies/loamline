@@ -404,7 +404,10 @@ export class BikeModel {
     let lift = 0;
     // Style: the bars are turned into a tabletop (front wheel laid flat) and strongly
     // counter-steered against a 90° Goldstone whip so the front wheel points down the landing.
-    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-tabletop * 0.42 - whip * 0.66, -1.08, 1.08) * this.air;
+    // In first-person POV we moderate the bar counter-rotation slightly so the rider clearly sees
+    // the bars & front triangle swing sideways underneath the helmet cam.
+    const whipBarK = this.firstPerson ? 0.34 : 0.66;
+    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-tabletop * 0.42 - whip * whipBarK, -1.08, 1.08) * this.air;
     let steer = steerIn + barspin + styleSteer;
     if (crashed) {
       // The bike lets go of whatever attitude it had and topples onto its side.
@@ -519,11 +522,11 @@ export class BikeModel {
       cam.addScaledVector(_v1, clamp(lead - cam.dot(_v1), 0, 0.14) * flipFade);
       this.poseRide.copy(this.poseLocal).transform(this.chassisMatrix, this.chassisQuat);
       if (this.firstPerson && whipFrac > 0.01) {
-        // Keep the helmet lens slightly higher above the stem during a deep 90° whip so you spot
-        // the landing cleanly over the counter-steered bars and front tyre without a giant forearm in the lens.
-        this.poseRide.cam.x = lerp(this.poseRide.cam.x, 0, 0.72 * whipFrac);
-        this.poseRide.cam.y += 0.12 * whipFrac;
-        this.poseRide.cam.z += 0.08 * whipFrac;
+        // Lift the helmet cam to true goggle height above the arms & stem in root space so you
+        // look cleanly down at the handlebars, hands, front wheel, and frame kicked 90° sideways!
+        this.poseRide.cam.x = lerp(this.poseRide.cam.x, 0, 0.9 * whipFrac);
+        this.poseRide.cam.y = lerp(this.poseRide.cam.y, this.camRest.y + 0.22, 0.88 * whipFrac);
+        this.poseRide.cam.z = lerp(this.poseRide.cam.z, 0.06, 0.85 * whipFrac);
       }
       this.haveRidePose = true;
     }
