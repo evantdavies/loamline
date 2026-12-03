@@ -47,6 +47,31 @@ Each trail has bronze / silver / gold times, split times against your personal b
 
 Touch controls and tilt steering are available on phones.
 
+## Multiplayer
+
+Race up to eight friends live, on desktop or phone.
+
+- **Host:** Multiplayer → enter your rider name → **Create room**. You get a five-character room
+  code (no 0, O, 1 or I). **Copy link** (or **Share link** on a phone) sends an invite.
+- **Join:** type the code in Multiplayer → **Join**, or open an invite link (`…/?room=K7MQX`).
+  A link drops you at a one-tap Join screen.
+- **Lobby:** the host picks the trail and starts the race; everyone else taps **Ready**. The host can
+  start before everyone is ready, or alone to try a trail. The Garage is open between races.
+- **Race:** everyone lines up together, counts down from 3 and rides their own bike. Riders pass
+  straight through each other. Live standings and the other riders' positions on the progress bar
+  are shown while you ride. When the first rider finishes, the race closes after a short countdown.
+- **Pause** doesn't stop the race clock. From it you can **Retire to lobby** or **Leave room**.
+- **Results** show place, time, gap to the winner and score. Riders who didn't finish are marked
+  DNF, and riders who left or retired are flagged. The host chooses **Race again** or
+  **Back to lobby**.
+- If you join while a race is running, you see the live standings and ride the next race.
+- **Same network, public site:** everyone opens the normal link and shares a room code. Browsers
+  connect directly to each other; the internet is only used to find each other.
+- **Same network, no internet:** run `npm run build && npm run lan` on one computer and open the
+  address it prints on every device. See [`relay/README.md`](relay/README.md). Phones should use
+  this route.
+- `npm run test:net` runs the room-logic tests; `tests/e2e/multiplayer.mjs` races two real pages.
+
 ## How it works
 
 - **`src/world/Trail.ts`** — trails are written as short scripts (segments with a grade and a turn,

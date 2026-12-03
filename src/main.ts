@@ -16,9 +16,12 @@ const engine = new GameEngine(canvas, visorMudEl, {
   onProfileChange: () => ui?.onDataChanged(),
   onReplaysChange: () => ui?.onDataChanged(),
   onLoading: (zone) => ui?.showLoading(zone),
+  onNetChange: () => ui?.onNetChange(),
+  onNetEvent: (event) => ui?.onNetEvent(event),
 });
 
 ui = new UIManager(uiRoot, engine);
 
 // Cleanly expose for debugging if needed
 (window as unknown as { loamline?: GameEngine }).loamline = engine;
+(window as unknown as { loamlineUi?: UIManager }).loamlineUi = ui;

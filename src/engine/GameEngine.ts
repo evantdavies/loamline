@@ -11,9 +11,13 @@ import {
   saveProfile,
   saveReplay,
 } from '../data/storage';
-import { getZoneMeta } from '../data/zones';
+import { getZoneMeta, ZONES } from '../data/zones';
 import { ParticleSystem } from '../effects/ParticleSystem';
 import { InputManager } from '../input/InputManager';
+import { NetSession } from '../net/NetSession';
+import { createTransport } from '../net/transports';
+import { packPose, RemoteRiderInfo, RemoteRiders } from '../net/RemoteRiders';
+import { MAX_RIDERS, NetSessionApi, RiderIdentity, SessionEvent } from '../net/types';
 import { BikePhysics } from '../physics/BikePhysics';
 import { interpolateReplayFrame, ReplayRecorder } from '../replay/ReplaySystem';
 import {
@@ -54,6 +58,9 @@ export interface EngineCallbacks {
   onProfileChange: (profile: PlayerProfile) => void;
   onReplaysChange: (replays: SavedReplay[]) => void;
   onLoading?: (zone: ZoneMeta) => void;
+  /** The multiplayer room state changed (roster, phase, standings…). */
+  onNetChange?: () => void;
+  onNetEvent?: (event: SessionEvent) => void;
 }
 
 const smoothstep = (a: number, b: number, x: number): number => {
@@ -75,6 +82,8 @@ export class GameEngine {
   public input: InputManager;
   public sound: SoundEngine;
   public physics: BikePhysics;
+  /** Multiplayer room session. Idle unless the player has created or joined a room. */
+  public net: NetSessionApi = new NetSession({ transportFactory: createTransport });
   public world: WorldData | null = null;
   public currentZoneId: ZoneId = 'honey_run';
   public runStats: RunStats;
@@ -242,6 +251,9 @@ export class GameEngine {
     this.particles = new ParticleSystem();
     this.scene.add(this.particles.object);
 
+    this.remotes = new RemoteRiders(this.scene, this.physics.state);
+    this.setNetSession(this.net);
+
     this.post = new PostFx(this.renderer, this.scene, this.camera);
     this.post.enabled = this.profile.settings.postFx;
     this.post.setSize(window.innerWidth, window.innerHeight, this.renderer.getPixelRatio());
@@ -255,6 +267,7 @@ export class GameEngine {
     window.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     this.lastFrameTime = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
@@ -303,6 +316,273 @@ export class GameEngine {
     return getEffectiveBikeSpec(base, upg);
   }
 
+  // ============== MULTIPLAYER ==============
+  private netUnsub: Array<() => void> = [];
+  /** Other racers' bikes. Created in the constructor (after the scene). */
+  private remotes!: RemoteRiders;
+  /** The multiplayer race the engine is riding, or null (solo play, menus, spectating). */
+  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean } | null = null;
+  /** Shared race clock as this rider sees it: max(own sim time, session clock). Drives the timer. */
+  private mpClock = 0;
+  private mpProgress = 0;
+  private mpGrid: { x: number; y: number; z: number; yaw: number } | null = null;
+  /** Bumps on every teleport of the local bike so receivers snap instead of sliding. */
+  private poseEpoch = 0;
+  /** Sender clock for echo poses in solo play. */
+  private soloPoseClock = 0;
+  private netErrorLogged = false;
+
+  /** Bind the engine (and through it the UI) to a room session. Tests swap in a fake one here. */
+  public setNetSession(session: NetSessionApi): void {
+    for (const off of this.netUnsub) off();
+    if (this.mpRace) {
+      this.mpRace = null;
+      if (this.mode === 'riding') this.openMenu();
+    }
+    this.remotes?.clearNet();
+    this.net = session;
+    this.netUnsub = [
+      session.subscribe(() => {
+        this.handleNetState();
+        this.callbacks.onNetChange?.();
+      }),
+      session.onEvent((e) => this.handleNetEvent(e)),
+      session.onPose((peer, pose) => this.handleNetPose(peer, pose)),
+    ];
+    this.callbacks.onNetChange?.();
+  }
+
+  private handleNetEvent(e: SessionEvent): void {
+    try {
+      switch (e.type) {
+        case 'countdown':
+          this.beginNetRace(e.zoneId, e.raceId, e.slot);
+          break;
+        case 'results':
+          if (this.mpRace) this.mpRace.closed = true;
+          break;
+        case 'lobby':
+        case 'left_room':
+          this.exitNetRace();
+          break;
+        case 'player_left':
+          this.remotes.remove(e.player.id);
+          break;
+      }
+    } catch (err) {
+      console.error('net event', e.type, err);
+    }
+    this.callbacks.onNetEvent?.(e);
+  }
+
+  /** Room state changed: never leave the rider stranded in a race that no longer includes them. */
+  private handleNetState(): void {
+    const st = this.net.state;
+    this.remotes?.syncPlayers(st.players);
+    if (!this.mpRace) return;
+    if (st.status === 'idle' || st.status === 'error') {
+      this.exitNetRace();
+      return;
+    }
+    const me = st.players.find((p) => p.self);
+    // `left` on our own row is only the host's (possibly stale) view: while we're connected the
+    // session re-joins us and the host restores our slot, so keep riding through it.
+    if (me && me.retired) this.exitNetRace();
+    // The session can make us a spectator without an event (two rooms merged and the surviving
+    // host's race doesn't include us): don't keep riding a race nobody else sees.
+    else if (st.spectating && st.phase !== 'lobby') this.exitNetRace();
+  }
+
+  private handleNetPose(peer: string, pose: number[]): void {
+    if (!this.mpRace || !this.remotes) return;
+    const p = this.net.state.players.find((q) => q.id === peer);
+    if (!p || p.self || p.left || p.retired) return;
+    this.remotes.receive(peer, pose, p.identity);
+  }
+
+  /** True while the player is in (or joining) a room: solo runs are off until they leave. */
+  public get inRoom(): boolean {
+    const s = this.net.state.status;
+    return s === 'in_room' || s === 'connecting';
+  }
+
+  /** True while riding a multiplayer race (from the countdown until the player leaves it). */
+  public get inNetRace(): boolean {
+    return this.mpRace !== null;
+  }
+
+  /** Line up for race `raceId` on `zoneId`, grid slot `slot`. Also used for a rematch mid-ride. */
+  private beginNetRace(zoneId: ZoneId, raceId: number, slot: number): void {
+    if (!ZONES.some((z) => z.id === zoneId)) return;
+    // Called away from the garage: tell the room about the bike / paint picked there (openMenu would).
+    if (this.mode === 'garage') {
+      try {
+        this.net.setIdentity(this.getRiderIdentity());
+      } catch (err) {
+        console.error('net setIdentity', err);
+      }
+    }
+    const sl = Number.isFinite(slot) ? Math.max(0, Math.min(MAX_RIDERS - 1, Math.floor(slot))) : 0;
+    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false };
+    const rc = this.net.raceClock();
+    this.mpClock = Number.isFinite(rc) ? Math.min(0, rc) : -5;
+    this.mpProgress = 0;
+    this.remotes.resetBuffers();
+    window.clearTimeout(this.pendingStart); // a stale deferred load must not land after this one
+    this.loadAndBegin(zoneId);
+  }
+
+  /** Leave the race view (lobby, left the room, retired): back to the menu, other riders removed. */
+  private exitNetRace(): void {
+    const was = this.mpRace;
+    this.mpRace = null;
+    this.mpGrid = null;
+    this.remotes.clearNet();
+    if (was) {
+      window.clearTimeout(this.pendingStart);
+      if (this.mode === 'riding') this.openMenu();
+    }
+  }
+
+  /** The player walked away from a live race (menu, garage, replay): tell the room they retired. */
+  private abandonNetRace(): void {
+    if (!this.mpRace) return;
+    const st = this.net.state;
+    const live = st.status === 'in_room' && (st.phase === 'countdown' || st.phase === 'racing') && !this.mpRace.finished;
+    this.mpRace = null;
+    this.mpGrid = null;
+    window.clearTimeout(this.pendingStart);
+    this.remotes.clearNet();
+    if (live) {
+      try {
+        this.net.retire();
+      } catch (err) {
+        console.error('net retire', err);
+      }
+    }
+  }
+
+  /**
+   * Start-grid pose for `slot`: two staggered columns on the start deck, front row just short of
+   * the deck's run-out ramp, 1.1 m between slots, 2.2 m between bikes in a column. Every slot sits
+   * on the timber (the deck is 13 m long and at least 3.8 m wide on every trail).
+   */
+  public gridSlotPose(slot: number): { x: number; y: number; z: number; yaw: number } | null {
+    const w = this.world;
+    if (!w) return null;
+    const st = w.structures.find((q) => q.id === 'start_deck');
+    if (!st) {
+      const sp = w.spawn;
+      return { x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw };
+    }
+    const k = Math.max(0, Math.min(MAX_RIDERS - 1, slot));
+    const halfL = st.length * 0.5;
+    // Front of the flat deck (before the run-out ramp), keeping the front wheel off the ramp.
+    const front = halfL - st.rampOut - 0.6;
+    const lz = Math.max(-halfL + 1.2, front - k * 1.1);
+    const lat = Math.min(0.8, st.width * 0.5 - 0.5) * (k % 2 === 0 ? -1 : 1);
+    const sinY = Math.sin(st.yaw);
+    const cosY = Math.cos(st.yaw);
+    const x = st.x + lz * sinY + lat * cosY;
+    const z = st.z + lz * cosY - lat * sinY;
+    const y = w.sampleGround(x, z, 1e6).height + 0.02;
+    return { x, y, z, yaw: st.yaw };
+  }
+
+  private placeOnGrid(): void {
+    if (!this.mpRace) return;
+    const g = this.gridSlotPose(this.mpRace.slot);
+    if (!g) return;
+    this.mpGrid = g;
+    this.physics.reset(g.x, g.y, g.z, g.yaw);
+    this.poseEpoch++;
+    this.applyToModel(this.physics.state);
+    this.camInitialized = false;
+  }
+
+  /** Metres along the trail for the standings (the finish distance once finished). */
+  private netProgress(): number {
+    const s = this.physics.state;
+    if (this.runStats.finished && this.world) {
+      const fin = this.world.checkpoints.find((c) => c.isFinish);
+      if (fin) return fin.s;
+    }
+    if (s.trailS >= 0 && !s.crashed) this.mpProgress = s.trailS;
+    return Math.round(this.mpProgress * 10) / 10;
+  }
+
+  private finishNetRace(): void {
+    const rs = this.runStats;
+    this.lastMedal = null;
+    // A modest payout: race times aren't comparable with solo runs, so no records or medals. Nothing
+    // for crossing the line after the race has closed (it no longer counts).
+    const open = !!this.mpRace && !this.mpRace.closed;
+    const coins = open ? 30 + Math.min(70, Math.round(rs.score * 0.01)) : 0;
+    this.awardMudCoins(coins);
+    this.runCoinsEarned += coins;
+    this.evaluateZoneChallenges();
+    saveProfile(this.profile);
+    this.callbacks.onProfileChange(this.profile);
+    if (this.mpRace) this.mpRace.finished = true;
+    try {
+      this.net.reportFinish(Math.round(rs.finishTime * 1000) / 1000, Math.round(rs.score));
+    } catch (err) {
+      console.error('net reportFinish', err);
+    }
+    this.callbacks.onRunFinished({ ...rs }, false, this.runCoinsEarned);
+  }
+
+  /** Test hook: `n` fake riders replaying the local rider's poses (delayed, offset sideways). */
+  public debugEcho(n: number): number {
+    const w = this.world;
+    this.remotes.setEcho(n, this.getRiderIdentity(), w ? (x, z) => w.sampleGround(x, z, 1e6).height : null);
+    return this.remotes.count;
+  }
+
+  /** Test hook: where the remote riders are drawn. */
+  public debugRemotes(): RemoteRiderInfo[] {
+    return this.remotes.list();
+  }
+
+  /** Test hook: remote rider and renderer cost figures. */
+  public debugRemoteStats(): { riders: number; trianglesEach: number[]; localTriangles: number; poseBytes: number; render: { calls: number; triangles: number } } {
+    const st = this.remotes.stats();
+    return {
+      riders: st.riders,
+      trianglesEach: st.trianglesEach,
+      localTriangles: this.bikeModel.getTriangleCount(),
+      poseBytes: JSON.stringify(packPose(this.modelState, this.mpClock, this.poseEpoch)).length,
+      render: { calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles },
+    };
+  }
+
+  /** How the local rider appears to others: name, bike and paint. */
+  public getRiderIdentity(): RiderIdentity {
+    const bikeId = this.profile.selectedBikeId;
+    return {
+      name: this.getPlayerName(),
+      bikeId,
+      upgrades: { ...getBikeUpgrades(this.profile, bikeId) },
+      livery: { ...getBikeLivery(this.profile, bikeId) },
+    };
+  }
+
+  public getPlayerName(): string {
+    if (!this.profile.playerName) {
+      this.profile.playerName = `Rider ${1000 + Math.floor(Math.random() * 9000)}`;
+      saveProfile(this.profile);
+    }
+    return this.profile.playerName;
+  }
+
+  public setPlayerName(name: string): void {
+    const clean = name.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16);
+    if (!clean) return;
+    this.profile.playerName = clean;
+    saveProfile(this.profile);
+    if (this.net.state.status !== 'idle') this.net.setIdentity(this.getRiderIdentity());
+  }
+
   public refreshBikeAppearance(): void {
     const spec = this.getActiveBikeSpec();
     const upg = getBikeUpgrades(this.profile, this.profile.selectedBikeId);
@@ -336,6 +616,7 @@ export class GameEngine {
     this.currentZoneId = zoneId;
     this.world = buildWorld(zoneId);
     this.scene.add(this.world.group);
+    if (this.remotes) this.remotes.bounds = this.world.bounds;
 
     for (const tag of this.world.cargoTags) {
       const mesh = this.world.cargoTagMeshes.get(tag.id);
@@ -362,12 +643,19 @@ export class GameEngine {
     if (!this.world) return;
     const sp = this.world.spawn;
     this.physics.reset(sp.x, sp.y, sp.z, sp.yaw);
+    this.poseEpoch++;
     this.applyToModel(this.physics.state);
     this.camInitialized = false;
   }
 
   /** Start a run. Building a new world takes a moment, so let the UI paint a loading card first. */
   public startZone(zoneId: ZoneId): void {
+    // In a room, runs are started by the room (countdown), never by the solo menus.
+    if (this.inRoom || this.mpRace) return;
+    this.loadAndBegin(zoneId);
+  }
+
+  private loadAndBegin(zoneId: ZoneId): void {
     this.sound.unlock();
     if (this.world && this.world.zoneId === zoneId) {
       this.beginZone(zoneId);
@@ -396,6 +684,9 @@ export class GameEngine {
     this.particles.clear();
     this.recorder.reset();
     this.positionBikeAtSpawn();
+    if (this.mpRace) this.placeOnGrid();
+    else this.mpGrid = null;
+    this.soloPoseClock = 0;
     this.runStats = this.createEmptyRunStats(zoneId);
     this.ghost.load(zoneId);
     this.runStarted = false;
@@ -416,6 +707,7 @@ export class GameEngine {
   }
 
   public restartRun(): void {
+    if (this.mpRace) return; // no restarts in a race: everyone starts together
     this.startZone(this.currentZoneId);
   }
 
@@ -439,6 +731,7 @@ export class GameEngine {
     const pose = trail.poseAt(s);
     const g = this.world.sampleGround(pose.x, pose.z, 1e6);
     this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, s > 14 ? 7.5 : 0);
+    this.poseEpoch++;
     this.prevTrailS = s;
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
@@ -449,6 +742,15 @@ export class GameEngine {
   }
 
   public openMenu(): void {
+    // Back from the garage while in a room: the others should see the new bike / paint.
+    if (this.mode === 'garage' && this.net.state.status === 'in_room') {
+      try {
+        this.net.setIdentity(this.getRiderIdentity());
+      } catch (err) {
+        console.error('net setIdentity', err);
+      }
+    }
+    this.abandonNetRace();
     this.ghost.model.root.visible = false;
     this.camera.clearViewOffset();
     this.mode = 'menu';
@@ -464,6 +766,7 @@ export class GameEngine {
   }
 
   public openGarage(): void {
+    this.abandonNetRace();
     this.ghost.model.root.visible = false;
     this.mode = 'garage';
     this.paused = false;
@@ -477,6 +780,7 @@ export class GameEngine {
   }
 
   public startReplay(replay: SavedReplay): void {
+    this.abandonNetRace();
     this.ghost.model.root.visible = false;
     this.camera.clearViewOffset();
     this.sound.unlock();
@@ -713,13 +1017,16 @@ export class GameEngine {
     this.worldTime += rawDt;
 
     this.watchFrameRate(rawDt);
+    this.tickNet(rawDt);
 
     if (this.mode === 'riding') this.updateRiding(rawDt);
     else if (this.mode === 'menu') this.updateMenuCamera(rawDt);
     else if (this.mode === 'garage') this.updateGarageCamera(rawDt);
     else if (this.mode === 'replay') this.updateReplay(rawDt);
-    // Drives the rider's smoothed motion (body absorption, hands, spin lead). Frozen while paused.
-    if (!this.paused) this.bikeModel.update(rawDt);
+    if (this.mode !== 'riding' && this.remotes.count > 0) this.remotes.hideAll();
+    // Drives the rider's smoothed motion (body absorption, hands, spin lead). Frozen while paused
+    // (except in a race, where the world keeps running under the pause overlay).
+    if (!this.paused || this.mpRace) this.bikeModel.update(rawDt);
 
     const bp = this.bikeModel.root.position;
     if (this.world) this.world.updateVisuals(this.worldTime, rawDt, bp);
@@ -741,6 +1048,36 @@ export class GameEngine {
     this.particles.update(rawDt);
     this.post.render();
   };
+
+  /**
+   * A hidden tab gets no animation frames, so the room session would fall silent: after 3-4 s the
+   * others would mark us away and, if we host, elect a new host; after 20 s they'd drop us. Someone
+   * glancing at another app shouldn't do that to the room, so while hidden the session is ticked
+   * from a timer instead (browsers run those about once a second in background tabs). A tab that is
+   * frozen or closed still goes quiet and is handled by the session's own timeouts.
+   */
+  private hiddenNetTimer = 0;
+  private onVisibilityChange = (): void => {
+    window.clearInterval(this.hiddenNetTimer);
+    this.hiddenNetTimer = 0;
+    if (!document.hidden) return;
+    let last = performance.now();
+    this.hiddenNetTimer = window.setInterval(() => {
+      const now = performance.now();
+      this.tickNet(Math.min(0.05, (now - last) / 1000));
+      last = now;
+    }, 500);
+  };
+
+  /** Room session housekeeping (pings, timeouts, phase changes). Runs every frame in every mode. */
+  private tickNet(dt: number): void {
+    try {
+      this.net.update(dt);
+    } catch (err) {
+      if (!this.netErrorLogged) console.error('net update', err);
+      this.netErrorLogged = true;
+    }
+  }
 
   /**
    * Keep the game smooth on slower machines: if frames run long for a sustained stretch, step the
@@ -839,6 +1176,7 @@ export class GameEngine {
     const pose = this.world.trail.poseAt(s);
     const g = this.world.sampleGround(pose.x, pose.z, 1e6);
     this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, speed);
+    this.poseEpoch++;
     this.prevTrailS = s;
     this.lastSafeS = s;
     this.camInitialized = false;
@@ -847,12 +1185,37 @@ export class GameEngine {
   private updateRiding(dt: number, override?: Partial<InputState>): void {
     const input = this.input.poll(dt, this.profile.settings);
     if (override) Object.assign(input, override);
+    const mp = this.mpRace;
 
     if (input.pausePressed) {
       this.togglePause();
-      return;
+      if (!mp) return;
     }
-    if (this.paused) return;
+    if (this.paused) {
+      if (!mp) return;
+      // In a race the world keeps running under the pause overlay; the bike just gets no input.
+      this.neutraliseInput(input);
+    }
+
+    // Multiplayer start: hold on the grid until the shared clock reaches GO.
+    let held = false;
+    if (mp && !this.runStarted) {
+      const rc = this.net.raceClock();
+      if (rc >= 0) {
+        this.runStarted = true;
+        this.sound.playCheckpoint();
+        // The race countdown overlay draws the big GO for the first 0.9 s; only a rider who loads in
+        // later than that (slow device) gets the small popup instead, so there's never two.
+        if (rc >= 0.9) this.pushPopup('GO', 0, '#a3e635');
+      } else {
+        held = true;
+        this.neutraliseInput(input);
+        input.brake = 1;
+        this.pendHop = false;
+        this.pendBarspin = false;
+      }
+    }
+    if (mp) input.restartPressed = false;
 
     if (input.cameraTogglePressed) this.cycleCamera();
     if (input.checkpointPressed) this.respawnAtCheckpoint();
@@ -870,6 +1233,7 @@ export class GameEngine {
     if (input.gotoMarkerPressed && this.sessionMarker) {
       const m = this.sessionMarker;
       this.physics.reset(m.x, m.y + 0.05, m.z, m.yaw);
+      this.poseEpoch++;
       this.camInitialized = false;
       this.pushPopup('BACK TO MARKER', 0, '#38bdf8');
     }
@@ -901,19 +1265,37 @@ export class GameEngine {
       }
     }
 
-    const s = this.physics.state;
+    let s = this.physics.state;
+
+    if (held && this.mpGrid) {
+      // Brakes on, no input: if the bike still creeps or falls over, put it back on its slot.
+      const g = this.mpGrid;
+      if (s.crashed || Math.hypot(s.x - g.x, s.z - g.z) > 0.3) {
+        this.placeOnGrid();
+        s = this.physics.state;
+      }
+    }
 
     if (s.crashed && s.crashTimer > 2.1) this.respawnAtCheckpoint();
 
     // ---- start gate & timer ------------------------------------------------------------------
-    if (!this.runStarted && this.world && !s.crashed) {
-      if (s.trailS >= this.world.startS || Math.hypot(s.x - this.world.spawn.x, s.z - this.world.spawn.z) > 16) {
-        this.runStarted = true;
-        this.sound.playCheckpoint();
-        this.pushPopup('GO', 0, '#a3e635');
+    if (mp) {
+      // Race time runs from GO on the shared clock, for everyone. Own sim time wins when it runs
+      // ahead (fast-forwarded tests); the session clock wins when frames stall (sleeping tab).
+      const rc = this.net.raceClock();
+      if (this.runStarted) this.mpClock = Math.max(this.mpClock + dt, Number.isFinite(rc) ? rc : -Infinity);
+      else this.mpClock = Number.isFinite(rc) ? rc : this.mpClock + dt;
+      if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime = Math.max(0, this.mpClock);
+    } else {
+      if (!this.runStarted && this.world && !s.crashed) {
+        if (s.trailS >= this.world.startS || Math.hypot(s.x - this.world.spawn.x, s.z - this.world.spawn.z) > 16) {
+          this.runStarted = true;
+          this.sound.playCheckpoint();
+          this.pushPopup('GO', 0, '#a3e635');
+        }
       }
+      if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime += dt;
     }
-    if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime += dt;
 
     // ---- progress, wrong way, safe respawn point ---------------------------------------------
     if (s.trailS >= 0 && !s.crashed) {
@@ -954,7 +1336,7 @@ export class GameEngine {
 
     this.applyToModel(s);
     (this.bikeModel as unknown as { update?: (dt: number) => void }).update?.(dt);
-    this.sound.updateContinuous(s, s.pedalCadence > 0.3 && s.grounded);
+    if (!this.paused) this.sound.updateContinuous(s, s.pedalCadence > 0.3 && s.grounded);
     if (this.runStarted) this.recorder.record(this.runStats.elapsedTime, dt, this.modelState);
     this.setVisorMud(this.profile.settings.cameraMode === 'first_person' ? s.mudVisorAmount : 0);
 
@@ -962,10 +1344,26 @@ export class GameEngine {
     this.ghost.update(
       this.runStats.elapsedTime,
       dt,
-      this.runStarted && !this.runStats.finished && this.profile.settings.ghost,
+      this.runStarted && !this.runStats.finished && this.profile.settings.ghost && !mp,
       s.x,
       s.z
     );
+
+    // ---- multiplayer: broadcast our pose (until results), draw everyone else -------------------
+    if (mp || this.remotes.count > 0) {
+      const t = mp ? this.mpClock : (this.soloPoseClock += dt);
+      const pose = packPose(this.modelState, t, this.poseEpoch);
+      if (mp && !mp.closed) {
+        try {
+          this.net.sendPose(pose, this.netProgress());
+        } catch (err) {
+          if (!this.netErrorLogged) console.error('net sendPose', err);
+          this.netErrorLogged = true;
+        }
+      }
+      this.remotes.echoInput(pose, dt);
+      this.remotes.update(dt, this.camera, this.world ? this.world.theme.fogFar : 600);
+    }
 
     for (let i = this.trickPopups.length - 1; i >= 0; i--) {
       this.trickPopups[i].timeLeft -= dt;
@@ -992,6 +1390,7 @@ export class GameEngine {
   private computeHint(s: BikePhysicsState): string {
     if (!this.world || !this.profile.settings.showKeyHints) return '';
     if (s.crashed || this.runStats.finished) return '';
+    if (this.mpRace && !this.runStarted) return 'On the grid — brakes on until <b>GO</b>, then <kbd>W</kbd> to pedal';
     if (!this.runStarted) return '<kbd>W</kbd> pedal &nbsp; <kbd>A</kbd><kbd>D</kbd> steer &nbsp; <kbd>S</kbd> brake — the clock starts at the gate';
     if (!s.grounded) {
       return s.airTime > 0.35 && s.airPeakHeight > 1.2
@@ -1105,7 +1504,7 @@ export class GameEngine {
 
     this.runStats.currentCheckpoint += 1;
     this.splitTimes.push(this.runStats.elapsedTime);
-    const best = this.profile.bestSplits?.[this.currentZoneId];
+    const best = this.mpRace ? undefined : this.profile.bestSplits?.[this.currentZoneId];
     const delta = best && best[cpIdx] !== undefined ? this.runStats.elapsedTime - best[cpIdx] : null;
     this.splitDelta = { value: delta, label: cp.label ?? '', timeLeft: 3.2 };
 
@@ -1114,6 +1513,11 @@ export class GameEngine {
       this.runStats.finishTime = this.runStats.elapsedTime;
       this.sound.playFinish();
       this.sound.playCheer(1);
+      if (this.mpRace) {
+        // Race times run from GO, solo times from the gate: they never touch solo records.
+        this.finishNetRace();
+        return;
+      }
 
       let newRecord = false;
       const prevBest = this.profile.bestTimes[this.currentZoneId];
@@ -1477,6 +1881,26 @@ export class GameEngine {
   private basePixelRatio = 1;
   private debugHop = 0;
 
+  /** No rider input this frame (paused in a race, or held on the grid). Keeps the camera toggle. */
+  private neutraliseInput(input: InputState): void {
+    input.throttle = 0;
+    input.brake = 0;
+    input.steer = 0;
+    input.pitch = 0;
+    input.lean = 0;
+    input.hopHeld = false;
+    input.hopJustReleased = false;
+    input.hopCharge = 0;
+    input.pumpHeld = false;
+    input.barspinPressed = false;
+    input.tabletopHeld = false;
+    input.noHandHeld = false;
+    input.checkpointPressed = false;
+    input.restartPressed = false;
+    input.setMarkerPressed = false;
+    input.gotoMarkerPressed = false;
+  }
+
   private setVisorMud(amount: number): void {
     if (!this.visorMudEl) return;
     this.visorMudEl.style.opacity = String(Math.min(0.88, amount * 0.9));
@@ -1514,10 +1938,14 @@ export class GameEngine {
 
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
+    for (const off of this.netUnsub) off();
+    this.remotes.dispose();
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    window.clearInterval(this.hiddenNetTimer);
     this.input.dispose();
     this.renderer.dispose();
   }

@@ -350,6 +350,8 @@ export interface PlayerProfile {
   bestScores: Partial<Record<ZoneId, number>>;
   bestSplits?: Partial<Record<ZoneId, number[]>>;
   seenIntro?: boolean;
+  /** Display name shown to other riders in multiplayer. */
+  playerName?: string;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

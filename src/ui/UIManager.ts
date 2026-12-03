@@ -2,6 +2,8 @@ import { BIKES, getBikeById, getEffectiveBikeSpec, LIVERY_PRESETS, UPGRADE_COSTS
 import { getBikeLivery, getBikeUpgrades, saveProfile } from '../data/storage';
 import { getZoneMeta, ZONES } from '../data/zones';
 import { EngineMode, GameEngine, ReplayCamMode } from '../engine/GameEngine';
+import { SessionEvent } from '../net/types';
+import { MultiplayerUI } from './MultiplayerUI';
 import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
 
 type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings' | 'intro';
@@ -33,6 +35,10 @@ export class UIManager {
   private finishModalData: { stats: RunStats; newRecord: boolean; coinsEarned: number } | null = null;
 
   private touchHud = false;
+  /** Multiplayer screens (entry, lobby, race overlays). */
+  private mp: MultiplayerUI;
+  /** A trail is building behind the loading card: nothing may redraw over it. */
+  private loading = false;
   // Cached HUD element refs; values are diffed so the DOM is only touched on change.
   private hudRefs: Record<string, HTMLElement | undefined> = {};
   private hudCache: Record<string, string> = {};
@@ -46,19 +52,33 @@ export class UIManager {
   constructor(root: HTMLElement, engine: GameEngine) {
     this.root = root;
     this.engine = engine;
+    this.mp = new MultiplayerUI(engine, {
+      render: () => this.render(),
+      touchActive: () => this.touchActive(),
+      openIntro: () => {
+        this.menuSub = 'intro';
+        if (this.engine.mode === 'menu') this.render();
+      },
+    });
+    this.mp.checkInviteLink();
     this.render();
   }
 
   public onModeChange(mode: EngineMode): void {
+    this.loading = false;
     this.finishModalData = null;
     this.showPauseSettings = false;
-    if (mode === 'menu') {
+    // Only a pending multiplayer create/join keeps the briefing open across a mode change; a solo
+    // run's briefing is done once the ride starts (as before multiplayer).
+    if (mode === 'menu' && !(this.menuSub === 'intro' && this.mp.introPending())) {
       this.menuSub = 'home';
     }
+    this.mp.onModeChange(mode);
     this.render();
   }
 
   public showLoading(zone: ZoneMeta): void {
+    this.loading = true;
     this.root.innerHTML = `
       <div class="load-veil pointer-auto" style="--zone:${zone.accent}">
         <div class="load-card">
@@ -70,14 +90,37 @@ export class UIManager {
     `;
   }
 
-  public onPauseChange(_paused: boolean): void {
+  public onPauseChange(paused: boolean): void {
     this.showPauseSettings = false;
+    this.mp.onPauseChange(paused);
+    if (this.loading) return;
     this.render();
   }
 
   public onRunFinished(stats: RunStats, newRecord: boolean, coinsEarned: number): void {
+    // In a room race the solo results card does not apply: show place, live standings and the closing clock.
+    if (this.mp.onRunFinished(stats)) {
+      this.render();
+      return;
+    }
     this.finishModalData = { stats, newRecord, coinsEarned };
     this.render();
+  }
+
+  /** Multiplayer room state changed. */
+  public onNetChange(): void {
+    if (this.loading) return;
+    this.mp.onNetChange();
+    if (this.engine.mode === 'riding' && this.engine.paused && this.engine.net.state.status !== 'in_room' && this.root.querySelector('.mp-pause')) {
+      this.render();
+    }
+  }
+
+  public onNetEvent(event: SessionEvent): void {
+    this.mp.onEvent(event);
+    if (this.loading) return;
+    if (event.type === 'left_room' && this.engine.mode === 'menu') this.render();
+    else this.mp.onNetChange();
   }
 
   public onDataChanged(): void {
@@ -87,14 +130,19 @@ export class UIManager {
   }
 
   public updateHud(): void {
+    if (this.loading) return;
     if (this.engine.mode === 'riding' && !this.engine.paused && !this.finishModalData) {
       this.patchRidingHud();
+      this.mp.tick();
+    } else if (this.engine.mode === 'riding') {
+      this.mp.tick();
     } else if (this.engine.mode === 'replay') {
       this.patchReplayHud();
     }
   }
 
   public render(): void {
+    this.loading = false;
     this.hudRefs = {};
     this.replayRefs = {};
 
@@ -123,6 +171,9 @@ export class UIManager {
     const totalDone = Object.keys(profile.completedChallenges).filter((k) => profile.completedChallenges[k]).length;
     const totalChallenges = ZONES.reduce((sum, z) => sum + z.challenges.length, 0);
 
+    // In a room (or opening one) the multiplayer panel owns the menu, so trail select and solo
+    // starts are out of reach; only the first-run briefing may sit on top of it.
+    if (this.mp.menuActive() && this.menuSub !== 'intro') this.menuSub = 'home';
     let subModalHtml = '';
     if (this.menuSub === 'zones') subModalHtml = this.buildZonesModalHtml();
     if (this.menuSub === 'replays') subModalHtml = this.buildReplaysModalHtml();
@@ -160,6 +211,7 @@ export class UIManager {
             </div>
             <span class="nav-arrow" aria-hidden="true">→</span>
           </button>
+          ${this.mp.menuNavHtml()}
           <button class="nav-btn" data-action="open-garage">
             <div class="nav-btn-main">
               <span class="nav-title">Garage</span>
@@ -201,9 +253,11 @@ export class UIManager {
         </footer>
       </div>
       ${subModalHtml}
+      ${this.menuSub === 'intro' ? '' : this.mp.menuHostHtml()}
     `;
 
     this.bindMenuEvents();
+    this.mp.mountMenu(this.root);
   }
 
   private buildZonesModalHtml(): string {
@@ -334,9 +388,13 @@ export class UIManager {
                   row('<kbd>F</kbd><kbd>G</kbd><kbd>H</kbd>', 'Mid-air tricks', 'F barspin, hold G tabletop, hold H no-hander. Steer + lean the same way (A + ← or D + →) to spin a 360.') +
                   row('<kbd>R</kbd>', 'Rewind', 'Crashed, or want that jump again? R puts you back up the trail, rolling.')
             }
-            <div class="intro-foot">
-              <span>Tips appear organically as you ride. ${this.touchActive() ? 'Keyboard &amp; gamepad work too.' : 'Gamepad &amp; touch supported.'}</span>
-              <button class="btn lime" data-action="intro-go">Start Ride →</button>
+            <div class="intro-foot${this.mp.introPending() ? ' mp-intro-foot' : ''}">
+              ${
+                this.mp.introPending()
+                  ? this.mp.introFootHtml()
+                  : `<span>Tips appear organically as you ride. ${this.touchActive() ? 'Keyboard &amp; gamepad work too.' : 'Gamepad &amp; touch supported.'}</span>
+              <button class="btn lime" data-action="intro-go">Start Ride →</button>`
+              }
             </div>
           </div>
         </div>
@@ -460,6 +518,19 @@ export class UIManager {
                   <p><strong>Flow:</strong> Smoothly carve berms with <kbd>A</kbd>/<kbd>D</kbd> + <kbd>←</kbd>/<kbd>→</kbd>, hold <kbd>Shift</kbd> down backsides, and pop <kbd>Space</kbd> off lips.</p>
                   `
                   }
+                </div>
+              </div>
+
+              <div class="control-card">
+                <h3>Multiplayer</h3>
+                <div class="bind-row"><span>Host a race</span><span class="bind-key">Multiplayer → Create room</span></div>
+                <div class="bind-row"><span>Join a friend</span><span class="bind-key">5-letter code or link</span></div>
+                <div class="bind-row"><span>Riders per room</span><span class="bind-key">Up to 8</span></div>
+                <div class="bind-row"><span>Pause in a race</span><span class="bind-key">Clock keeps running</span></div>
+                <div class="riding-guide-notes">
+                  <p><strong>How it works:</strong> the host picks the trail and starts; everyone lines up, counts down together and races to the bottom. Riders pass straight through each other.</p>
+                  <p><strong>Live standings</strong> sit top-left while you ride. Once someone finishes, the race closes after a short countdown and the results table shows times, gaps and scores.</p>
+                  <p><strong>Pause</strong> to retire to the lobby or leave the room. Joined mid-race? You watch the standings and ride the next one.</p>
                 </div>
               </div>
             </div>
@@ -607,6 +678,14 @@ export class UIManager {
         } else if (act === 'close-sub') {
           this.menuSub = 'home';
           this.render();
+        } else if (act === 'open-mp') {
+          this.menuSub = 'home';
+          this.mp.openDialog();
+          this.render();
+        } else if (act === 'intro-cancel') {
+          this.mp.cancelIntro();
+          this.menuSub = 'home';
+          this.render();
         }
       });
     });
@@ -614,6 +693,12 @@ export class UIManager {
     this.root.querySelectorAll('[data-start-zone]').forEach((el) => {
       el.addEventListener('click', () => {
         const z = (el as HTMLElement).dataset.startZone as ZoneId;
+        // Never drop out of a room into a solo run by accident.
+        if (this.engine.net.state.status !== 'idle') {
+          this.menuSub = 'home';
+          this.render();
+          return;
+        }
         if (!this.engine.profile.seenIntro) {
           this.pendingZone = z;
           this.menuSub = 'intro';
@@ -649,6 +734,17 @@ export class UIManager {
     });
 
     this.root.querySelector('[data-action="intro-go"]')?.addEventListener('click', () => {
+      if (this.mp.introPending()) {
+        this.menuSub = 'home';
+        this.mp.runIntroAction(this.root);
+        this.render();
+        return;
+      }
+      if (this.engine.net.state.status !== 'idle') {
+        this.menuSub = 'home';
+        this.render();
+        return;
+      }
       this.engine.profile.seenIntro = true;
       saveProfile(this.engine.profile);
       this.engine.startZone(this.pendingZone ?? 'honey_run');
@@ -1009,12 +1105,14 @@ export class UIManager {
     const world = this.engine.world;
     const showTouch = this.touchActive();
     this.touchHud = showTouch;
+    const inRace = this.mp.inRoom();
+    const raceDone = inRace && this.mp.localFinished();
 
     let overlayHtml = '';
     if (this.finishModalData) {
       overlayHtml = this.buildFinishModalHtml();
     } else if (this.engine.paused) {
-      overlayHtml = this.showPauseSettings ? this.buildSettingsModalHtml(true) : this.buildPauseModalHtml();
+      overlayHtml = this.showPauseSettings ? this.buildSettingsModalHtml(true) : inRace ? this.mp.pauseHtml() : this.buildPauseModalHtml();
     }
 
     const finishS = world ? world.checkpoints[world.checkpoints.length - 1].s : 1;
@@ -1033,7 +1131,7 @@ export class UIManager {
     const camLabel = (): string => (settings.cameraMode === 'first_person' ? 'HELMET' : settings.cameraMode === 'chase' ? 'CHASE' : 'LOW');
 
     this.root.innerHTML = `
-      <div class="h2-root${showTouch ? ' touch-on' : ''}">
+      <div class="h2-root${showTouch ? ' touch-on' : ''}${inRace ? ' mp-race' : ''}">
         <div class="h2-top">
           <div class="h2-left pointer-auto" id="h2-tasks-toggle">
             <div class="h2-zone" style="--zone:${meta.accent}">
@@ -1049,9 +1147,10 @@ export class UIManager {
             <div class="h2-progress">
               <div class="h2-progress-fill" id="h2-prog"></div>
               ${ticks}
+              ${this.mp.progressMarkersHtml()}
               <div class="h2-progress-dot" id="h2-dot"></div>
             </div>
-            <div class="h2-target">${targetHtml}</div>
+            <div class="h2-target">${inRace ? this.mp.targetHtml() : targetHtml}</div>
             <div class="h2-feed" id="h2-feed"></div>
           </div>
 
@@ -1087,8 +1186,9 @@ export class UIManager {
           </div>
         </div>
       </div>
-      ${showTouch && !this.engine.paused && !this.finishModalData ? this.buildTouchControlsHtml() : ''}
+      ${showTouch && !this.engine.paused && !this.finishModalData && !raceDone ? this.buildTouchControlsHtml() : ''}
       ${overlayHtml}
+      ${this.mp.ridingLayerHtml()}
     `;
 
     const q = (sel: string) => this.root.querySelector<HTMLElement>(sel) ?? undefined;
@@ -1128,8 +1228,9 @@ export class UIManager {
       if (this.hudRefs.tasks) this.hudRefs.tasks.style.display = this.challengesExpanded ? 'block' : 'none';
     });
 
-    if (showTouch && !this.engine.paused && !this.finishModalData) this.bindTouchControls();
+    if (showTouch && !this.engine.paused && !this.finishModalData && !raceDone) this.bindTouchControls();
     this.bindPauseAndFinishEvents();
+    this.mp.bindRiding(this.root);
   }
 
   /** Only touch the DOM when a value actually changed. */
@@ -1159,7 +1260,8 @@ export class UIManager {
     // Split vs personal best.
     let deltaTxt = '';
     let deltaCls = '';
-    if (e.splitDelta) {
+    // Splits against your own best mean nothing in a race against other riders.
+    if (e.splitDelta && e.net.state.status !== 'in_room') {
       if (e.splitDelta.value === null) {
         deltaTxt = e.splitDelta.label;
       } else {
@@ -1404,8 +1506,9 @@ export class UIManager {
     this.root.querySelectorAll('[data-pause-act]').forEach((el) => {
       el.addEventListener('click', () => {
         const act = (el as HTMLElement).dataset.pauseAct;
+        if (this.mp.handlePauseAction(act)) return;
         if (act === 'resume') this.engine.togglePause(false);
-        if (act === 'restart') this.engine.restartRun();
+        if (act === 'restart' && this.engine.net.state.status !== 'in_room') this.engine.restartRun();
         if (act === 'checkpoint') {
           this.engine.togglePause(false);
           this.engine.respawnAtCheckpoint();
