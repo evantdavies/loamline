@@ -234,7 +234,7 @@ export class Ghost {
 
   constructor(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig, template: BikePhysicsState, style: GhostStyle = { kind: 'own' }) {
     this.style = style;
-    this.model = new BikeModel(spec, upgrades, livery);
+    this.model = new BikeModel(spec, upgrades, livery, 'standard');
     this.state = { ...template };
     this.skin();
     this.model.root.visible = false;

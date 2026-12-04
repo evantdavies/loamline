@@ -1,6 +1,21 @@
 import * as THREE from 'three';
+import { LiveryConfig } from '../types';
 import { BikeMaterials } from './bikeParts';
-import { GeoBuilder, clamp, lerp, quatFromYX, quatFromYZ, ringXY, ringXZ, smoothstep, v3 } from './geo';
+import { GeoBuilder, ModelDetail, clamp, lerp, quatFromYX, quatFromYZ, smoothstep, v3 } from './geo';
+import { CHAIN, CHAINS, GRIP_Y, GRIP_Z, RiderHand } from './riderHand';
+import { buildRiderKit } from './riderKit';
+import {
+  PartCtx,
+  buildFoot,
+  buildForearm,
+  buildHead,
+  buildNeck,
+  buildPelvis,
+  buildShin,
+  buildThigh,
+  buildTorso,
+  buildUpperArm,
+} from './riderParts';
 
 /**
  * Low-poly IK rider.
@@ -9,6 +24,12 @@ import { GeoBuilder, clamp, lerp, quatFromYX, quatFromYZ, ringXY, ringXZ, smooth
  * bike (chassis) space - feet pinned to the pedals, hands to the grips, pelvis
  * and chest driven by crouch / weight shift / lean - and each limb segment
  * mesh is then oriented between its two joints. Nothing is baked.
+ *
+ * This file is the skeleton, the two solves (riding, crash) and the pose -> mesh step.
+ * The body and kit meshes are built in riderParts.ts (one builder per rigid segment, ball-capped
+ * so joints stay closed), the gloved hands with posable fingers in riderHand.ts, and the kit
+ * colours are derived from the bike's livery in riderKit.ts. Two builds: 'hero' (the local player,
+ * garage, replays, photo mode) and 'standard' (ghosts and other riders).
  */
 
 // ---- Skeleton proportions for a ~1.78 m rider (metres) ----------------------
@@ -24,8 +45,8 @@ export const BODY = {
   headUp: 0.1,
   ankleHeight: 0.086, // ankle joint above the sole
   ankleBack: 0.085, // ankle joint behind the pedal axle
-  wristBack: 0.068, // wrist behind the grip centre
-  wristUp: 0.03, // wrist above the grip centre
+  wristBack: GRIP_Y, // wrist behind the grip centre (0.068)
+  wristUp: -GRIP_Z, // wrist above the grip centre (0.03)
 };
 
 // ---- Joint / frame indices ---------------------------------------------------
@@ -146,6 +167,21 @@ export interface RideInput {
   pop: number;
   /** Bike orientation relative to the yaw-only root (for keeping the head level). */
   tilt: THREE.Quaternion;
+  /**
+   * Optional, from the bike rig. Unit grip axes pointing outboard (they carry the bar's sweep);
+   * a zero vector means "not given" and the hand lines up with `barRight` instead.
+   */
+  gripAxisL: THREE.Vector3;
+  gripAxisR: THREE.Vector3;
+  /** Rubber radius the fingers close round. */
+  gripRadius: number;
+  /**
+   * Where the index-finger pad rests on the front face of each brake blade (steer and the current
+   * lever pull applied). Only read when `hasLever` is true; otherwise the rider estimates it.
+   */
+  leverPadL: THREE.Vector3;
+  leverPadR: THREE.Vector3;
+  hasLever: boolean;
 }
 
 export function createRideInput(): RideInput {
@@ -187,29 +223,57 @@ export function createRideInput(): RideInput {
     style: 0,
     pop: 0,
     tilt: new THREE.Quaternion(),
+    gripAxisL: v3(),
+    gripAxisR: v3(),
+    gripRadius: 0.0165,
+    leverPadL: v3(),
+    leverPadR: v3(),
+    hasLever: false,
   };
 }
 
-// ---- Pro Downhill / Freeride Kit Palette ------------------------------------
-// Full-face helmet, black wrap goggles, long-sleeve athletic jersey, tapered DH pants, black flat-pedal shoes.
-const COL = {
-  helmet: '#f0eee8',
-  helmetDark: '#1b1e24',
-  visorUnderside: '#16181d',
-  lens: '#0c0e13',
-  lensFrame: '#161920',
-  jersey: '#2b303c',
-  jerseyShade: '#1f232c',
-  collar: '#15181f',
-  pants: '#464b57',
-  pantsDark: '#323640',
-  skin: '#cfa07a',
-  glove: '#1a1d24',
-  gloveDark: '#111318',
-  shoe: '#17191f',
-  sole: '#2a231c',
-  strap: '#1c2028',
-};
+/** The slice of the bike rig the hands are fitted to (rest pose, chassis space). */
+export interface HandRig {
+  crown: THREE.Vector3;
+  steerAxis: THREE.Vector3;
+  gripAxisL: THREE.Vector3;
+  gripAxisR: THREE.Vector3;
+  gripRadius: number;
+  leverPadL: THREE.Vector3;
+  leverPadR: THREE.Vector3;
+  leverPivotL: THREE.Vector3;
+  leverPivotR: THREE.Vector3;
+}
+
+const BAR_UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Fill the hand-contact inputs from the rig: swept grip axes and the brake-blade pads, turned
+ * with the bars. `leverAngle` is the angle BikeModel gives the left lever group about the bar-up
+ * axis (the right one mirrors it).
+ */
+export function fillHandContacts(inp: RideInput, rig: HandRig, steer: number, leverAngle: number): void {
+  inp.gripAxisL.copy(rig.gripAxisL).applyAxisAngle(rig.steerAxis, steer);
+  inp.gripAxisR.copy(rig.gripAxisR).applyAxisAngle(rig.steerAxis, steer);
+  inp.leverPadL
+    .copy(rig.leverPadL)
+    .sub(rig.leverPivotL)
+    .applyAxisAngle(BAR_UP, leverAngle)
+    .add(rig.leverPivotL)
+    .sub(rig.crown)
+    .applyAxisAngle(rig.steerAxis, steer)
+    .add(rig.crown);
+  inp.leverPadR
+    .copy(rig.leverPadR)
+    .sub(rig.leverPivotR)
+    .applyAxisAngle(BAR_UP, -leverAngle)
+    .add(rig.leverPivotR)
+    .sub(rig.crown)
+    .applyAxisAngle(rig.steerAxis, steer)
+    .add(rig.crown);
+  inp.gripRadius = rig.gripRadius;
+  inp.hasLever = true;
+}
 
 // ---- Scratch ------------------------------------------------------------------
 const _a = new THREE.Vector3();
@@ -236,6 +300,14 @@ const _pelvisX = new THREE.Vector3();
 const _pelvisY = new THREE.Vector3();
 const _headUp = new THREE.Vector3();
 const _headFwd = new THREE.Vector3();
+// Named scratch for the crash solve.
+const _body = new THREE.Quaternion();
+const _bodyX = new THREE.Vector3();
+const _bodyZ = new THREE.Vector3();
+const _spine = new THREE.Vector3();
+const _neckDir = new THREE.Vector3();
+const _thDir = new THREE.Vector3();
+const _crash = { t: 0, kA: 0, kB: 0, kC: 0, flail: 0, mirror: false };
 
 /** Analytic two-bone IK: mid joint for a chain a -> mid -> c bending toward `pole`. */
 function ik2(
@@ -266,50 +338,97 @@ function ik2(
   out.copy(a).addScaledVector(_d, along).addScaledVector(_e, h);
 }
 
+/** A crash bone direction: the three key poses blended, plus a decaying flail, in the body's frame. */
+function crashDir(idx: number, phase: number, target: THREE.Vector3): THREE.Vector3 {
+  const cr = _crash;
+  const A0 = POSE_FLUNG[idx];
+  const B0 = POSE_TUCK[idx];
+  const C0 = POSE_REST[idx];
+  const t = cr.t;
+  target.set(
+    A0[0] * cr.kA + B0[0] * cr.kB + C0[0] * cr.kC + Math.sin(t * 13 + phase) * cr.flail,
+    A0[1] * cr.kA + B0[1] * cr.kB + C0[1] * cr.kC + Math.cos(t * 11 + phase * 1.7) * cr.flail * 0.6,
+    A0[2] * cr.kA + B0[2] * cr.kB + C0[2] * cr.kC + Math.sin(t * 9 + phase * 2.3) * cr.flail
+  );
+  if (cr.mirror) target.x = -target.x; // mirror the sprawl with the fall side
+  return target.normalize().applyQuaternion(_body);
+}
+
 interface Segment {
   mesh: THREE.Mesh;
   rest: number;
 }
 
+/** Model detail: the local player's hero build, or the lighter standard build for ghosts and other riders. */
+export type RiderDetail = ModelDetail;
+
+// Finger poses off the bar: absolute bone angles (see RiderHand). Relaxed half-curl, and spread flat.
+const OPEN_FINGER = [-0.42, -1.0, -1.4];
+const SPREAD_FINGER = [-0.1, -0.3, -0.48];
+const OPEN_INDEX = [-0.3, -0.8, -1.15];
+
 export class Rider {
   public group = new THREE.Group();
   public triangles = 0;
+  public readonly detail: RiderDetail;
 
   private geos: THREE.BufferGeometry[] = [];
   private mats: BikeMaterials;
+  private lensMat: THREE.MeshStandardMaterial;
   private pelvis!: THREE.Mesh;
   private torso!: THREE.Mesh;
   private neck!: Segment;
   private head = new THREE.Group();
-  private headMeshes: THREE.Mesh[] = [];
   private upperArm: Segment[] = [];
   /** Helmet view: whip / tabletop body english is toned down and the upper arms drop out of frame. */
   private firstPerson = false;
   private fpStyle = 0;
   private forearm: Segment[] = [];
   private hand: THREE.Mesh[] = [];
-  private finger: THREE.Mesh[] = [];
+  private hands: RiderHand[] = [];
   private thigh: Segment[] = [];
   private shin: Segment[] = [];
   private foot: THREE.Mesh[] = [];
+  /** Meshes that are drawn shadow-only in helmet view, and what they wore before. */
   private fpHidden: THREE.Mesh[] = [];
+  private fpSaved: THREE.Material[] = [];
+  private limbSaved: THREE.Material[] = [];
 
-  constructor(mats: BikeMaterials, accentColor: string) {
+  // ---- Hand state handed from the solve to applyPose (no allocation) -------------------
+  /** Brake-blade pad point in each hand's frame (y, z), lever released, and how it moves when pulled. */
+  private leverY = [0.12, 0.12];
+  private leverZ = [-0.03, -0.03];
+  private leverPullY = [0, 0];
+  private leverPullZ = [0, 0];
+  private gripRadius = -1;
+  private gripAngles = new Float32Array(CHAINS * 3);
+  private fingerAngles = [new Float32Array(CHAINS * 3), new Float32Array(CHAINS * 3)];
+  private armsWide = 0;
+
+  constructor(mats: BikeMaterials, livery: LiveryConfig | string, detail: RiderDetail = 'hero') {
     this.mats = mats;
+    this.detail = detail === 'standard' ? 'standard' : 'hero';
     this.group.matrixAutoUpdate = true;
-    this.build(accentColor);
+    // The goggle lens is the one surface the three shared materials cannot do: a tinted mirror.
+    this.lensMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.14, metalness: 0.3 });
+    this.build(livery);
   }
 
   public dispose(): void {
     for (const g of this.geos) g.dispose();
     this.geos.length = 0;
+    this.lensMat.dispose();
     this.group.clear();
   }
 
   private mesh(builder: GeoBuilder, mat: THREE.Material, parent: THREE.Object3D = this.group): THREE.Mesh {
     const geo = builder.build();
-    this.geos.push(geo);
     this.triangles += builder.triangles;
+    return this.meshOf(geo, mat, parent);
+  }
+
+  private meshOf(geo: THREE.BufferGeometry, mat: THREE.Material, parent: THREE.Object3D = this.group): THREE.Mesh {
+    this.geos.push(geo);
     const m = new THREE.Mesh(geo, mat);
     m.castShadow = true;
     m.receiveShadow = true;
@@ -318,254 +437,64 @@ export class Rider {
     return m;
   }
 
-  private build(accentColor: string): void {
+  private build(livery: LiveryConfig | string): void {
     const matte = this.mats.matte;
-    const accent = new THREE.Color(accentColor || '#f97316');
+    const hero = this.detail === 'hero';
+    const ctx: PartCtx = { kit: buildRiderKit(livery), hero, pattern: typeof livery === 'object' && livery ? livery.pattern : undefined };
 
-    // ---- Pelvis: clean riding pants waist + jersey hem (NO hip pack!) --------
-    {
-      const g = new GeoBuilder();
-      g.loft(
-        [
-          ringXZ(-0.115, 0.114, 0.08, 14, -0.004),
-          ringXZ(-0.045, 0.156, 0.102, 14, -0.004),
-          ringXZ(0.04, 0.154, 0.102, 14, 0),
-          ringXZ(0.095, 0.152, 0.1, 14, 0.003),
-        ],
-        [COL.pants, COL.pants, COL.jerseyShade],
-        true,
-        true
-      );
-      this.pelvis = this.mesh(g, matte);
-      this.fpHidden.push(this.pelvis);
-    }
+    this.pelvis = this.mesh(buildPelvis(ctx), matte);
+    this.torso = this.mesh(buildTorso(ctx), matte);
+    this.neck = { mesh: this.mesh(buildNeck(ctx), matte), rest: 1 };
 
-    // ---- Torso: athletic long-sleeve MTB jersey -------------------------------
-    {
-      const g = new GeoBuilder();
-      const J1 = COL.jersey;
-      g.loft(
-        [
-          ringXZ(0.05, 0.153, 0.102, 14, 0.0),
-          ringXZ(0.185, 0.152, 0.1, 14, 0.004),
-          ringXZ(0.3, 0.168, 0.112, 14, 0.01),
-          ringXZ(0.38, 0.18, 0.118, 14, 0.012),
-          ringXZ(0.46, 0.186, 0.106, 14, 0.006),
-          ringXZ(0.515, 0.122, 0.08, 14, -0.003),
-          ringXZ(0.548, 0.068, 0.064, 14, -0.002),
-        ],
-        [COL.jerseyShade, J1, J1, J1, COL.jerseyShade, COL.collar],
-        true,
-        true
-      );
-      this.torso = this.mesh(g, matte);
-      this.fpHidden.push(this.torso);
-    }
+    // Helmet: gloss shell, soft goggle frame and strap, tinted lens.
+    const head = buildHead(ctx);
+    const shell = this.mesh(head.shell, this.mats.paint, this.head);
+    const soft = this.mesh(head.soft, matte, this.head);
+    const lens = this.mesh(head.lens, this.lensMat, this.head);
+    this.group.add(this.head);
+    this.fpHidden.push(this.pelvis, this.torso, this.neck.mesh, shell, soft, lens);
 
-    // ---- Neck (dark collar gaiter / neck base) --------------------------------
-    {
-      const g = new GeoBuilder();
-      g.tube(v3(0, -0.02, 0), v3(0, BODY.neck + 0.04, 0), 0.052, 0.048, 12, COL.collar);
-      this.neck = { mesh: this.mesh(g, matte), rest: 1 };
-      this.fpHidden.push(this.neck.mesh);
-    }
-
-    // ---- Head: Full-Face Downhill MTB Helmet + Black Wrap Goggles -------------
-    {
-      const g = new GeoBuilder();
-      // Inner dark liner / neck seal so no gaps show from underneath
-      g.loft(
-        [
-          ringXZ(-0.092, 0.072, 0.084, 14, -0.008),
-          ringXZ(-0.02, 0.094, 0.108, 14, -0.005),
-          ringXZ(0.05, 0.092, 0.104, 14, 0),
-        ],
-        COL.helmetDark,
-        true,
-        true
-      );
-      // Small bridge of skin / brow barely visible inside the goggle eyeport
-      g.box(0, -0.008, 0.084, 0.12, 0.042, 0.03, COL.helmetDark);
-
-      // Outer full-face helmet main shell (cranium + rear + cheek shell)
-      const shellRings = [
-        ringXZ(-0.088, 0.104, 0.122, 16, -0.01, 0.02, -0.03),
-        ringXZ(-0.032, 0.116, 0.136, 16, -0.01, 0.01, -0.02),
-        ringXZ(0.038, 0.118, 0.14, 16, -0.01, 0.0, 0),
-        ringXZ(0.098, 0.103, 0.122, 16, -0.012, 0.0, 0),
-        ringXZ(0.14, 0.064, 0.08, 16, -0.014, 0, 0),
-      ];
-      g.loft(shellRings, [COL.helmetDark, COL.helmet, COL.helmet, COL.helmet], true, true);
-
-      // Sleek forward-swept DH full-face chinbar (smooth lofted jaw wedge from cheeks to mouthguard)
-      g.loft(
-        [
-          ringXY(0.015, 0.106, -0.092, -0.028, 0.26),
-          ringXY(0.078, 0.092, -0.098, -0.032, 0.28),
-          ringXY(0.132, 0.064, -0.096, -0.034, 0.3),
-          ringXY(0.158, 0.038, -0.086, -0.038, 0.34),
-        ],
-        [COL.helmet, COL.helmet, COL.helmet],
-        true,
-        true
-      );
-      // Lower black rubber chinbar edge trim + subtle front mouth vent slit
-      g.loft(
-        [
-          ringXY(0.02, 0.103, -0.098, -0.086, 0.28),
-          ringXY(0.082, 0.089, -0.104, -0.091, 0.3),
-          ringXY(0.148, 0.044, -0.096, -0.083, 0.34),
-        ],
-        [COL.helmetDark, COL.helmetDark],
-        true,
-        true
-      );
-      g.box(0, -0.062, 0.156, 0.044, 0.018, 0.01, COL.helmetDark, 0.08, 0, 0);
-
-      // Top crown aero stripe
-      g.box(0, 0.142, -0.01, 0.03, 0.007, 0.125, accent);
-      g.box(0, 0.114, -0.108, 0.03, 0.007, 0.095, accent, -0.72, 0, 0);
-
-      // Aggressive peaked DH moto visor
-      g.loft(
-        [
-          ringXY(0.086, 0.094, 0.052, 0.068, 0.22),
-          ringXY(0.154, 0.08, 0.06, 0.073, 0.22),
-          ringXY(0.22, 0.05, 0.064, 0.073, 0.26),
-        ],
-        [COL.helmet, COL.helmet],
-        true,
-        true
-      );
-      g.box(0, 0.072, 0.155, 0.028, 0.006, 0.11, accent, -0.08, 0, 0);
-
-      // Wide matte-black goggle strap wrapping cleanly around the full-face shell
-      for (const side of [-1, 1]) {
-        g.box(side * 0.116, 0.008, -0.004, 0.012, 0.032, 0.18, COL.strap, 0.03, side * 0.07, 0);
-      }
-      g.box(0, 0.01, -0.136, 0.154, 0.032, 0.014, COL.strap);
-
-      // Sleek curved matte-black MTB goggle frame (flush in the eyeport)
-      g.box(0, 0.008, 0.112, 0.094, 0.056, 0.024, COL.lensFrame);
-      for (const side of [-1, 1]) {
-        g.box(side * 0.066, 0.008, 0.103, 0.054, 0.055, 0.024, COL.lensFrame, 0, side * 0.34, 0);
-        g.box(side * 0.098, 0.008, 0.082, 0.034, 0.052, 0.028, COL.lensFrame, 0, side * 0.72, 0);
-      }
-      const headMatte = this.mesh(g, matte, this.head);
-
-      // Curved jet-black wrap goggle lens
-      const lens = new GeoBuilder();
-      lens.box(0, 0.008, 0.121, 0.088, 0.042, 0.012, COL.lens);
-      for (const side of [-1, 1]) {
-        lens.box(side * 0.064, 0.008, 0.112, 0.05, 0.041, 0.012, COL.lens, 0, side * 0.34, 0);
-        lens.box(side * 0.093, 0.008, 0.092, 0.028, 0.039, 0.014, COL.lens, 0, side * 0.72, 0);
-      }
-      const headLens = this.mesh(lens, this.mats.metal, this.head);
-      this.headMeshes.push(headMatte, headLens);
-      this.fpHidden.push(headMatte, headLens);
-      this.group.add(this.head);
-    }
-
-    // ---- Arms: Long-Sleeve MTB Jersey + Stealth Black Gloves ------------------
     for (let i = 0; i < 2; i++) {
-      const up = new GeoBuilder();
-      up.blob(0, 0, 0, 0.066, COL.jersey, 1, 1, 1, 1);
-      up.tube(v3(0, 0.0, 0), v3(0, BODY.upperArm, 0), 0.055, 0.045, 12, COL.jersey, { caps: false });
-      up.blob(0, BODY.upperArm, 0, 0.046, COL.jerseyShade, 1, 1, 1, 1);
-      this.upperArm.push({ mesh: this.mesh(up, matte), rest: BODY.upperArm });
-
-      const fore = new GeoBuilder();
-      // Long sleeve all the way to the wrist cuff
-      fore.tube(v3(0, 0, 0), v3(0, BODY.forearm - 0.038, 0), 0.045, 0.036, 12, COL.jersey, { caps: false });
-      fore.tube(v3(0, BODY.forearm - 0.042, 0), v3(0, BODY.forearm - 0.024, 0), 0.038, 0.036, 12, accent, { caps: false });
-      fore.tube(v3(0, BODY.forearm - 0.024, 0), v3(0, BODY.forearm + 0.004, 0), 0.036, 0.034, 12, COL.gloveDark);
-      this.forearm.push({ mesh: this.mesh(fore, matte), rest: BODY.forearm });
-
-      const inner = i === 0 ? 1 : -1;
-      const hand = new GeoBuilder();
-      hand.box(0, 0.04, 0.004, 0.09, 0.08, 0.034, COL.glove, 0.1, 0, 0);
-      hand.box(0, 0.088, -0.022, 0.09, 0.04, 0.056, COL.glove, 0.3, 0, 0);
-      hand.box(0, 0.07, -0.052, 0.086, 0.05, 0.022, COL.gloveDark, 0, 0, 0);
-      hand.box(inner * 0.05, 0.05, -0.03, 0.022, 0.06, 0.026, COL.gloveDark, 0.5, 0, 0);
-      hand.box(0, 0.058, 0.023, 0.046, 0.022, 0.005, COL.gloveDark, 0.1, 0, 0);
-      const handMesh = this.mesh(hand, matte);
-      this.hand.push(handMesh);
-
-      const fin = new GeoBuilder();
-      fin.box(0, 0.036, 0, 0.02, 0.072, 0.018, COL.gloveDark);
-      const finMesh = this.mesh(fin, matte, handMesh);
-      finMesh.position.set(inner * 0.03, 0.092, -0.004);
-      this.finger.push(finMesh);
+      const side = i === 0 ? 1 : -1;
+      this.upperArm.push({ mesh: this.mesh(buildUpperArm(ctx), matte), rest: BODY.upperArm });
+      this.forearm.push({ mesh: this.mesh(buildForearm(ctx, side), matte), rest: BODY.forearm });
+      const hand = new RiderHand(ctx.kit, side, hero);
+      this.hands.push(hand);
+      this.triangles += hand.triangles;
+      this.hand.push(this.meshOf(hand.geometry, matte));
     }
-
-    // ---- Legs: Tapered Full-Length DH Riding Pants + Black Flat-Pedal Shoes ----
     for (let i = 0; i < 2; i++) {
-      const th = new GeoBuilder();
-      th.blob(0, 0, 0, 0.092, COL.pants, 1, 1, 1, 1);
-      th.tube(v3(0, 0, 0), v3(0, 0.35, 0), 0.092, 0.07, 12, COL.pants, { caps: false });
-      th.tube(v3(0, 0.35, 0), v3(0, BODY.thigh, 0), 0.07, 0.062, 12, COL.pantsDark, { caps: false });
-      this.thigh.push({ mesh: this.mesh(th, matte), rest: BODY.thigh });
-
-      const sh = new GeoBuilder();
-      // Articulated knee panel integrated cleanly into the tapered pants
-      sh.blob(0, 0, 0, 0.06, COL.pantsDark, 1, 1, 1, 1);
-      sh.loft(
-        [
-          ringXZ(-0.05, 0.056, 0.032, 12, 0.036),
-          ringXZ(0.0, 0.064, 0.036, 12, 0.04),
-          ringXZ(0.075, 0.06, 0.032, 12, 0.034),
-          ringXZ(0.14, 0.05, 0.026, 12, 0.028),
-        ],
-        COL.pantsDark,
-        true,
-        true
-      );
-      sh.tube(v3(0, 0, 0), v3(0, 0.16, -0.004), 0.062, 0.06, 12, COL.pants, { caps: false });
-      sh.tube(v3(0, 0.16, -0.004), v3(0, BODY.shin - 0.03, 0), 0.06, 0.045, 12, COL.pants, { caps: false });
-      // Tapered elastic ankle cuff meeting the shoe collar (no tall white socks!)
-      sh.tube(v3(0, BODY.shin - 0.03, 0), v3(0, BODY.shin + 0.01, 0), 0.046, 0.043, 12, COL.pantsDark);
-      this.shin.push({ mesh: this.mesh(sh, matte), rest: BODY.shin });
-
-      // Sleek black flat-pedal MTB shoe (origin ankle, +Z toes, +Y up)
-      const ft = new GeoBuilder();
-      const s0 = -BODY.ankleHeight;
-      ft.loft(
-        [
-          ringXY(-0.08, 0.041, s0, s0 + 0.02, 0.25),
-          ringXY(0.0, 0.051, s0, s0 + 0.02, 0.2),
-          ringXY(0.12, 0.054, s0, s0 + 0.02, 0.2),
-          ringXY(0.2, 0.037, s0, s0 + 0.018, 0.3),
-        ],
-        COL.sole,
-        true,
-        true
-      );
-      ft.loft(
-        [
-          ringXY(-0.076, 0.038, s0 + 0.02, s0 + 0.08, 0.3),
-          ringXY(-0.02, 0.045, s0 + 0.02, s0 + 0.1, 0.3),
-          ringXY(0.04, 0.048, s0 + 0.02, s0 + 0.086, 0.3),
-          ringXY(0.12, 0.05, s0 + 0.02, s0 + 0.058, 0.3),
-          ringXY(0.192, 0.035, s0 + 0.018, s0 + 0.042, 0.3),
-        ],
-        COL.shoe,
-        true,
-        true
-      );
-      ft.box(0, s0 + 0.072, 0.055, 0.05, 0.012, 0.07, COL.gloveDark, 0.42, 0, 0);
-      this.foot.push(this.mesh(ft, matte));
+      const side = i === 0 ? 1 : -1;
+      this.thigh.push({ mesh: this.mesh(buildThigh(ctx, side), matte), rest: BODY.thigh });
+      this.shin.push({ mesh: this.mesh(buildShin(ctx, side), matte), rest: BODY.shin });
+      this.foot.push(this.mesh(buildFoot(ctx, side), matte));
     }
   }
 
+  /**
+   * Helmet view. The lens sits at the sternum, inside the body, so the head, neck, torso and
+   * pelvis are drawn shadow-only; forearms, gloves and legs stay. Materials are only touched
+   * while the view is on (and put back when it goes off), so a ghost's or a far stand-in's
+   * re-skinned materials are never disturbed.
+   */
   public setFirstPerson(enabled: boolean): void {
+    if (enabled === this.firstPerson) return;
     this.firstPerson = enabled;
-    if (!enabled) {
-      for (const seg of this.upperArm) seg.mesh.material = this.mats.matte;
-      for (const seg of this.thigh) seg.mesh.material = this.mats.matte;
-    }
-    for (const m of this.fpHidden) {
-      const isLens = m === this.headMeshes[1];
-      m.material = enabled ? this.mats.shadowOnly : isLens ? this.mats.metal : this.mats.matte;
+    if (enabled) {
+      this.fpSaved.length = 0;
+      for (const m of this.fpHidden) {
+        this.fpSaved.push(m.material as THREE.Material);
+        m.material = this.mats.shadowOnly;
+      }
+      this.limbSaved.length = 0;
+      for (const seg of this.upperArm) this.limbSaved.push(seg.mesh.material as THREE.Material);
+      for (const seg of this.thigh) this.limbSaved.push(seg.mesh.material as THREE.Material);
+    } else {
+      for (let i = 0; i < this.fpHidden.length; i++) this.fpHidden[i].material = this.fpSaved[i] ?? this.mats.matte;
+      for (let i = 0; i < 2; i++) {
+        this.upperArm[i].mesh.material = this.limbSaved[i] ?? this.mats.matte;
+        this.thigh[i].mesh.material = this.limbSaved[2 + i] ?? this.mats.matte;
+      }
     }
   }
 
@@ -595,6 +524,8 @@ export class Rider {
     const fp = this.firstPerson ? 1 : 0;
     const fpTwist = 1 - 0.65 * fp * Math.min(1, styleA * 2.5);
     this.fpStyle = styleA;
+    this.armsWide = wide;
+    if (inp.gripRadius > 0.005) this.setGripRadius(inp.gripRadius);
 
     // ---- Feet on the pedals ------------------------------------------------------
     for (let i = 0; i < 2; i++) {
@@ -615,13 +546,35 @@ export class Rider {
       const rest = i === 0 ? inp.restGripL : inp.restGripR;
       const hq = q[i === 0 ? F.handL : F.handR];
       const wr = j[i === 0 ? J.wrL : J.wrR];
-      // Gripping frame: X along the bar (to the rider's right), Y over the top of the grip.
+      // Gripping frame: X along the grip (to the rider's right), Y over the top of the grip.
       const droop = 0.3 + 0.25 * c - 0.2 * back;
-      _x.copy(inp.barRight);
+      const axis = i === 0 ? inp.gripAxisL : inp.gripAxisR;
+      if (axis.lengthSq() > 0.25) _x.copy(axis).multiplyScalar(-side).normalize();
+      else _x.copy(inp.barRight);
       _y.copy(inp.barFwd).multiplyScalar(Math.cos(droop)).addScaledVector(inp.barUp, -Math.sin(droop));
+      _y.addScaledVector(_x, -_y.dot(_x));
       quatFromYX(hq, _y, _x);
       _a.set(0, -BODY.wristBack, BODY.wristUp).applyQuaternion(hq);
       wr.copy(grip).add(_a);
+      // Where the brake blade is in this hand's frame (taken while the hand is still on the bar).
+      _q2.copy(hq).invert();
+      if (inp.hasLever) {
+        _b.copy(i === 0 ? inp.leverPadL : inp.leverPadR).sub(wr).applyQuaternion(_q2);
+        this.leverPullY[i] = 0;
+        this.leverPullZ[i] = 0;
+      } else {
+        _b.copy(grip)
+          .addScaledVector(inp.barRight, side * LEVER_INBOARD)
+          .addScaledVector(inp.barFwd, LEVER_AHEAD)
+          .addScaledVector(inp.barUp, -LEVER_BELOW)
+          .sub(wr)
+          .applyQuaternion(_q2);
+        _c.copy(inp.barFwd).multiplyScalar(-LEVER_TRAVEL).applyQuaternion(_q2);
+        this.leverPullY[i] = _c.y;
+        this.leverPullZ[i] = _c.z;
+      }
+      this.leverY[i] = _b.y;
+      this.leverZ[i] = _b.z;
       if (off > 0.001) {
         // Let go: hands float up and back, palms open toward where the bar will return.
         _x.set(-1, 0, 0);
@@ -790,9 +743,9 @@ export class Rider {
       }
       _pole
         .copy(chestX)
-        .multiplyScalar(side * (0.8 + 0.3 * c + 0.2 * fwd - 0.45 * inside))
+        .multiplyScalar(side * (0.8 + 0.14 * c + 0.2 * fwd - 0.45 * inside))
         .addScaledVector(chestZ, -0.6 + 0.2 * fwd - 0.2 * inside)
-        .addScaledVector(Y, -0.5 + 0.18 * outside - 0.6 * inside + 0.25 * fwd);
+        .addScaledVector(Y, -0.5 - 0.22 * c + 0.18 * outside - 0.6 * inside + 0.25 * fwd);
       if (wide > 0.001) _pole.lerp(_c.set(0, -1, 0).addScaledVector(chestZ, -0.5), wide);
       // Helmet view: with the bike laid over, hang the elbows towards the real ground so
       // a forearm runs down out of the frame instead of up across a top corner.
@@ -872,38 +825,33 @@ export class Rider {
     _q1.setFromAxisAngle(Y, yaw);
     _q2.setFromAxisAngle(Z, wobble);
     _q3.setFromAxisAngle(X, theta);
-    const body = _q1.multiply(_q2).multiply(_q3).clone();
+    const body = _body.copy(_q1).multiply(_q2).multiply(_q3);
 
     // Key-pose blend weights: flung -> tucked -> sprawled.
     const kB = smoothstep(0.22, 0.58, t) * (1 - smoothstep(0.62, 1.05, t));
     const kC = smoothstep(0.62, 1.05, t);
     const kA = Math.max(0, 1 - kB - kC);
     const flail = (1 - ease) * 0.22;
-    const dir = (idx: number, phase: number, target: THREE.Vector3): THREE.Vector3 => {
-      const A0 = POSE_FLUNG[idx];
-      const B0 = POSE_TUCK[idx];
-      const C0 = POSE_REST[idx];
-      target.set(
-        A0[0] * kA + B0[0] * kB + C0[0] * kC + Math.sin(t * 13 + phase) * flail,
-        A0[1] * kA + B0[1] * kB + C0[1] * kC + Math.cos(t * 11 + phase * 1.7) * flail * 0.6,
-        A0[2] * kA + B0[2] * kB + C0[2] * kC + Math.sin(t * 9 + phase * 2.3) * flail
-      );
-      if (fallDir < 0) target.x = -target.x; // mirror the sprawl with the fall side
-      return target.normalize().applyQuaternion(body);
-    };
+    const cr = _crash;
+    cr.t = t;
+    cr.kA = kA;
+    cr.kB = kB;
+    cr.kC = kC;
+    cr.flail = flail;
+    cr.mirror = fallDir < 0;
     const mirror = fallDir < 0;
     const L = mirror ? 1 : 0; // which anatomical side uses the "left" pose slots
-    const bodyX = new THREE.Vector3(1, 0, 0).applyQuaternion(body);
-    const bodyZ = new THREE.Vector3(0, 0, 1).applyQuaternion(body);
+    const bodyX = _bodyX.set(1, 0, 0).applyQuaternion(body);
+    const bodyZ = _bodyZ.set(0, 0, 1).applyQuaternion(body);
 
-    const spine = dir(0, 0.3, new THREE.Vector3());
+    const spine = crashDir(0, 0.3, _spine);
     const chest = j[J.chest];
     chest.copy(pel).addScaledVector(spine, BODY.torso);
     quatFromYX(q[F.chest], spine, bodyX);
     quatFromYX(q[F.pelvis], _a.copy(spine).lerp(_b.set(0, 1, 0).applyQuaternion(body), 0.5), bodyX);
-    const chestX = new THREE.Vector3(1, 0, 0).applyQuaternion(q[F.chest]);
+    const chestX = _chestX.set(1, 0, 0).applyQuaternion(q[F.chest]);
 
-    const neckDir = dir(1, 1.1, new THREE.Vector3());
+    const neckDir = crashDir(1, 1.1, _neckDir);
     j[J.neckBase].copy(chest).addScaledVector(spine, 0.032);
     j[J.headBase].copy(j[J.neckBase]).addScaledVector(neckDir, BODY.neck);
     j[J.head].copy(j[J.headBase]).addScaledVector(neckDir, BODY.headUp);
@@ -916,9 +864,9 @@ export class Rider {
       const el = j[i === 0 ? J.elL : J.elR];
       const wr = j[i === 0 ? J.wrL : J.wrR];
       sh.copy(chest).addScaledVector(chestX, side * BODY.shoulderHalf).addScaledVector(spine, -0.012);
-      const ua = dir(2 + slot * 2, 2.0 + i, _c);
+      const ua = crashDir(2 + slot * 2, 2.0 + i, _c);
       el.copy(sh).addScaledVector(ua, BODY.upperArm);
-      const fa = dir(3 + slot * 2, 3.1 + i, _c);
+      const fa = crashDir(3 + slot * 2, 3.1 + i, _c);
       wr.copy(el).addScaledVector(fa, BODY.forearm);
       quatFromYZ(q[i === 0 ? F.handL : F.handR], fa, bodyZ);
 
@@ -926,9 +874,9 @@ export class Rider {
       const kn = j[i === 0 ? J.knL : J.knR];
       const an = j[i === 0 ? J.anL : J.anR];
       hip.copy(pel).addScaledVector(bodyX, side * BODY.hipHalf).addScaledVector(spine, -0.02);
-      const th = dir(6 + slot * 2, 4.2 + i, _c);
+      const th = crashDir(6 + slot * 2, 4.2 + i, _thDir);
       kn.copy(hip).addScaledVector(th, BODY.thigh);
-      const sn = dir(7 + slot * 2, 5.3 + i, _c);
+      const sn = crashDir(7 + slot * 2, 5.3 + i, _c);
       an.copy(kn).addScaledVector(sn, BODY.shin);
       // Foot: sole perpendicular to the shin, toes toward the body's front.
       _d.copy(sn).multiplyScalar(-1);
@@ -969,26 +917,61 @@ export class Rider {
     this.head.position.copy(j[J.head]);
     this.head.quaternion.copy(q[F.head]);
 
+    const fp = this.firstPerson;
+    const off = clamp(handsOff, 0, 1);
+    const pull = clamp(brake, 0, 1);
     for (let i = 0; i < 2; i++) {
       const sh = j[i === 0 ? J.shL : J.shR];
       const el = j[i === 0 ? J.elL : J.elR];
       const wr = j[i === 0 ? J.wrL : J.wrR];
+      const hq = q[i === 0 ? F.handL : F.handR];
       _c.copy(sh).add(wr).multiplyScalar(0.5);
       _pole.subVectors(el, _c);
       if (_pole.lengthSq() < 1e-6) _pole.copy(_z).multiplyScalar(-1);
       this.poseSegment(this.upperArm[i], sh, el, _pole, BODY.upperArm);
-      // Helmet view: a twisted upper body puts an upper arm right in front of the lens.
-      const upMat = this.firstPerson && this.fpStyle > 0.12 ? this.mats.shadowOnly : this.mats.matte;
-      if (this.upperArm[i].mesh.material !== upMat) this.upperArm[i].mesh.material = upMat;
-      this.poseSegment(this.forearm[i], el, wr, _pole, BODY.forearm);
+      // Helmet view: a twisted upper body (a whip, a tabletop, a hard corner) swings an upper arm
+      // through the lens plane inside the frame, where it shows as a hollow shard. Drop it then.
+      if (fp) {
+        const cut = this.fpStyle > 0.12 || this.cutsLens(sh, el, pose.cam);
+        const upMat = cut ? this.mats.shadowOnly : this.limbSaved[i];
+        if (this.upperArm[i].mesh.material !== upMat) this.upperArm[i].mesh.material = upMat;
+      }
+      // The forearm twists with the hand, so the sleeve and cuff stay square to the glove. It is
+      // squared to the hand's grip axis, which (unlike the back of the hand) never lines up with
+      // the forearm, even with the arm coming straight down onto the bar.
+      {
+        const seg = this.forearm[i];
+        _d.subVectors(wr, el);
+        const len = _d.length();
+        quatFromYX(seg.mesh.quaternion, _d, _e.set(1, 0, 0).applyQuaternion(hq));
+        seg.mesh.position.copy(el);
+        seg.mesh.scale.set(1, Math.max(0.05, len / BODY.forearm), 1);
+      }
       this.hand[i].position.copy(wr);
-      this.hand[i].quaternion.copy(q[i === 0 ? F.handL : F.handR]);
-      // Index finger: curled on the grip, reaching for the lever under braking,
-      // loosely open when the hands are off the bar.
-      const f = this.finger[i];
-      const reach = clamp(brake, 0, 1) * (1 - handsOff);
-      f.rotation.x = lerp(-1.25, -0.28, reach) + handsOff * 0.7;
-      f.scale.set(1, lerp(0.62, 1, Math.max(reach, handsOff)), 1);
+      this.hand[i].quaternion.copy(hq);
+
+      // Fingers: three wrapped round the grip with the thumb under it, the index finger hooked
+      // over the brake blade and following it as it is pulled; all of them open when the hand
+      // leaves the bar (relaxed for a barspin or a crash, spread for a no-hander).
+      const hand = this.hands[i];
+      const ang = this.fingerAngles[i];
+      ang.set(this.gripAngles);
+      hand.leverAngles(this.leverY[i] + this.leverPullY[i] * pull, this.leverZ[i] + this.leverPullZ[i] * pull, ang);
+      ang[CHAIN.thumb * 3] = hand.thumbGrip[0];
+      ang[CHAIN.thumb * 3 + 1] = hand.thumbGrip[1];
+      if (off > 0.001) {
+        const wide = this.armsWide;
+        for (let c = 0; c < 4; c++) {
+          for (let k = 0; k < 3; k++) {
+            const open = lerp(c === CHAIN.index ? OPEN_INDEX[k] : OPEN_FINGER[k] - 0.05 * c, SPREAD_FINGER[k], wide);
+            ang[c * 3 + k] = lerp(ang[c * 3 + k], open, off);
+          }
+        }
+        const curl = hand.thumbCurl;
+        ang[CHAIN.thumb * 3] = lerp(ang[CHAIN.thumb * 3], -0.5 * curl, off);
+        ang[CHAIN.thumb * 3 + 1] = lerp(ang[CHAIN.thumb * 3 + 1], -0.2 * curl, off);
+      }
+      hand.pose(ang);
 
       const hip = j[i === 0 ? J.hipL : J.hipR];
       const kn = j[i === 0 ? J.knL : J.knR];
@@ -997,12 +980,34 @@ export class Rider {
       _pole.subVectors(kn, _c);
       if (_pole.lengthSq() < 1e-6) _pole.set(0, 0, 1).applyQuaternion(q[F.pelvis]);
       this.poseSegment(this.thigh[i], hip, kn, _pole, BODY.thigh);
-      const thMat = this.firstPerson && this.fpStyle > 0.2 ? this.mats.shadowOnly : this.mats.matte;
-      if (this.thigh[i].mesh.material !== thMat) this.thigh[i].mesh.material = thMat;
+      if (fp) {
+        const thMat = this.fpStyle > 0.2 ? this.mats.shadowOnly : this.limbSaved[2 + i];
+        if (this.thigh[i].mesh.material !== thMat) this.thigh[i].mesh.material = thMat;
+      }
       this.poseSegment(this.shin[i], kn, an, _pole, BODY.shin);
       this.foot[i].position.copy(an);
       this.foot[i].quaternion.copy(q[i === 0 ? F.footL : F.footR]);
     }
+  }
+
+  /**
+   * True when the segment a -> b passes through the helmet camera's near plane inside the view
+   * (root space: the view looks along +Z from `cam`, give or take a few degrees).
+   */
+  private cutsLens(a: THREE.Vector3, b: THREE.Vector3, cam: THREE.Vector3): boolean {
+    const za = a.z - cam.z;
+    const zb = b.z - cam.z;
+    if (zb <= FP_NEAR) return false;
+    const t = za >= FP_NEAR ? 0 : (FP_NEAR - za) / (zb - za);
+    const x = Math.abs(a.x + (b.x - a.x) * t - cam.x);
+    const y = a.y + (b.y - a.y) * t - (cam.y + 0.04);
+    return x < FP_NEAR * 1.72 + 0.03 && y < FP_NEAR * 0.75 + 0.03 && y > -(FP_NEAR * 1.25 + 0.03);
+  }
+
+  private setGripRadius(r: number): void {
+    if (Math.abs(r - this.gripRadius) < 1e-5) return;
+    this.gripRadius = r;
+    this.hands[0].gripAngles(r, this.gripAngles);
   }
 
   private poseSegment(seg: Segment, a: THREE.Vector3, b: THREE.Vector3, front: THREE.Vector3, restLen: number): void {
@@ -1013,6 +1018,15 @@ export class Rider {
     seg.mesh.scale.set(1, Math.max(0.05, len / restLen), 1);
   }
 }
+
+/** Near plane of the game camera (metres): limbs that cross it in view are cut open. */
+const FP_NEAR = 0.1;
+
+// Brake-blade pad relative to the grip centre when the rig does not supply it (metres).
+const LEVER_INBOARD = 0.04;
+const LEVER_AHEAD = 0.052;
+const LEVER_BELOW = 0.014;
+const LEVER_TRAVEL = 0.017;
 
 /** First-person camera offset from the chest joint (shoulder-line centre), in chassis axes (metres). */
 export const FP_CAM_UP = -0.075;

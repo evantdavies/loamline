@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig } from '../types';
-import { BikeMaterials, BikeRig, buildBike, createBikeMaterials } from './bikeParts';
-import { J, Rider, RiderPose, RideInput, createRideInput } from './Rider';
-import { clamp, lerp, num, smoothstep } from './geo';
+import { BikeMaterials, BikeRig, buildBike, createBikeMaterials, poseRear } from './bikeParts';
+import { J, Rider, RiderPose, RideInput, createRideInput, fillHandContacts } from './Rider';
+import { ModelDetail, clamp, lerp, num, smoothstep } from './geo';
 
 /**
  * Loamline bike + rider.
@@ -12,7 +12,8 @@ import { clamp, lerp, num, smoothstep } from './geo';
  *   +- wheelPivot   pitch / whip / roll about the active pivot (rear patch, front patch or CoM)
  *   |  +- bikeBody  un-does the pivot offset
  *   |     +- chassis  frame; sinks/pitches so the wheels stay planted as the suspension compresses
- *   |        +- swingarm -> rear wheel      +- crank / pedals / chain / shock
+ *   |        +- swingarm -> rear wheel      +- crank / pedals / chain
+ *   |        +- seatstays, rocker, shock    (posed by poseRear() in bikeParts.ts)
  *   |        +- steerTilt -> steerSpin -> bar, crown(s), stanchions, forkLower -> front wheel
  *   +- rider        IK puppet posed in root space (so it can leave the bike in a crash)
  */
@@ -24,29 +25,7 @@ const _q2 = new THREE.Quaternion();
 const _qIdentity = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3();
-const X_AXIS = new THREE.Vector3(1, 0, 0);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
-const _bx = new THREE.Vector3();
-const _by = new THREE.Vector3();
-const _bz = new THREE.Vector3();
-const _basis = new THREE.Matrix4();
-
-/** Orient obj so its +Y runs from `from` to `to` (local X stays on the bike's X axis). */
-function aimY(obj: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3): number {
-  _by.subVectors(to, from);
-  const len = _by.length();
-  if (len < 1e-6) return 0;
-  _by.multiplyScalar(1 / len);
-  _bx.set(1, 0, 0).addScaledVector(_by, -_by.x);
-  if (_bx.lengthSq() < 1e-8) _bx.set(0, 0, 1);
-  _bx.normalize();
-  _bz.crossVectors(_bx, _by);
-  _basis.makeBasis(_bx, _by, _bz);
-  obj.quaternion.setFromRotationMatrix(_basis);
-  obj.position.copy(from);
-  return len;
-}
-
 function wrapPi(a: number): number {
   let x = (a + Math.PI) % (Math.PI * 2);
   if (x < 0) x += Math.PI * 2;
@@ -110,6 +89,8 @@ export class BikeModel {
   private upgrades: BikeUpgrades;
   private livery: LiveryConfig;
   private firstPerson = false;
+  /** Geometry budget for bike and rider, fixed for the life of the model. */
+  public readonly detail: ModelDetail;
 
   // ---- Secondary-motion state (advanced by update(dt)) -------------------------
   private last: ModelState | null = null;
@@ -152,7 +133,8 @@ export class BikeModel {
   private chassisQuat = new THREE.Quaternion();
   private camRest = new THREE.Vector3();
 
-  constructor(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig) {
+  constructor(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig, detail: ModelDetail = 'hero') {
+    this.detail = detail;
     this.spec = spec;
     this.upgrades = upgrades;
     this.livery = livery;
@@ -179,9 +161,9 @@ export class BikeModel {
       this.rider.dispose();
     }
 
-    this.rig = buildBike(spec, upgrades, livery, this.mats);
+    this.rig = buildBike(spec, upgrades, livery, this.mats, this.detail);
     this.bikeBody.add(this.rig.chassis);
-    this.rider = new Rider(this.mats, livery.accentColor);
+    this.rider = new Rider(this.mats, livery, this.detail);
     this.root.add(this.rider.group);
     this.rider.setFirstPerson(this.firstPerson);
     this.haveRidePose = false;
@@ -431,26 +413,10 @@ export class BikeModel {
     const rearRise = rig.travelRear * rc;
     const dyF = forkStroke * Math.sin(rig.headAngle);
     rig.forkLower.position.y = forkStroke;
-    const swingAngle = rearRise > 0 ? Math.asin(clamp(rearRise / rig.swingArmLen, -0.8, 0.8)) : 0;
-    rig.swingarm.rotation.x = swingAngle;
+    // Swingarm, linkage, shock and chain all follow from the axle's rise.
+    poseRear(rig, rearRise);
     rig.chassis.position.y = -(dyF + rearRise) * 0.5;
     rig.chassis.rotation.x = (dyF - rearRise) / this.spec.wheelbase;
-
-    if (rig.shockBody && rig.shockShaft) {
-      _v1.copy(rig.shockArmEye).sub(rig.swingPivot).applyAxisAngle(X_AXIS, swingAngle).add(rig.swingPivot);
-      const len = aimY(rig.shockBody, rig.shockFrameEye, _v1);
-      aimY(rig.shockShaft, _v1, rig.shockFrameEye);
-      if (rig.shockCoil) {
-        const coilLen = Math.max(0.02, len - rig.shockBodyLen * 0.7 - 0.022);
-        rig.shockCoil.scale.y = coilLen / rig.coilRestLen;
-      }
-    }
-
-    // Chain runs
-    _v1.copy(rig.chainCogTop).sub(rig.swingPivot).applyAxisAngle(X_AXIS, swingAngle).add(rig.swingPivot);
-    rig.chainTop.scale.y = aimY(rig.chainTop, rig.chainRingTop, _v1);
-    _v1.copy(rig.chainPulley).sub(rig.swingPivot).applyAxisAngle(X_AXIS, swingAngle).add(rig.swingPivot);
-    rig.chainBottom.scale.y = aimY(rig.chainBottom, rig.chainRingBottom, _v1);
 
     // ---- Steering, wheels, levers -----------------------------------------------------
     rig.steerSpin.rotation.y = steer;
@@ -480,8 +446,10 @@ export class BikeModel {
     inp.pedalL.set(rig.bb.x + rig.pedalX, rig.bb.y + rig.crankLen * sinA, rig.bb.z - rig.crankLen * cosA);
     const pedalling = this.pedal;
     // Foot pitch (+ = toes down): heel dropped on the forward pedal, toes down at the back.
-    inp.footPitchR = 0.03 - 0.12 * cosA + 0.1 * sinA * pedalling;
-    inp.footPitchL = 0.03 + 0.12 * cosA - 0.1 * sinA * pedalling;
+    // Dropped heels: more on the leading foot, more again when braking or pointing downhill.
+    const heel = -0.1 * (1 - 0.6 * pedalling) - 0.1 * Math.max(this.descent, this.brakePose);
+    inp.footPitchR = heel - 0.14 * cosA + 0.1 * sinA * pedalling;
+    inp.footPitchL = heel + 0.14 * cosA - 0.1 * sinA * pedalling;
     rig.pedalR.position.copy(inp.pedalR);
     rig.pedalL.position.copy(inp.pedalL);
     rig.pedalR.rotation.x = crashed ? 0.4 : inp.footPitchR;
@@ -547,8 +515,8 @@ export class BikeModel {
     inp.bb.copy(rig.bb);
     inp.pedalR.set(rig.bb.x - rig.pedalX, rig.bb.y, rig.bb.z + rig.crankLen);
     inp.pedalL.set(rig.bb.x + rig.pedalX, rig.bb.y, rig.bb.z - rig.crankLen);
-    inp.footPitchR = -0.09;
-    inp.footPitchL = 0.15;
+    inp.footPitchR = -0.24;
+    inp.footPitchL = 0.04;
     inp.gripL.copy(rig.gripL);
     inp.gripR.copy(rig.gripR);
     inp.restGripL.copy(rig.gripL);
@@ -566,6 +534,7 @@ export class BikeModel {
     inp.pitchComp = inp.rollComp = inp.yawComp = inp.steer = 0;
     inp.spinLead = inp.flipTuck = inp.flipLook = inp.style = inp.pop = 0;
     inp.tilt.identity();
+    fillHandContacts(inp, rig, 0, 0);
     this.rider.solveRide(inp, this.poseLocal);
     this.camRest.copy(this.poseLocal.cam);
   }
@@ -594,6 +563,8 @@ export class BikeModel {
     inp.saddleNoseZ = rig.saddleNoseZ;
     inp.rearTyreTopY = rig.rearAxle.y + rearRise + this.spec.wheelRadius;
     inp.rearAxleZ = rig.rearAxle.z;
+    // Grip axes and brake-blade pads for the rider's hands (the lever angle matches applyState).
+    fillHandContacts(inp, rig, steer, s.crashed ? 0 : this.brake * 0.26);
 
     const air = this.air;
     const airTime = num(s.airTime);

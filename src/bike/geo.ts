@@ -11,6 +11,67 @@ import * as THREE from 'three';
 export type ColorFn = (x: number, y: number, z: number) => THREE.Color;
 export type ColorArg = THREE.ColorRepresentation | ColorFn;
 
+/**
+ * How much geometry a bike + rider model gets. 'hero' is the local player's model (helmet view,
+ * garage, replays, photo mode); 'standard' is for other riders and ghosts: same silhouette and
+ * colour blocking, fine parts left out.
+ */
+export type ModelDetail = 'hero' | 'standard';
+
+/** Closed cross-section loop in unit (side, up) coordinates, counter-clockwise. */
+export type Section = ReadonlyArray<readonly [number, number]>;
+
+/** One station along a pipe: centre, half-width (along the hint axis), half-height, optional cut-plane normal. */
+export interface PipeNode {
+  p: THREE.Vector3;
+  w: number;
+  h: number;
+  /** Normal of the plane this ring lies in (default: the mitre plane of the two segments). */
+  cut?: THREE.Vector3;
+}
+
+export interface PipeOpts {
+  /** Direction the section's "side" axis is aligned to (default +X, the bike's left). */
+  hint?: THREE.Vector3;
+  capStart?: boolean;
+  capEnd?: boolean;
+  /** Per-facet colour override: segment index, facet index (0 = +side face, then counter-clockwise). */
+  facetColor?: (seg: number, facet: number) => ColorArg | null | undefined;
+}
+
+/** Chamfered box section: k = 1 is a square, 0.414 a regular octagon, smaller = sharper diamond. */
+export function secOct(k = 0.4142, top = 1, bottom = 1): Section {
+  return [
+    [bottom, -k],
+    [top, k],
+    [k * top, 1],
+    [-k * top, 1],
+    [-top, k],
+    [-bottom, -k],
+    [-k * bottom, -1],
+    [k * bottom, -1],
+  ];
+}
+
+/** Regular n-gon section with a flat facet facing each axis when n is a multiple of 4. */
+export function secRound(n: number): Section {
+  const out: Array<[number, number]> = [];
+  const r = 1 / Math.cos(Math.PI / n);
+  for (let k = 0; k < n; k++) {
+    const a = ((k - 0.5) / n) * Math.PI * 2;
+    out.push([Math.cos(a) * r, Math.sin(a) * r]);
+  }
+  return out;
+}
+
+/** Rectangle section (4 facets). */
+export const SEC_BOX: Section = [
+  [1, -1],
+  [1, 1],
+  [-1, 1],
+  [-1, -1],
+];
+
 const _col = new THREE.Color();
 const _ab = new THREE.Vector3();
 const _ac = new THREE.Vector3();
@@ -272,6 +333,76 @@ export class GeoBuilder {
     return this;
   }
 
+  /**
+   * Lathe an ordered profile of [radius, axial] points around an axis through `centre`. Unlike
+   * `revolve` the profile may be concave (a stepped cassette, a hub with flanges) and open; the
+   * winding is taken from the profile's outermost wall instead of a centroid.
+   */
+  public lathe(
+    profile: ReadonlyArray<readonly [number, number]>,
+    segs: number,
+    color: ColorArg,
+    centre: THREE.Vector3,
+    axis: 'x' | 'y' = 'x',
+    opts: { closed?: boolean; phase?: number; facetColor?: (facet: number, seg: number) => ColorArg | null | undefined; radius?: (seg: number, r: number) => number } = {}
+  ): this {
+    const n = profile.length;
+    const facets = opts.closed ? n : n - 1;
+    const phase = opts.phase ?? 0;
+    const place = (r: number, ax: number, j: number): THREE.Vector3 => {
+      const ang = phase + (j / segs) * Math.PI * 2;
+      const rr = opts.radius ? opts.radius(j % segs, r) : r;
+      const c = Math.cos(ang) * rr;
+      const s = Math.sin(ang) * rr;
+      return axis === 'x'
+        ? new THREE.Vector3(centre.x + ax, centre.y + c, centre.z + s)
+        : new THREE.Vector3(centre.x + c, centre.y + ax, centre.z + s);
+    };
+    // Orientation: the outermost wall-like facet must face away from the axis.
+    let best = -1;
+    let bestR = -1;
+    for (let i = 0; i < facets; i++) {
+      const [r0, a0] = profile[i];
+      const [r1, a1] = profile[(i + 1) % n];
+      if (Math.abs(r1 - r0) > Math.abs(a1 - a0)) continue;
+      const rm = (r0 + r1) / 2;
+      if (rm > bestR) {
+        bestR = rm;
+        best = i;
+      }
+    }
+    let flip = false;
+    if (best >= 0) {
+      const [r0, a0] = profile[best];
+      const [r1, a1] = profile[(best + 1) % n];
+      // Quad order (i,j) (i+1,j) (i+1,j+1) (i,j+1): radial part of the normal is -da for axis x, +da for axis y.
+      const radial = axis === 'x' ? -(a1 - a0) : a1 - a0;
+      flip = radial < 0;
+      if (r0 + r1 <= 0) flip = false;
+    }
+    for (let j = 0; j < segs; j++) {
+      for (let i = 0; i < facets; i++) {
+        const [r0, a0] = profile[i];
+        const [r1, a1] = profile[(i + 1) % n];
+        if (r0 < 1e-6 && r1 < 1e-6) continue;
+        const col = opts.facetColor?.(i, j) ?? color;
+        const p00 = place(r0, a0, j);
+        const p10 = place(r1, a1, j);
+        const p11 = place(r1, a1, j + 1);
+        const p01 = place(r0, a0, j + 1);
+        if (r0 < 1e-6) {
+          if (flip) this.tri(p00, p11, p10, col);
+          else this.tri(p00, p10, p11, col);
+        } else if (r1 < 1e-6) {
+          if (flip) this.tri(p00, p01, p10, col);
+          else this.tri(p00, p10, p01, col);
+        } else if (flip) this.quad(p00, p01, p11, p10, col);
+        else this.quad(p00, p10, p11, p01, col);
+      }
+    }
+    return this;
+  }
+
   /** Solid disc / cylinder whose axis is X. */
   public cylX(cx: number, cy: number, cz: number, radius: number, length: number, sides: number, color: ColorArg): this {
     return this.revolve(
@@ -305,6 +436,127 @@ export class GeoBuilder {
     return this.add(new THREE.IcosahedronGeometry(radius, detail), color, _mat.clone());
   }
 
+  /**
+   * Shaped tube through a list of stations with mitred joints. The section is `sec` scaled by each
+   * station's (w, h); `w` runs along `hint` (projected off the tube), `h` along tube x hint.
+   * A station's `cut` slants its ring into any plane, which is how diagonal paint breaks are made.
+   */
+  public pipe(nodes: PipeNode[], sec: Section, colors: ColorArg | ColorArg[], opts: PipeOpts = {}): this {
+    const rings = pipeRings(nodes, sec, opts.hint);
+    if (rings.length < 2) return this;
+    const n = sec.length;
+    const cents = rings.map((ring) => {
+      const c = new THREE.Vector3();
+      for (const q of ring) c.add(q);
+      return c.multiplyScalar(1 / ring.length);
+    });
+    for (let i = 0; i < rings.length - 1; i++) {
+      const r0 = rings[i];
+      const r1 = rings[i + 1];
+      const base = Array.isArray(colors) ? colors[Math.min(i, colors.length - 1)] : colors;
+      const ref = cents[i].clone().add(cents[i + 1]).multiplyScalar(0.5);
+      for (let k = 0; k < n; k++) {
+        const k2 = (k + 1) % n;
+        const col = opts.facetColor?.(i, k) ?? base;
+        this.quad(r0[k], r0[k2], r1[k2], r1[k], col, ref);
+      }
+    }
+    const last = rings.length - 1;
+    if (opts.capStart ?? true) {
+      const col = Array.isArray(colors) ? colors[0] : colors;
+      for (let k = 0; k < n; k++) this.tri(cents[0], rings[0][k], rings[0][(k + 1) % n], col, cents[1]);
+    }
+    if (opts.capEnd ?? true) {
+      const col = Array.isArray(colors) ? colors[colors.length - 1] : colors;
+      for (let k = 0; k < n; k++) this.tri(cents[last], rings[last][k], rings[last][(k + 1) % n], col, cents[last - 1]);
+    }
+    return this;
+  }
+
+  /**
+   * Flat plate: a polygon outline in (u, v) coordinates on the plane through `origin` spanned by
+   * the orthonormal axes `u`, `v`, extruded from t0 to t1 along u x v. Convex or concave.
+   */
+  public plate(
+    outline: ReadonlyArray<readonly [number, number]>,
+    origin: THREE.Vector3,
+    u: THREE.Vector3,
+    v: THREE.Vector3,
+    t0: number,
+    t1: number,
+    color: ColorArg,
+    opts: { faces?: boolean; walls?: boolean; wallColor?: ColorArg } = {}
+  ): this {
+    const nrm = new THREE.Vector3().crossVectors(u, v).normalize();
+    const at = (q: readonly [number, number], t: number): THREE.Vector3 =>
+      new THREE.Vector3().copy(origin).addScaledVector(u, q[0]).addScaledVector(v, q[1]).addScaledVector(nrm, t);
+    const lo = outline.map((q) => at(q, t0));
+    const hi = outline.map((q) => at(q, t1));
+    const mid = new THREE.Vector3();
+    for (const q of lo) mid.add(q);
+    for (const q of hi) mid.add(q);
+    mid.multiplyScalar(1 / (lo.length * 2));
+    if (opts.faces ?? true) {
+      const contour = outline.map((q) => new THREE.Vector2(q[0], q[1]));
+      const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+      for (const f of faces) {
+        this.tri(lo[f[0]], lo[f[1]], lo[f[2]], color, mid);
+        this.tri(hi[f[0]], hi[f[1]], hi[f[2]], color, mid);
+      }
+    }
+    if (opts.walls ?? true) {
+      const wc = opts.wallColor ?? color;
+      // Walls face away from the outline's interior: wind by the polygon's signed area.
+      let area = 0;
+      for (let i = 0; i < outline.length; i++) {
+        const a = outline[i];
+        const b = outline[(i + 1) % outline.length];
+        area += a[0] * b[1] - b[0] * a[1];
+      }
+      const flip = (area > 0) !== (t1 > t0);
+      for (let i = 0; i < outline.length; i++) {
+        const j = (i + 1) % outline.length;
+        const col = this.colorAt(wc, (lo[i].x + hi[j].x) / 2, (lo[i].y + hi[j].y) / 2, (lo[i].z + hi[j].z) / 2);
+        if (flip) {
+          this.pushTri(lo[i], hi[j], lo[j], col);
+          this.pushTri(lo[i], hi[i], hi[j], col);
+        } else {
+          this.pushTri(lo[i], lo[j], hi[j], col);
+          this.pushTri(lo[i], hi[j], hi[i], col);
+        }
+      }
+    }
+    return this;
+  }
+
+  /** Cylinder between two points with n flat sides (a bolt, a pin, an axle). */
+  public rod(a: THREE.Vector3, b: THREE.Vector3, radius: number, sides: number, color: ColorArg, caps = true): this {
+    return this.pipe(
+      [
+        { p: a, w: radius, h: radius },
+        { p: b, w: radius, h: radius },
+      ],
+      secRound(sides),
+      color,
+      { capStart: caps, capEnd: caps, hint: Math.abs(b.x - a.x) > 0.9 * a.distanceTo(b) ? Y_AXIS : X_AXIS }
+    );
+  }
+
+  /** Bake a transform into everything added so far. */
+  public applyMatrix(m: THREE.Matrix4): this {
+    const e = m.elements;
+    const p = this.pos;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i];
+      const y = p[i + 1];
+      const z = p[i + 2];
+      p[i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      p[i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      p[i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+    }
+    return this;
+  }
+
   public build(): THREE.BufferGeometry {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
@@ -314,6 +566,50 @@ export class GeoBuilder {
     geo.computeBoundingBox();
     return geo;
   }
+}
+
+const _pd0 = new THREE.Vector3();
+const _pd1 = new THREE.Vector3();
+const _pb = new THREE.Vector3();
+const _pq = new THREE.Quaternion();
+
+/** Rings of a mitred pipe (see GeoBuilder.pipe). Frames are parallel-transported along the path. */
+export function pipeRings(nodes: PipeNode[], sec: Section, hint: THREE.Vector3 = X_AXIS): THREE.Vector3[][] {
+  const rings: THREE.Vector3[][] = [];
+  const count = nodes.length;
+  if (count < 2) return rings;
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  _pd0.subVectors(nodes[1].p, nodes[0].p).normalize();
+  e1.copy(hint).addScaledVector(_pd0, -hint.dot(_pd0));
+  if (e1.lengthSq() < 1e-8) e1.set(0, 1, 0).addScaledVector(_pd0, -_pd0.y);
+  e1.normalize();
+  e2.crossVectors(_pd0, e1);
+  for (let i = 0; i < count; i++) {
+    const node = nodes[i];
+    // _pd0 = direction of the segment arriving at this node (or leaving it, for the first).
+    const hasNext = i < count - 1;
+    if (hasNext) _pd1.subVectors(nodes[i + 1].p, node.p).normalize();
+    else _pd1.copy(_pd0);
+    if (node.cut) _pb.copy(node.cut).normalize();
+    else _pb.addVectors(_pd0, _pd1).normalize();
+    let denom = _pd0.dot(_pb);
+    if (Math.abs(denom) < 0.2) denom = denom < 0 ? -0.2 : 0.2;
+    const ring: THREE.Vector3[] = [];
+    for (const [sx, sy] of sec) {
+      const q = new THREE.Vector3().addScaledVector(e1, sx * node.w).addScaledVector(e2, sy * node.h);
+      q.addScaledVector(_pd0, -q.dot(_pb) / denom).add(node.p);
+      ring.push(q);
+    }
+    rings.push(ring);
+    if (hasNext && i > 0) {
+      _pq.setFromUnitVectors(_pd0, _pd1);
+      e1.applyQuaternion(_pq);
+      e2.crossVectors(_pd1, e1);
+    }
+    _pd0.copy(_pd1);
+  }
+  return rings;
 }
 
 /** Ellipse-ish closed loop in the plane perpendicular to Y (used for torso / helmet lofts). */
@@ -405,4 +701,34 @@ export function lerp(a: number, b: number, t: number): number {
 /** Finite-number guard for state fields that may be missing in replays. */
 export function num(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+/**
+ * Outline of a plate that wraps a set of circles ([u, v, radius]): the convex hull of their
+ * sampled rims, counter-clockwise. Two circles give a link, three a rocker or a dropout.
+ */
+export function hullOutline(circles: ReadonlyArray<readonly [number, number, number]>, samples = 8): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  for (const [cu, cv, r] of circles) {
+    for (let k = 0; k < samples; k++) {
+      const a = ((k + 0.5) / samples) * Math.PI * 2;
+      pts.push([cu + Math.cos(a) * r, cv + Math.sin(a) * r]);
+    }
+  }
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o: [number, number], a: [number, number], b: [number, number]): number => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: Array<[number, number]> = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 1e-12) lower.pop();
+    lower.push(p);
+  }
+  const upper: Array<[number, number]> = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 1e-12) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
 }

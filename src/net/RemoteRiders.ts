@@ -299,8 +299,9 @@ const SHADOW_DIST = 28;
 const SHADOW_CASTERS = 3;
 const ANIM_DIST = 70;
 /**
- * Beyond this a rider is drawn as one baked snapshot (3 meshes, no shadows) instead of the 40-mesh
- * animated model: ~80 draw calls per rider (colour + shadow passes) drop to 3. Hysteresis avoids flicker.
+ * Beyond this a rider is drawn as one baked snapshot (one mesh per material: 4, no shadows) instead of
+ * the 40-odd-mesh animated model: ~80-90 draw calls per rider (colour + shadow passes) drop to 4.
+ * Hysteresis avoids flicker.
  */
 const FAR_LOD_IN = 48;
 const FAR_LOD_OUT = 42;
@@ -367,7 +368,8 @@ class RemoteRider {
 
   private buildModel(id: RiderIdentity): BikeModel {
     const spec = getEffectiveBikeSpec(getBikeById(id.bikeId), id.upgrades);
-    const m = new BikeModel(spec, id.upgrades, id.livery);
+    // Other riders get the standard-detail model: same silhouette and colours, fine parts left out.
+    const m = new BikeModel(spec, id.upgrades, id.livery, 'standard');
     this.model = m;
     this.collect();
     return m;

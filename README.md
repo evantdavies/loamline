@@ -218,7 +218,10 @@ as a link, with no server or account: the whole run is packed into the link itse
 - **`src/physics/BikePhysics.ts`** — speed lives along the surface; the chassis is a sprung mass, so
   lips, crests and drops launch the bike without scripted triggers. Pitch is an inverted pendulum
   about whichever wheel is on the ground, which makes manuals and stoppies a balance game.
-- **`src/bike/`** — the bike is built from its spec; the rider is an IK puppet.
+- **`src/bike/`** — the bike is built in code from its spec and a per-bike design (`bikeDesign.ts`:
+  angles, tube shapes, suspension layout, tyres), with a four-bar linkage that moves through its
+  travel; the rider is an IK puppet. Both come in two detail levels: hero for your own bike,
+  standard for other riders and ghosts.
 - **`src/world/Zones.ts`**, **`ZonesExtra.ts`** — the trail scripts. **`src/world/Themes.ts`** — palettes, light, scenery.
 - **`src/audio/`** — all sound is synthesised. `SoundEngine.ts` plays the effects; `Music.ts` drives a
   generated soundtrack (one style per trail theme, seeded by the trail id) that builds with speed,

@@ -137,6 +137,13 @@ export class GameEngine {
   private camera: THREE.PerspectiveCamera;
   private sunLight: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
+  /**
+   * Showroom fill for the garage: a soft spot from over the camera's shoulder that reaches the bike
+   * and the deck under it, not the hillside. It is only in the light set while the garage is open,
+   * so riding pays nothing for it (see updateShowroomFill).
+   */
+  private garageFill = new THREE.SpotLight(0xfff8ee, 0, 9, 0.44, 0.9, 0);
+  private garageFillLit = false;
   private headLamp: THREE.SpotLight;
   private sky: Sky;
   private post: PostFx;
@@ -236,6 +243,9 @@ export class GameEngine {
     this.sunLight.shadow.normalBias = 0.12;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+    this.garageFill.visible = false;
+    this.scene.add(this.garageFill);
+    this.scene.add(this.garageFill.target);
 
     // Bar-mounted lamp for night rides.
     this.headLamp = new THREE.SpotLight(0xfff0d2, 30, 80, 0.6, 0.9, 1.15);
@@ -1291,6 +1301,11 @@ export class GameEngine {
       this.headLamp.target.updateMatrixWorld();
     }
 
+    if (!this.garageFillLit && this.garageFill.visible) {
+      this.garageFill.visible = false;
+      this.garageFill.intensity = 0;
+    }
+    this.garageFillLit = false;
     this.flash = Math.max(0, this.flash - rawDt * 1.6);
     this.post.setFlash(this.flash * 0.7);
     if (this.captureHold !== 'photo') this.particles.update(rawDt);
@@ -2114,7 +2129,7 @@ export class GameEngine {
     const bp = this.bikeModel.root.position;
     this.applyToModel(this.physics.state);
     (this.bikeModel as unknown as { update?: (dt: number) => void }).update?.(dt);
-    const radius = 3.3;
+    const radius = window.innerWidth > 760 ? 3.1 : 3.3;
     const yaw = this.physics.state.yaw + this.garageYaw;
     const horiz = radius * Math.cos(this.garagePitch);
     this.camera.fov += (40 - this.camera.fov) * Math.min(1, dt * 4);
@@ -2127,6 +2142,26 @@ export class GameEngine {
     this.camera.up.set(0, 1, 0);
     this.camera.position.set(bp.x + Math.sin(yaw) * horiz, bp.y + 0.85 + radius * Math.sin(this.garagePitch), bp.z + Math.cos(yaw) * horiz);
     this.camera.lookAt(bp.x, bp.y + 0.82, bp.z);
+    this.updateShowroomFill(dt, 1.05);
+  }
+
+  /**
+   * Garage light: the side of the bike being looked at is never left in shade. Less fill when the
+   * camera is already on the sunny side, so paint colours stay true.
+   */
+  private updateShowroomFill(dt: number, strength: number): void {
+    const bp = this.bikeModel.root.position;
+    const cam = this.camera.position;
+    this.garageFill.position.set(cam.x, cam.y + 1.2, cam.z);
+    this.garageFill.target.position.set(bp.x, bp.y + 0.6, bp.z);
+    this.garageFill.target.updateMatrixWorld();
+    const fx = cam.x - bp.x;
+    const fy = cam.y - bp.y - 0.82;
+    const fz = cam.z - bp.z;
+    const sunny = Math.max(0, (fx * this.sunDir.x + fy * this.sunDir.y + fz * this.sunDir.z) / Math.max(0.01, Math.hypot(fx, fy, fz)));
+    this.garageFill.visible = true;
+    this.garageFill.intensity += (strength * (1 - 0.7 * sunny) - this.garageFill.intensity) * Math.min(1, dt * 5);
+    this.garageFillLit = true;
   }
 
   private updateReplay(dt: number): void {
