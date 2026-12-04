@@ -2,7 +2,29 @@ import * as THREE from 'three';
 import { LiveryPattern } from '../types';
 import { GeoBuilder, v3 } from './geo';
 import { RiderKit } from './riderKit';
-import { FacetFrame, Ring, Sec, decal, domeRings, faces, facetAt, facetFrame, plate, ringY, ringZ, sample, secRings, skin } from './riderGeo';
+import {
+  FacetFrame,
+  Ring,
+  RingMod,
+  Sec,
+  band,
+  decal,
+  degBetween,
+  domeRings,
+  faces,
+  facetAt,
+  facetDeg,
+  facetFrame,
+  facetMids,
+  nearestFacet,
+  plate,
+  ringAt,
+  ringY,
+  ringZ,
+  sample,
+  secRings,
+  skin,
+} from './riderGeo';
 
 /**
  * The rider's body and kit, one builder per rigid segment.
@@ -69,23 +91,27 @@ export function buildPelvis(c: PartCtx): GeoBuilder {
   const { kit, hero } = c;
   const b = new GeoBuilder();
   const n = hero ? 12 : 8;
-  // [y, halfWidth, front, back]: the waist tucks in under the jersey, the seat fills out behind.
+  // [y, halfWidth, front, back]. The back is an arc about the hip joint, a few millimetres inside
+  // the jersey's hem: however far the torso folds forward over the pelvis, the hem rides round
+  // the seat of the shorts instead of lifting off it.
   const secs: Sec[] = [
-    [0.09, 0.128, 0.086, 0.062],
-    [0.04, 0.15, 0.1, 0.088],
-    [-0.03, 0.166, 0.1, 0.116],
-    [-0.085, 0.146, 0.078, 0.106],
-    [-0.118, 0.082, 0.042, 0.066],
+    [0.092, 0.122, 0.082, 0.064],
+    [0.045, 0.146, 0.098, 0.096],
+    [0.0, 0.156, 0.1, 0.111],
+    [-0.04, 0.16, 0.1, 0.118],
+    [-0.085, 0.148, 0.08, 0.104],
+    [-0.118, 0.084, 0.044, 0.066],
   ];
   skin(
     b,
     secRings(secs, n, 2.4),
     (i, k) => {
+      if (i === 0) return kit.cuff; // waistband
       // Seat panel across the back.
-      if (i === 1 && faces(k, n, 270, 62)) return kit.trouserPanel;
+      if ((i === 2 || i === 3) && faces(k, n, 270, 62)) return kit.trouserPanel;
       return kit.trouser;
     },
-    { capStart: kit.trouser, capEnd: kit.trouser }
+    { capStart: kit.cuff, capEnd: kit.trouser }
   );
   return b;
 }
@@ -93,42 +119,109 @@ export function buildPelvis(c: PartCtx): GeoBuilder {
 // =====================================================================================
 // Torso: the jersey
 // =====================================================================================
+/** Corner directions of the torso loops. An edge runs down the sternum (90) and the spine (270). */
+const TORSO_HERO = [10, 30, 50, 70, 90, 110, 130, 150, 170, 190, 212, 234, 254, 270, 286, 306, 328, 350];
+const TORSO_STD = [14, 52, 90, 128, 166, 194, 236, 270, 304, 346];
+
 export function buildTorso(c: PartCtx): GeoBuilder {
   const { kit, hero, pattern } = c;
   const b = new GeoBuilder();
-  const n = hero ? 12 : 8;
+  const angles = hero ? TORSO_HERO : TORSO_STD;
+  const mids = facetMids(angles);
+  const n = angles.length;
   const p = 2.5;
-  // [y, halfWidth, front, back, frontTilt, backTilt]
-  const rows: number[][] = [
-    [-0.046, 0.175, 0.116, 0.132, 0, -0.028],
-    [0.02, 0.169, 0.112, 0.122, 0, -0.012],
-    [0.12, 0.156, 0.104, 0.098, 0, 0],
-    [0.235, 0.166, 0.11, 0.108, 0, 0],
-    [0.325, 0.181, 0.121, 0.121, -0.03, -0.012],
-    [0.372, 0.187, 0.121, 0.126, -0.03, -0.012],
-    [0.432, 0.192, 0.113, 0.125, 0, 0],
-    [0.497, 0.188, 0.09, 0.108, 0, 0],
-    [0.534, 0.132, 0.078, 0.1, 0, 0],
-    [0.562, 0.086, 0.072, 0.08, 0, 0.004],
-    [0.582, 0.076, 0.068, 0.072, 0.004, 0.006],
-    [0.593, 0.074, 0.067, 0.071, 0.004, 0.006],
+
+  // The body under the jersey, as offsets on single corners (metres, + = outward).
+  const form = (deg: number, y: number): RingMod => {
+    const back = degBetween(deg, 270);
+    const front = degBetween(deg, 90);
+    const side = Math.min(degBetween(deg, 0), degBetween(deg, 180));
+    let r = 0;
+    let dy = 0;
+    // Spine: a groove from the small of the back to between the shoulders.
+    if (back < 1) r -= 0.008 * band(y, 0.06, 0.2, 0.4, 0.5);
+    // Shoulder blades: two raised planes either side of it, highest at their inner edge.
+    if (back > 8 && back < 50) r += (back < 30 ? 0.008 : 0.004) * band(y, 0.27, 0.35, 0.42, 0.5);
+    // Lower back: the hollow above the hips.
+    if (back < 50) r -= 0.006 * band(y, 0.02, 0.1, 0.16, 0.26);
+    // Chest: the sternum sits between two fuller planes, then the front falls flat to the waist.
+    if (front < 1) r -= 0.004 * band(y, 0.26, 0.33, 0.4, 0.47);
+    if (front > 10 && front < 50) r += 0.006 * band(y, 0.27, 0.34, 0.39, 0.47);
+    // Under the arm the jersey is pulled in toward the ribs.
+    if (side < 14) r -= 0.007 * band(y, 0.14, 0.24, 0.36, 0.44);
+    // Jersey hanging at the waist: the cloth gathers into a few broad folds below the ribs,
+    // their creases running down and back from the side seams.
+    if (hero) {
+      const fold = side > 14 && side < 36 ? 1 : side >= 36 && side < 58 ? -1 : 0;
+      r += fold * 0.006 * band(y, -0.06, 0.0, 0.05, 0.13);
+      if (side > 14 && side < 58) dy -= 0.012 * band(y, 0.06, 0.11, 0.13, 0.2) * (front < 90 ? 1 : 1.4);
+    }
+    return { r, y: dy };
+  };
+
+  // [y, halfWidth, front, back, frontDip, backDip, tag]. The tag names the band ABOVE the row.
+  type Row = [number, number, number, number, number, number, string];
+  const all: Row[] = [
+    [-0.046, 0.174, 0.115, 0.128, 0, -0.03, 'hem'],
+    [0.02, 0.168, 0.112, 0.122, 0, -0.014, 'waist'],
+    [0.12, 0.154, 0.103, 0.1, 0, 0, 'ribs'],
+    [0.205, 0.161, 0.106, 0.104, 0, 0, 'low'],
+    [0.268, 0.171, 0.113, 0.11, -0.012, -0.004, 'under'],
+    [0.31, 0.179, 0.119, 0.117, -0.028, -0.01, 'band'],
+    [0.345, 0.184, 0.122, 0.121, -0.028, -0.01, 'chest'],
+    [0.39, 0.188, 0.121, 0.125, -0.008, -0.004, 'upper'],
+    [0.44, 0.192, 0.112, 0.124, 0, 0, 'yoke'],
+    [0.497, 0.188, 0.09, 0.108, 0, 0, 'shoulder'],
+    [0.534, 0.132, 0.078, 0.1, 0, 0, 'trap'],
+    [0.562, 0.086, 0.072, 0.08, 0, 0.004, 'collar'],
+    [0.582, 0.076, 0.068, 0.072, 0.004, 0.006, 'trim'],
+    [0.593, 0.074, 0.067, 0.071, 0.004, 0.006, 'top'],
   ];
-  const rings = rows.map(([y, hw, zf, zb, tf, tb]) => ringY(y, hw, zf, zb, n, { p, tf, tb }));
-  const side = (k: number): boolean => faces(k, n, 0, 20) || faces(k, n, 180, 20);
+  // The standard build drops the two rows that only carry folds and chest modelling.
+  const rows = hero ? all : all.filter((r) => r[6] !== 'low' && r[6] !== 'upper');
+  const rings = rows.map(([y, hw, zf, zb, tf, tb]) =>
+    ringAt(angles, y, hw, zf, zb, p, (deg) => {
+      const m = form(deg, y);
+      const s = Math.sin((deg * Math.PI) / 180);
+      return { r: m.r, y: (m.y ?? 0) + (s > 0 ? tf * s : tb * -s) };
+    })
+  );
+  const row = (tag: string): number => rows.findIndex((r) => r[6] === tag);
+  const yOf = (i: number): number => (rows[i][0] + rows[i + 1][0]) / 2;
+  const isSide = (k: number): boolean => degBetween(mids[k], 0) < 12 || degBetween(mids[k], 180) < 12;
+  const iBand = row('band');
+  const iYoke = row('yoke');
+  // Back panel: a shield between the shoulder blades, its sides running in to a point at the
+  // small of the back. 2 = whole facet, 1 = only the triangle that carries the shield's edge.
+  const iTip = row('ribs');
+  const iLow = row('low'); // (-1 on the standard build: the shield goes straight to its point)
+  const shield = (i: number, k: number): number => {
+    if (i >= iYoke || i < iTip) return 0;
+    const d = degBetween(mids[k], 270);
+    const inner = d < 18;
+    const outer = d < 38;
+    if (i === iTip) return inner ? 1 : 0;
+    if (i === iLow) return inner ? 2 : outer ? 1 : 0;
+    return outer ? 2 : 0;
+  };
   skin(
     b,
     rings,
-    (i, k) => {
-      if (i === 10) return kit.mark; // collar trim
-      if (i <= 5 && side(k)) return kit.panel;
+    (i, k, _n, t) => {
+      const tag = rows[i][6];
+      if (tag === 'trim') return kit.mark; // collar trim
+      if (tag === 'collar' || tag === 'trap' || tag === 'shoulder') return kit.jersey;
+      if (i < iYoke && isSide(k)) return kit.panel;
       // The graphic follows the frame's paint scheme.
       if (pattern === 'racing') {
         // A stripe down the middle of chest and back instead of a band across them.
-        if (i >= 1 && i <= 7 && (faces(k, n, 90, 8) || faces(k, n, 270, 8))) return kit.mark;
+        if (i >= 1 && (degBetween(mids[k], 90) < 12 || degBetween(mids[k], 270) < 12)) return kit.mark;
       } else {
-        if (i === 4) return kit.mark; // chest band, dipping to a shallow V
-        if (pattern === 'stripes' && i === 2 && !side(k)) return kit.panel; // a second, wider hoop
-        if ((pattern === 'splatter' || pattern === 'camo') && i >= 1 && i <= 3) {
+        if (i === iBand) return kit.mark; // chest band, dipping to a shallow V
+        const sh = shield(i, k);
+        if (sh === 2 || (sh === 1 && t === 1)) return kit.panel;
+        if (pattern === 'stripes' && tag === 'ribs') return kit.panel; // a second, wider hoop
+        if ((pattern === 'splatter' || pattern === 'camo') && i >= 1 && i < iBand) {
           const h = facetHash(i, k);
           if (pattern === 'splatter') {
             if (!hero && h < 0.16) return kit.mark; // (the hero build flicks real spots on instead)
@@ -136,38 +229,60 @@ export function buildTorso(c: PartCtx): GeoBuilder {
           else if (h > 0.78) return kit.jerseyShade;
         }
       }
-      if (i === 0) return kit.jerseyShade;
+      if (tag === 'hem') return kit.jerseyShade;
       return kit.jersey;
     },
-    { capStart: kit.cuff, capEnd: kit.neck }
+    {
+      capStart: kit.cuff,
+      capEnd: kit.neck,
+      // The shield's tapering edges run along facet diagonals: turn those toward the spine.
+      flip: (i, k) => pattern !== 'racing' && shield(i, k) === 1,
+    }
   );
   if (hero) {
-    // Team mark across the back, and a small one on the left chest.
-    const onStripe = pattern === 'racing';
-    wordmark(b, facetFrame(rings[3], rings[4], facetAt(n, 270), 0.52), onStripe ? 0.07 : 0.092, 0.03, onStripe ? kit.jersey : kit.mark);
-    wordmark(b, facetFrame(rings[3], rings[4], facetAt(n, 60), 0.6), 0.04, 0.013, kit.mark);
+    const iUpper = row('upper');
+    const racing = pattern === 'racing';
+    const kSpineL = nearestFacet(mids, 262);
+    const kSpineR = nearestFacet(mids, 278);
+    // Team mark high on the back, two blocks either side of the spine; a small one on the left chest.
+    for (const [k, dir] of [[kSpineL, 1], [kSpineR, -1]] as const) {
+      for (const u of [0.3, -0.42]) {
+        const f = facetFrame(rings[iUpper], rings[iUpper + 1], k, 0.5, dir * u);
+        plate(b, f.p.clone().addScaledVector(f.n, 0.0004), f.n, f.along, 0.014, 0.03, 0.0034, racing ? kit.jersey : kit.markOnDark);
+      }
+    }
+    wordmark(b, facetFrame(rings[iUpper], rings[iUpper + 1], nearestFacet(mids, 60), 0.3), 0.04, 0.013, kit.mark);
+    if (!racing) {
+      // Piping down both edges of the back panel.
+      for (const deg of [232, 308]) {
+        for (let i = iBand + 1; i < iYoke; i++) {
+          const k = nearestFacet(mids, deg < 270 ? 244 : 296);
+          const f = facetFrame(rings[i], rings[i + 1], k, 0.5, deg < 270 ? -0.9 : 0.9);
+          decal(b, f, 0.006, rings[i + 1][0].y - rings[i][0].y + 0.004, kit.mark, 0.0012);
+        }
+      }
+    }
     if (pattern === 'splatter') {
       // Paint spots flicked across the lower jersey, as on the frame.
-      for (let i = 1; i <= 3; i++) {
+      for (let i = 1; i < iBand; i++) {
         for (let k = 0; k < n; k++) {
-          if (side(k)) continue;
-          for (let j = 0; j < 2; j++) {
-            const h = facetHash(i * 3 + j, k);
-            if (h > 0.55) continue;
-            const size = 0.01 + 0.014 * facetHash(k + j, i + 7);
-            const f = facetFrame(rings[i], rings[i + 1], k, 0.18 + 0.64 * facetHash(i + j * 5, k + 3), -0.6 + 1.2 * facetHash(k * 2 + j, i));
-            decal(b, f, size, size * (0.7 + 0.6 * h), h < 0.12 ? kit.panel : kit.mark, 0.0012);
-          }
+          if (isSide(k) || shield(i, k) > 0) continue;
+          const h = facetHash(i * 3, k);
+          if (h > 0.6) continue;
+          const size = 0.01 + 0.014 * facetHash(k, i + 7);
+          const f = facetFrame(rings[i], rings[i + 1], k, 0.2 + 0.6 * facetHash(i, k + 3), -0.5 + facetHash(k * 2, i));
+          decal(b, f, size, size * (0.7 + 0.6 * h), h < 0.12 ? kit.panel : kit.mark, 0.0012);
         }
       }
     }
     // Hem tabs at the hips.
-    for (const deg of [0, 180]) decal(b, facetFrame(rings[0], rings[1], facetAt(n, deg), 0.45), 0.03, 0.022, kit.accent);
+    for (const deg of [0, 180]) decal(b, facetFrame(rings[0], rings[1], nearestFacet(mids, deg), 0.45), 0.03, 0.022, kit.accent);
     // Shoulder seams: piping from the collar out to the point of each shoulder.
+    const iSh = row('shoulder');
     for (const deg of [0, 180]) {
-      const k = facetAt(n, deg);
-      decal(b, facetFrame(rings[7], rings[8], k, 0.5), 0.008, 0.062, kit.mark, 0.0014);
-      decal(b, facetFrame(rings[8], rings[9], k, 0.5), 0.008, 0.04, kit.mark, 0.0014);
+      const k = nearestFacet(mids, deg);
+      decal(b, facetFrame(rings[iSh], rings[iSh + 1], k, 0.5), 0.008, 0.062, kit.mark, 0.0014);
+      decal(b, facetFrame(rings[iSh + 1], rings[iSh + 2], k, 0.5), 0.008, 0.04, kit.mark, 0.0014);
     }
   }
   return b;
@@ -193,15 +308,29 @@ export function buildUpperArm(c: PartCtx): GeoBuilder {
   const { kit, hero } = c;
   const b = new GeoBuilder();
   const n = hero ? 8 : 6;
-  const secs: Sec[] = [
-    [0.012, 0.0555, 0.0545, 0.056],
-    [0.098, 0.053, 0.052, 0.052],
-    [0.132, 0.0508, 0.0495, 0.05],
-    [0.21, 0.045, 0.045, 0.045],
-    [LEN.upperArm, 0.042, 0.042, 0.042],
-  ];
+  // Shoulder cap and a taper to the elbow, fuller behind (triceps) than in front. The outline is
+  // held to what it was: this arm passes close to the helmet camera, where every millimetre of
+  // sleeve is a visible slice of the picture.
+  const secs: Sec[] = hero
+    ? [
+        [0.012, 0.0555, 0.0545, 0.056],
+        [0.056, 0.0542, 0.0532, 0.054],
+        [0.098, 0.053, 0.052, 0.052],
+        [0.132, 0.0508, 0.0495, 0.05],
+        [0.19, 0.0462, 0.0455, 0.0468],
+        [0.25, 0.0435, 0.043, 0.044],
+        [LEN.upperArm, 0.042, 0.042, 0.042],
+      ]
+    : [
+        [0.012, 0.0555, 0.0545, 0.056],
+        [0.098, 0.053, 0.052, 0.052],
+        [0.132, 0.0508, 0.0495, 0.05],
+        [0.21, 0.045, 0.045, 0.045],
+        [LEN.upperArm, 0.042, 0.042, 0.042],
+      ];
   const rings = [...domeRings(secs[0], n, -0.05, 2).reverse(), ...secRings(secs, n)];
-  skin(b, rings, (i) => (i === 3 ? kit.mark : kit.jersey), { capStart: kit.jersey, capEnd: kit.jersey });
+  const mid = (i: number): number => (rings[i][0].y + rings[i + 1][0].y) / 2;
+  skin(b, rings, (i) => (mid(i) > 0.098 && mid(i) < 0.132 ? kit.mark : kit.jersey), { capStart: kit.jersey, capEnd: kit.jersey });
   return b;
 }
 
@@ -268,42 +397,70 @@ export function buildThigh(c: PartCtx, side: number): GeoBuilder {
   const { kit, hero } = c;
   const b = new GeoBuilder();
   const n = hero ? 10 : 8;
+  // Shorts to a hem just above the knee, standing a little proud of the leg; below it the top of
+  // the knee-pad sleeve and its upper strap, down to the ball of the knee.
+  const HEM = 0.338;
   const secs: Sec[] = [
     [0.0, 0.088, 0.092, 0.09],
     [0.09, 0.087, 0.096, 0.086, 0.004],
-    [0.21, 0.078, 0.088, 0.074, 0.004],
-    [0.32, 0.067, 0.072, 0.064, 0.002],
-    [0.4, 0.0605, 0.0625, 0.0585],
+    [0.2, 0.079, 0.089, 0.075, 0.004],
+    [0.29, 0.0703, 0.077, 0.0672, 0.003],
+    [HEM, 0.067, 0.0718, 0.0647, 0.002],
+    [HEM + 0.014, 0.0674, 0.0722, 0.0651, 0.002],
+    [HEM + 0.015, 0.0612, 0.0645, 0.0595],
+    [0.386, 0.0598, 0.0625, 0.058],
+    [0.387, 0.063, 0.0657, 0.0612],
+    [0.409, 0.0626, 0.065, 0.0608],
+    [0.41, 0.0592, 0.061, 0.0576],
     [LEN.thigh, 0.058, 0.0585, 0.057],
   ];
+  // (The standard build keeps the hem's step but draws the strap flat.)
+  const used = hero ? secs : secs.filter((r) => r[0] !== 0.387 && r[0] !== 0.409);
   const rings = [
-    ...domeRings(secs[0], n, -0.086, 2).reverse(),
-    ...secRings(secs, n),
-    ...domeRings(secs[secs.length - 1], n, 0.04, 1),
+    ...domeRings(used[0], n, -0.086, 2).reverse(),
+    ...secRings(used, n),
+    ...domeRings(used[used.length - 1], n, 0.04, 1),
   ];
   const outer = side > 0 ? 180 : 0;
+  const mid = (i: number): number => (rings[i][0].y + rings[i + 1][0].y) / 2;
   skin(
     b,
     rings,
     (i, k) => {
-      // Stretch panel over the front of the knee.
-      if (i >= 5 && faces(k, n, 90, 60)) return kit.knee;
-      if (i >= 7) return kit.knee;
-      // Side panel from hip to knee.
-      if (i >= 2 && i <= 5 && faces(k, n, outer, 20)) return kit.trouserPanel;
+      const y = mid(i);
+      if (y > 0.4095) return kit.knee;
+      if (y > 0.3865) return kit.cuff; // strap
+      if (y > HEM + 0.014) return kit.knee;
+      if (y > HEM) return kit.cuff; // hem band
+      // Side panel from hip to hem.
+      if (y > 0.05 && faces(k, n, outer, 20)) return kit.trouserPanel;
       return kit.trouser;
     },
     { capStart: kit.trouser, capEnd: kit.knee }
   );
+  const ringAtY = (y: number): number => {
+    let best = 0;
+    for (let i = 1; i < rings.length; i++) if (Math.abs(rings[i][0].y - y) < Math.abs(rings[best][0].y - y)) best = i;
+    return best;
+  };
+  const kOut = facetAt(n, outer);
+  // Strap tab on the outside of the knee.
+  {
+    const i = ringAtY(0.387);
+    decal(b, facetFrame(rings[i], rings[i + 1], kOut, 0.5), 0.026, 0.018, kit.markOnDark, 0.002);
+  }
   if (hero) {
     // Thigh vent: a zip with an accent pull, high on the front of the leg.
-    const front = facetFrame(rings[3], rings[4], facetAt(n, side > 0 ? 126 : 54), 0.4);
-    decal(b, front, 0.006, 0.07, kit.knee, 0.0012);
-    decal(b, { ...front, p: front.p.clone().addScaledVector(front.along, 0.04) }, 0.011, 0.014, kit.markOnDark, 0.002);
-    // Piping down the side panel.
-    const k = facetAt(n, outer);
-    decal(b, facetFrame(rings[3], rings[4], k, 0.5), 0.011, 0.094, kit.markOnDark);
-    decal(b, facetFrame(rings[4], rings[5], k, 0.3), 0.011, 0.04, kit.markOnDark);
+    const i2 = ringAtY(0.2);
+    const front = facetFrame(rings[i2], rings[i2 + 1], facetAt(n, side > 0 ? 126 : 54), 0.3);
+    decal(b, front, 0.006, 0.06, kit.knee, 0.0012);
+    decal(b, { ...front, p: front.p.clone().addScaledVector(front.along, 0.034) }, 0.011, 0.014, kit.markOnDark, 0.002);
+    // Piping down the side panel, and a tab on the hem.
+    const i1 = ringAtY(0.09);
+    decal(b, facetFrame(rings[i1], rings[i1 + 1], kOut, 0.55), 0.011, 0.08, kit.markOnDark);
+    decal(b, facetFrame(rings[i2], rings[i2 + 1], kOut, 0.3), 0.011, 0.036, kit.markOnDark);
+    const ih = ringAtY(HEM);
+    decal(b, facetFrame(rings[ih], rings[ih + 1], facetAt(n, 90), 0.5, side > 0 ? 0.5 : -0.5), 0.02, 0.012, kit.markOnDark, 0.002);
   }
   return b;
 }
@@ -312,52 +469,78 @@ export function buildShin(c: PartCtx, side: number): GeoBuilder {
   const { kit, hero } = c;
   const b = new GeoBuilder();
   const n = hero ? 10 : 8;
+  // Knee-pad sleeve over the knee and the top of the calf, with a strap under the knee; below
+  // it a long sock over a real calf (fullest a third of the way down, hollow toward the Achilles).
+  const SLEEVE = 0.192;
   const secs: Sec[] = [
     [0.0, 0.058, 0.06, 0.057],
-    [0.08, 0.056, 0.053, 0.066],
-    [0.17, 0.055, 0.047, 0.071],
-    [0.28, 0.046, 0.042, 0.055],
-    [0.364, 0.04, 0.038, 0.044],
-    [0.398, 0.0375, 0.036, 0.0405],
+    [0.06, 0.0565, 0.055, 0.063],
+    [0.092, 0.0562, 0.0525, 0.0665],
+    [0.093, 0.0592, 0.0555, 0.0695],
+    [0.115, 0.0588, 0.054, 0.0712],
+    [0.116, 0.0558, 0.051, 0.0682],
+    [0.16, 0.055, 0.0475, 0.0712],
+    [SLEEVE, 0.0537, 0.0458, 0.0698],
     // sock
-    [0.399, 0.0315, 0.031, 0.034],
-    [LEN.shin + 0.006, 0.03, 0.03, 0.033],
+    [SLEEVE + 0.001, 0.0517, 0.044, 0.068],
+    [SLEEVE + 0.02, 0.0503, 0.043, 0.0655],
+    [0.28, 0.045, 0.041, 0.054],
+    [0.355, 0.0385, 0.037, 0.0425],
+    [0.402, 0.0335, 0.0335, 0.0372],
+    [LEN.shin + 0.006, 0.0315, 0.031, 0.034],
   ];
-  const rings = [...domeRings(secs[0], n, -0.056, 2).reverse(), ...secRings(secs, n)];
+  // (The standard build draws the strap flat and has no step where sleeve meets sock.)
+  const used = hero ? secs : secs.filter((r) => r[0] !== 0.093 && r[0] !== 0.115 && r[0] !== 0.16 && r[0] !== SLEEVE + 0.001);
+  const rings = [...domeRings(used[0], n, -0.056, 2).reverse(), ...secRings(used, n)];
   const outer = side > 0 ? 180 : 0;
+  const mid = (i: number): number => (rings[i][0].y + rings[i + 1][0].y) / 2;
   skin(
     b,
     rings,
-    (i, k) => {
-      if (i <= 1) return kit.knee;
-      if (i >= 7) return kit.sock;
-      if (i === 6) return kit.cuff;
-      if (i === 2 && faces(k, n, 90, 60)) return kit.knee;
-      if (i <= 4 && faces(k, n, outer, 20)) return kit.trouserPanel;
-      return kit.trouser;
+    (i) => {
+      const y = mid(i);
+      if (y > SLEEVE + 0.02) return kit.sock;
+      if (y > SLEEVE + 0.001) return kit.sockBand;
+      if (y > 0.0925 && y < 0.1155 && rings[i + 1][0].y - rings[i][0].y < 0.03) return kit.cuff; // strap
+      return kit.knee;
     },
     { capStart: kit.knee, capEnd: kit.sock }
   );
-  // Knee pad under the stretch panel: a shaped cup over the front of the joint, reaching a little
-  // way up the thigh so it stays over the point of the knee at every bend.
+  const ringAtY = (y: number): number => {
+    let best = 0;
+    for (let i = 1; i < rings.length; i++) if (Math.abs(rings[i][0].y - y) < Math.abs(rings[best][0].y - y)) best = i;
+    return best;
+  };
+  // Hard cap: a shaped cup over the front of the joint, reaching a little way up the thigh so it
+  // stays over the point of the knee at every bend, and a segmented plate down the shin.
   {
     const m = hero ? 8 : 6;
     const cup: Ring[] = [
-      ringZ(0.024, 0.057, 0.088, 0.07, m, { y: -0.004, p: 2.6 }),
-      ringZ(0.06, 0.052, 0.078, 0.062, m, { y: -0.004, p: 2.6 }),
-      ringZ(0.076, 0.039, 0.056, 0.044, m, { y: -0.006, p: 2.4 }),
-      ringZ(0.083, 0.018, 0.026, 0.02, m, { y: -0.008 }),
+      ringZ(0.03, 0.055, 0.086, 0.066, m, { y: -0.004, p: 2.6 }),
+      ringZ(0.064, 0.05, 0.076, 0.058, m, { y: -0.004, p: 2.6 }),
+      ringZ(0.08, 0.037, 0.054, 0.04, m, { y: -0.006, p: 2.4 }),
+      ringZ(0.087, 0.017, 0.025, 0.018, m, { y: -0.008 }),
     ];
-    skin(b, cup, kit.knee, { capEnd: kit.knee });
+    skin(b, cup, kit.padCap, { capEnd: kit.padCap });
+    plate(b, v3(0, 0.094, 0.0545), v3(0, -0.1, 1).normalize(), UP, 0.058, 0.05, 0.012, kit.padCap, 0.8);
     if (hero) {
-      // Pad ribs across the cup.
-      plate(b, v3(0, -0.006, 0.0832), v3(0, 0, 1), UP, 0.05, 0.0065, 0.0036, kit.trouserPanel);
-      plate(b, v3(0, 0.03, 0.0792), v3(0, 0.25, 1).normalize(), UP, 0.044, 0.0065, 0.0036, kit.trouserPanel);
+      plate(b, v3(0, 0.15, 0.0495), v3(0, -0.1, 1).normalize(), UP, 0.05, 0.05, 0.01, kit.padCap, 0.78);
+      // Vent slots across the cap and an accent chevron on the shin plate.
+      plate(b, v3(0, -0.008, 0.0872), v3(0, 0, 1), UP, 0.034, 0.006, 0.003, kit.knee);
+      plate(b, v3(0, 0.028, 0.0838), v3(0, 0.25, 1).normalize(), UP, 0.03, 0.006, 0.003, kit.knee);
+      plate(b, v3(0, 0.094, 0.0612), v3(0, -0.1, 1).normalize(), UP, 0.03, 0.01, 0.003, kit.markOnDark);
     }
   }
+  // Strap tab on the outside, under the knee.
+  {
+    const i = ringAtY(0.093);
+    decal(b, facetFrame(rings[i], rings[i + 1], facetAt(n, outer), 0.5), 0.024, 0.016, kit.markOnDark, 0.002);
+  }
   if (hero) {
-    // Accent tab on the outside of the trouser cuff.
-    decal(b, facetFrame(rings[6], rings[7], facetAt(n, outer), 0.5), 0.022, 0.022, kit.markOnDark);
+    // A second, thinner hoop round the sock and a mark on its outside.
+    const i = ringAtY(SLEEVE + 0.02);
+    for (let k = 0; k < n; k++) decal(b, facetFrame(rings[i], rings[i + 1], k, 0.2), rings[i][k].distanceTo(rings[i][(k + 1) % n]) + 0.001, 0.008, kit.sockBand, 0.0008);
+    wordmark(b, facetFrame(rings[i], rings[i + 1], facetAt(n, outer), 0.62), 0.05, 0.014, kit.sockBand, true);
   }
   return b;
 }
@@ -383,56 +566,69 @@ export function buildFoot(c: PartCtx, side: number): GeoBuilder {
   const { kit, hero } = c;
   const b = new GeoBuilder();
   const s0 = -LEN.ankleHeight;
-  const sole = 0.013;
-  const mid = 0.012;
+  const sole = 0.012;
   // Outline of the shoe from heel to toe: [z, halfWidth, lateral offset]. The big-toe edge runs
   // straighter than the outside edge, so the two shoes are a pair, not copies.
   const out: number[][] = [
-    [-0.084, 0.026, 0],
-    [-0.066, 0.036, 0],
-    [-0.02, 0.039, 0],
-    [0.05, 0.044, 0.001],
-    [0.112, 0.051, 0.002],
-    [0.165, 0.047, 0.0045],
-    [0.192, 0.036, 0.008],
-    [0.203, 0.02, 0.01],
+    [-0.086, 0.024, 0],
+    [-0.072, 0.0355, 0],
+    [-0.03, 0.0395, 0],
+    [0.04, 0.0435, 0.001],
+    [0.108, 0.0515, 0.002],
+    [0.16, 0.0485, 0.0045],
+    [0.19, 0.038, 0.008],
+    [0.204, 0.021, 0.01],
   ];
   const xo = (row: number[]): number => -side * row[2];
-  // Outsole: flat under the pedal, rising slightly at the toe.
-  const rise = (z: number): number => (z > 0.15 ? (z - 0.15) * 0.22 : 0);
+  // The standard build keeps the outline's corners and drops the rows between.
+  const thin = <T>(rows: T[], keep: number[]): T[] => (hero ? rows : rows.filter((_r, i) => keep.includes(i)));
+  const outS = thin(out, [0, 1, 4, 6, 7]);
+  // Underside: flat under the pedal, rolled up at the toe and bevelled at the back of the heel.
+  const rise = (z: number): number => (z > 0.135 ? (z - 0.135) * (z - 0.135) * 2.6 : z < -0.07 ? (-0.07 - z) * 0.4 : 0);
+  // Midsole: a wedge, deep under the heel and thin at the toe.
+  const midH = (z: number): number => 0.016 - 0.009 * Math.min(1, Math.max(0, (z + 0.06) / 0.22));
+  // Outsole: a rubber cupsole, a touch wider than the upper all round.
   skin(
     b,
-    out.map((r) => shoeRing(r[0], r[1], r[1] * 1.0, s0 + rise(r[0]), s0 + sole + rise(r[0]), xo(r))),
+    outS.map((r) => shoeRing(r[0], r[1] + 0.002, r[1] + 0.0025, s0 + rise(r[0]), s0 + sole + rise(r[0]), xo(r))),
     kit.sole,
     { capStart: kit.sole, capEnd: kit.sole }
   );
-  // Midsole stripe.
   skin(
     b,
-    out.map((r) => shoeRing(r[0], r[1] * 0.985, r[1] * 0.97, s0 + sole + rise(r[0]), s0 + sole + mid + rise(r[0]), xo(r))),
+    outS.map((r) => {
+      const y = s0 + sole + rise(r[0]);
+      return shoeRing(r[0], r[1] + 0.0005, r[1] - 0.001, y, y + midH(r[0]), xo(r));
+    }),
     kit.midsole,
     { capStart: kit.midsole, capEnd: kit.midsole }
   );
-  // Upper: [z, halfWidth bottom, halfWidth top, top height above the sole plane]
-  const u0 = s0 + sole + mid;
+  // Upper: [z, halfWidth bottom, halfWidth top, top height above the sole plane, lateral offset]
   const up: number[][] = [
-    [-0.08, 0.025, 0.02, 0.062, 0],
-    [-0.062, 0.034, 0.029, 0.074, 0],
-    [-0.02, 0.037, 0.031, 0.08, 0],
-    [0.03, 0.041, 0.032, 0.082, 0.0005],
-    [0.066, 0.045, 0.031, 0.062, 0.001],
-    [0.112, 0.0485, 0.035, 0.041, 0.002],
-    [0.162, 0.0445, 0.034, 0.03, 0.0045],
-    [0.19, 0.034, 0.025, 0.024, 0.008],
-    [0.2, 0.019, 0.013, 0.018, 0.01],
+    [-0.083, 0.0235, 0.018, 0.062, 0],
+    [-0.068, 0.0335, 0.0265, 0.08, 0],
+    [-0.034, 0.037, 0.0305, 0.078, 0],
+    [0.0, 0.039, 0.032, 0.07, 0.0003],
+    [0.034, 0.0415, 0.031, 0.074, 0.0006],
+    [0.07, 0.045, 0.0295, 0.058, 0.001],
+    [0.112, 0.049, 0.035, 0.043, 0.002],
+    [0.15, 0.047, 0.037, 0.037, 0.004],
+    [0.178, 0.041, 0.032, 0.035, 0.0065],
+    [0.196, 0.03, 0.022, 0.029, 0.009],
+    [0.203, 0.018, 0.012, 0.02, 0.01],
   ];
+  const upS = thin(up, [0, 1, 3, 5, 7, 9, 10]);
+  const TOE = hero ? 7 : 4; // rows from here forward are the rubber toe cap
   skin(
     b,
-    up.map((r) => shoeRing(r[0], r[1], r[2], u0 + rise(r[0]) - 0.001, s0 + sole + r[3] + rise(r[0]), -side * r[4])),
+    upS.map((r) => {
+      const base = s0 + sole + rise(r[0]);
+      return shoeRing(r[0], r[1], r[2], base + midH(r[0]) - 0.001, base + r[3], -side * r[4]);
+    }),
     (i, k) => {
-      if (i >= 6) return kit.shoeToe; // toe bumper
+      if (i >= TOE) return kit.shoeToe; // toe cap
       if (i === 0) return kit.shoeToe; // heel counter
-      if (i <= 2 && (k === 3 || k === 4 || k === 5)) return kit.cuff; // padded collar
+      if (i <= (hero ? 3 : 2) && (k === 3 || k === 4 || k === 5)) return kit.cuff; // padded collar
       return kit.shoe;
     },
     { capStart: kit.shoeToe, capEnd: kit.shoeToe }
@@ -445,15 +641,22 @@ export function buildFoot(c: PartCtx, side: number): GeoBuilder {
       capStart: kit.sock,
     });
   }
+  const top = (z: number): number => s0 + sole + rise(z);
+  // Lace flap and heel loop.
+  plate(b, v3(-side * 0.001, top(0.064) + 0.064, 0.064), v3(0, 1, 0.4).normalize(), v3(0, -0.4, 1), 0.046, 0.066, 0.007, kit.shoeTrim, 0.9);
   if (hero) {
-    // Lace flap, heel loop, and tread blocks under the sole.
-    plate(b, v3(-side * 0.001, s0 + sole + 0.066, 0.064), v3(0, 1, 0.42).normalize(), v3(0, -0.42, 1), 0.05, 0.062, 0.006, kit.shoeTrim, 0.92);
-    plate(b, v3(0, s0 + sole + 0.066, -0.084), v3(0, 0.1, -1).normalize(), UP, 0.016, 0.03, 0.005, kit.shoeTrim);
-    for (const s of [-1, 1]) {
-      plate(b, v3(s * 0.042 - side * 0.001, s0 + sole + 0.04, 0.02), v3(s, 0.25, 0).normalize(), v3(0, 0.2, 1), 0.07, 0.007, 0.003, kit.shoeTrim);
+    plate(b, v3(0, top(-0.084) + 0.07, -0.085), v3(0, 0.1, -1).normalize(), UP, 0.016, 0.032, 0.005, kit.shoeTrim);
+    // Laces: three bars across the flap.
+    for (const t of [-0.02, 0, 0.02]) {
+      plate(b, v3(-side * 0.001, top(0.064) + 0.0685 - t * 0.4, 0.064 + t), v3(0, 1, 0.4).normalize(), v3(1, 0, 0), 0.006, 0.05, 0.003, kit.shoeToe);
     }
-    for (const z of [-0.05, 0.0, 0.19]) {
-      plate(b, v3(-side * (z > 0.1 ? 0.006 : 0), s0 + rise(z) - 0.001, z), v3(0, -1, 0), v3(0, 0, 1), 0.05, 0.03, 0.004, kit.shoeToe);
+    // A slanted flash on each quarter.
+    for (const s of [-1, 1]) {
+      plate(b, v3(s * 0.0425 - side * 0.0006, top(0.02) + 0.044, 0.018), v3(s, 0.25, 0).normalize(), v3(0, 0.45, 1), 0.058, 0.008, 0.003, kit.shoeTrim);
+    }
+    // Tread: blocks under heel and toe (the pedal sits between them).
+    for (const z of [-0.05, -0.012, 0.186]) {
+      plate(b, v3(-side * (z > 0.1 ? 0.006 : 0), s0 + rise(z) - 0.001, z), v3(0, -1, 0), v3(0, 0, 1), 0.05, 0.026, 0.004, kit.shoeToe);
     }
   }
   return b;
@@ -463,19 +666,37 @@ export function buildFoot(c: PartCtx, side: number): GeoBuilder {
 // Head: full-face helmet, peak, goggles and strap. Origin at the centre of the head,
 // +Z out of the face, eyes at about (0, 0.012, 0.1).
 // =====================================================================================
-/** Shell sections, chin to crown: [y, halfWidth, front, back, rearRaise, eyeport (1 = recessed)] */
+/**
+ * Shell sections, chin to crown: [y, halfWidth, front, back, rearRaise, eyeport (1 = recessed)].
+ * Read from the side: the chin bar runs forward to a blunt wedge well ahead of the face, a flat
+ * shelf runs back from its top into the eyeport, the brow overhangs the goggles, and the lower
+ * rear edge sweeps up over the neck.
+ */
 const SHELL: number[][] = [
-  [-0.129, 0.085, 0.126, 0.09, 0.05, 0],
-  [-0.113, 0.1, 0.158, 0.11, 0.042, 0],
-  [-0.08, 0.108, 0.169, 0.13, 0.03, 0],
-  [-0.051, 0.113, 0.161, 0.14, 0.022, 0],
-  [-0.043, 0.114, 0.161, 0.141, 0.02, 1],
-  [0.047, 0.117, 0.131, 0.145, 0, 1],
-  [0.057, 0.117, 0.132, 0.144, 0, 0],
-  [0.098, 0.109, 0.123, 0.13, 0, 0],
-  [0.13, 0.083, 0.094, 0.098, 0, 0],
-  [0.148, 0.04, 0.046, 0.05, 0, 0],
+  [-0.134, 0.08, 0.124, 0.084, 0.064, 0],
+  [-0.12, 0.097, 0.166, 0.106, 0.054, 0],
+  [-0.094, 0.106, 0.186, 0.124, 0.042, 0],
+  [-0.064, 0.111, 0.181, 0.136, 0.03, 0],
+  [-0.048, 0.113, 0.168, 0.14, 0.024, 0],
+  [-0.043, 0.114, 0.166, 0.141, 0.02, 1],
+  [-0.02, 0.1148, 0.158, 0.1423, 0.015, 1],
+  [0.002, 0.1155, 0.15, 0.1436, 0.01, 1],
+  [0.024, 0.1163, 0.142, 0.1448, 0.005, 1],
+  [0.045, 0.117, 0.134, 0.146, 0, 1],
+  [0.053, 0.118, 0.148, 0.146, 0, 0],
+  [0.076, 0.117, 0.144, 0.145, 0, 0],
+  [0.104, 0.109, 0.127, 0.134, 0, 0],
+  [0.13, 0.088, 0.1, 0.106, 0, 0],
+  [0.147, 0.05, 0.056, 0.062, 0, 0],
 ];
+/** Names for the band above each section. */
+const SHELL_TAG = ['edge', 'jaw', 'chin', 'bevel', 'shelf', 'eye', 'eye', 'eye', 'eye', 'browUnder', 'brow', 'fore', 'dome', 'crown'];
+/**
+ * Half-angle (degrees either side of the nape) covered by the second colour at each section: it
+ * wraps the jaw, then sweeps up and back in one line to meet the tail of the fin, leaving the
+ * crown and most of the back of the head in the main colour.
+ */
+const SWOOSH = [118, 118, 103, 88, 80, 76, 62, 47, 32, 17, 2, -30, -30, -30, -30];
 const EYE_Z = 0.108;
 const SHELL_P = 2.45;
 const GOGGLE_HW = 0.1;
@@ -502,8 +723,13 @@ function shellRing(row: number[], n: number, grow = 0): Ring {
   return pts;
 }
 
+interface ShellPoint {
+  p: THREE.Vector3;
+  n: THREE.Vector3;
+}
+
 /** A point on the shell and its outward normal: `deg` 90 = front, 270 = back; y in head space. */
-function shellAt(y: number, deg: number, lift = 0): { p: THREE.Vector3; n: THREE.Vector3 } {
+function shellAt(y: number, deg: number, lift = 0): ShellPoint {
   const e = 2 / SHELL_P;
   const at = (yy: number, dd: number): THREE.Vector3 => {
     const a = (dd * Math.PI) / 180;
@@ -522,53 +748,78 @@ function shellAt(y: number, deg: number, lift = 0): { p: THREE.Vector3; n: THREE
   return { p, n };
 }
 
+/** The shell point at height y that lies `x` to the side of the centre line, front or rear half. */
+function shellAtX(y: number, x: number, rear: boolean, lift = 0): ShellPoint {
+  const hw = sample(SHELL, y, 1);
+  const cs = Math.min(0.985, Math.abs(x) / hw);
+  const a = Math.acos(Math.pow(cs, SHELL_P / 2));
+  let deg = (a * 180) / Math.PI;
+  if (x < 0) deg = 180 - deg;
+  if (rear) deg = 360 - deg;
+  return shellAt(y, deg, lift);
+}
+
 export interface HeadParts {
   shell: GeoBuilder;
   soft: GeoBuilder;
   lens: GeoBuilder;
 }
 
+const FWD = new THREE.Vector3(0, 0, 1);
+const BACK = new THREE.Vector3(0, 0, -1);
+
 export function buildHead(c: PartCtx): HeadParts {
   const { kit, hero } = c;
   const shell = new GeoBuilder();
   const soft = new GeoBuilder();
   const lens = new GeoBuilder();
-  const n = hero ? 16 : 12;
+  const n = hero ? 24 : 12;
+  const facet = 360 / n;
   const d0 = (k: number): number => ((k + 0.5) / n) * 360;
   const d1 = (k: number): number => (((k + 1.5) / n) * 360) % 360;
   // Facets whose two corners are both inside the eyeport, and the bevels at its edges.
   const facetIn = (k: number): boolean => inEyeport(d0(k)) && inEyeport(d1(k));
   const facetEdge = (k: number): boolean => inEyeport(d0(k)) !== inEyeport(d1(k));
-  // The second colour sweeps round the back of the shell, below a pinstripe that rises to the rear.
-  const rearBand = (k: number): boolean => faces(k, n, 270, 80);
+  // Second colour: how many facets out from the nape it reaches at each section, and so for each
+  // band 2 = the whole facet, 1 = the lower triangle (the edge runs up the facet's diagonal).
+  const reach = SWOOSH.map((deg) => Math.round((deg - facet / 2) / facet));
+  const swoosh = (i: number, k: number): number => {
+    const j = Math.round(degBetween(facetDeg(k, n), 270) / facet);
+    const lo = reach[i];
+    const hi = reach[i + 1];
+    if (j <= Math.min(lo, hi)) return 2;
+    return j <= lo && j === hi + 1 ? 1 : 0;
+  };
 
   // ---- Shell ---------------------------------------------------------------------------
   const rings = SHELL.map((row) => shellRing(row, n));
   skin(
     shell,
     rings,
-    (i, k) => {
-      if (i === 0) return kit.helmetTrim; // rubber edge
-      if (i <= 2) return rearBand(k) ? kit.helmetSecond : kit.helmet;
-      if (i === 3) return rearBand(k) ? kit.helmetStripe : kit.helmet; // pinstripe / chin-bar top
-      if (i === 4) return facetIn(k) ? kit.liner : facetEdge(k) ? kit.helmetTrim : kit.helmet;
-      if (i === 5) return facetIn(k) || facetEdge(k) ? kit.helmetTrim : kit.helmet; // brow edge
+    (i, k, _n, t) => {
+      const tag = SHELL_TAG[i];
+      if (tag === 'edge') return kit.helmetTrim; // rubber edge
+      const inside = facetIn(k);
+      const edge = facetEdge(k);
+      if (tag === 'shelf' && (inside || edge)) return kit.helmetTrim; // top of the chin bar
+      if (tag === 'eye' && inside) return kit.liner;
+      if (tag === 'eye' && edge) return kit.helmetTrim;
+      if (tag === 'browUnder' && (inside || edge)) return kit.helmetTrim; // underside of the brow
+      const sw = swoosh(i, k);
+      if (sw === 2 || (sw === 1 && t === 0)) return kit.helmetSecond;
       return kit.helmet;
     },
     { capStart: kit.liner, capEnd: kit.helmet }
   );
 
-  // ---- Spine: a raised fin from the brow over the crown to the nape, in the stripe colour ----
-  {
-    const path: Array<[number, number]> = hero
-      ? [[0.066, 90], [0.094, 90], [0.122, 90], [0.143, 90], [0.143, 270], [0.122, 270], [0.094, 270], [0.06, 270], [0.03, 270], [0.004, 270]]
-      : [[0.066, 90], [0.11, 90], [0.143, 90], [0.143, 270], [0.11, 270], [0.06, 270], [0.004, 270]];
+  // ---- Crown: a raised fin from brow to nape, flanked on the hero build by two lower ribs ----
+  const rib = (x: number, path: Array<[number, boolean]>, wMid: number, hMid: number, color: THREE.Color): void => {
     const last = path.length - 1;
-    const fin: Ring[] = path.map(([y, deg], i) => {
-      const at = shellAt(y, deg);
+    const loops: Ring[] = path.map(([y, rear], i) => {
+      const at = shellAtX(y, x, rear);
       const end = i === 0 || i === last;
-      const w = end ? 0.009 : 0.0165;
-      const h = end ? 0.0015 : 0.0085;
+      const w = end ? wMid * 0.55 : wMid;
+      const h = end ? 0.001 : hMid;
       return [
         at.p.clone().add(v3(-w, 0, 0)).addScaledVector(at.n, -0.006),
         at.p.clone().add(v3(-w * 0.5, 0, 0)).addScaledVector(at.n, h),
@@ -576,31 +827,43 @@ export function buildHead(c: PartCtx): HeadParts {
         at.p.clone().add(v3(w, 0, 0)).addScaledVector(at.n, -0.006),
       ];
     });
-    skin(shell, fin, kit.helmetStripe, { capStart: kit.helmetStripe, capEnd: kit.helmetStripe });
+    skin(shell, loops, color, { capStart: color, capEnd: color });
+  };
+  rib(
+    0,
+    hero
+      ? [[0.066, false], [0.094, false], [0.122, false], [0.144, false], [0.144, true], [0.122, true], [0.094, true], [0.062, true], [0.034, true]]
+      : [[0.066, false], [0.11, false], [0.144, false], [0.144, true], [0.11, true], [0.034, true]],
+    0.0165,
+    0.0095,
+    kit.helmetStripe
+  );
+  if (hero) {
+    for (const s of [-1, 1]) {
+      rib(s * 0.052, [[0.078, false], [0.1, false], [0.122, false], [0.132, false], [0.132, true], [0.12, true], [0.104, true]], 0.011, 0.0065, kit.helmet);
+    }
   }
 
   // ---- Peak ----------------------------------------------------------------------------
   {
-    const ts = hero ? [0, 0.3, 0.62, 0.88, 1] : [0, 0.5, 1];
+    const ts = hero ? [0, 0.28, 0.6, 0.86, 1] : [0, 0.5, 1];
     const us = [-1, -0.5, 0.5, 1];
+    const profile = (t: number, u: number): THREE.Vector3 => {
+      const hw = 0.107 + (0.07 - 0.107) * t - (t > 0.86 ? (t - 0.86) * 0.16 : 0);
+      const x = u * hw;
+      // Root follows the forehead (sunk into the shell), tip is a shallow arc; the sides droop.
+      const xr = Math.min(0.999, Math.abs(x) / 0.115);
+      const zRoot = 0.138 * Math.pow(1 - Math.pow(xr, SHELL_P), 1 / SHELL_P) - 0.026;
+      const zTip = 0.276 - 0.046 * u * u;
+      return new THREE.Vector3(x, 0.094 + 0.03 * t - (0.024 - 0.012 * t) * u * u, zRoot + (zTip - zRoot) * t);
+    };
     const peak: Ring[] = ts.map((t) => {
-      const hw = 0.104 + (0.066 - 0.104) * t - (t > 0.88 ? (t - 0.88) * 0.14 : 0);
-      const yMid = 0.09 + 0.026 * t;
-      const camber = 0.02 - 0.011 * t;
-      const thick = 0.018 - 0.01 * t;
-      const top: THREE.Vector3[] = [];
-      for (const u of us) {
-        const x = u * hw;
-        // Root follows the forehead (sunk into the shell), tip is a shallow arc.
-        const xr = Math.min(0.999, Math.abs(x) / 0.113);
-        const zRoot = 0.126 * Math.pow(1 - Math.pow(xr, SHELL_P), 1 / SHELL_P) - 0.02;
-        const zTip = 0.262 - 0.042 * u * u;
-        top.push(new THREE.Vector3(x, yMid - camber * u * u, zRoot + (zTip - zRoot) * t));
-      }
+      const thick = 0.022 - 0.015 * t;
+      const top = us.map((u) => profile(t, u));
       const bottom = top
         .slice()
         .reverse()
-        .map((q) => new THREE.Vector3(q.x * 0.97, q.y - thick, q.z - 0.003));
+        .map((q) => new THREE.Vector3(q.x * 0.96, q.y - thick, q.z - 0.004));
       return [...top, ...bottom];
     });
     skin(
@@ -616,40 +879,58 @@ export function buildHead(c: PartCtx): HeadParts {
         outward: (k) => (k <= 2 ? PEAK_UP : k === 3 ? PEAK_RIGHT : k === 7 ? PEAK_LEFT : PEAK_DOWN),
       }
     );
-    if (hero) {
-      // Two slots in the peak and the pivot screws on the temples.
-      for (const s of [-1, 1]) {
-        decal(shell, facetFrame(peak[1], peak[2], s > 0 ? 2 : 0, 0.45), 0.022, 0.03, kit.vent, 0.0012);
-      }
+    // Centre rib: the fin carried out along the peak.
+    {
+      const loops: Ring[] = (hero ? [0.04, 0.3, 0.62, 0.9] : [0.04, 0.9]).map((t, i, arr) => {
+        const c0 = profile(t, 0);
+        const w = 0.013 - 0.006 * t;
+        const h = i === arr.length - 1 ? 0.001 : 0.007 - 0.003 * t;
+        return [v3(-w, c0.y - 0.004, c0.z), v3(-w * 0.45, c0.y + h, c0.z), v3(w * 0.45, c0.y + h, c0.z), v3(w, c0.y - 0.004, c0.z)];
+      });
+      skin(shell, loops, kit.helmetStripe, { capEnd: kit.helmetStripe, outward: () => PEAK_UP });
     }
+    if (hero) {
+      // Two slots through the peak.
+      for (const s of [-1, 1]) decal(shell, facetFrame(peak[1], peak[2], s > 0 ? 2 : 0, 0.45), 0.02, 0.032, kit.vent, 0.0012);
+    }
+    // Pivots on the temples.
     for (const s of [-1, 1]) {
-      const at = shellAt(0.078, s > 0 ? 12 : 168, 0.001);
-      plate(shell, at.p, at.n, UP, 0.034, 0.026, 0.007, kit.helmet, 0.72);
-      if (hero) plate(shell, at.p.clone().addScaledVector(at.n, 0.004), at.n, UP, 0.011, 0.011, 0.004, kit.helmetStripe);
+      const at = shellAt(0.08, s > 0 ? 12 : 168, 0.001);
+      plate(shell, at.p, at.n, UP, 0.036, 0.028, 0.008, kit.helmet, 0.72);
+      if (hero) plate(shell, at.p.clone().addScaledVector(at.n, 0.0045), at.n, UP, 0.012, 0.012, 0.004, kit.helmetStripe);
     }
   }
 
-  // ---- Vents ---------------------------------------------------------------------------
+  // ---- Vents: openings, not marks. A dark slot sunk into the shell with a raised hood over
+  // its leading edge, so each one catches light as a scoop. ---------------------------------
   {
-    const vent = (y: number, deg: number, w: number, h: number): void => {
-      const at = shellAt(y, deg, -0.0022);
-      plate(shell, at.p, at.n, UP, w, h, 0.005, kit.vent);
+    const slot = (at: ShellPoint, w: number, h: number, up: THREE.Vector3 = UP): void => {
+      plate(shell, at.p.clone().addScaledVector(at.n, -0.0015), at.n, up, w, h, 0.005, kit.vent);
     };
-    // Mouthpiece: a dark grille with two bars.
-    const m = shellAt(-0.082, 90, -0.002);
-    plate(shell, m.p, m.n, UP, 0.056, 0.03, 0.006, kit.vent);
+    /** `toward` = where the opening faces, along the surface, from the hood. */
+    const scoop = (at: ShellPoint, w: number, h: number, toward: THREE.Vector3, color: THREE.Color = kit.helmet): void => {
+      const dir = toward.clone().addScaledVector(at.n, -toward.dot(at.n)).normalize();
+      slot(at, w, h, dir);
+      if (!hero) return;
+      const c0 = at.p.clone().addScaledVector(dir, -h * 0.52).addScaledVector(at.n, 0.004);
+      plate(shell, c0, at.n.clone().addScaledVector(dir, -0.5).normalize(), dir, w + 0.006, h * 0.62, 0.007, color);
+    };
+    // Mouthpiece: a recessed grille in a raised bezel.
+    const m = shellAt(-0.092, 90, 0);
+    slot(m, 0.058, 0.03);
     if (hero) {
-      for (const dy of [-0.0065, 0.0065]) {
-        plate(shell, m.p.clone().add(v3(0, dy, 0.002)), m.n, UP, 0.048, 0.0045, 0.006, kit.helmet);
-      }
+      for (const dy of [-0.0065, 0.0065]) plate(shell, m.p.clone().add(v3(0, dy, 0.001)), m.n, UP, 0.05, 0.0042, 0.006, kit.helmet);
+      for (const dy of [-0.019, 0.019]) plate(shell, m.p.clone().add(v3(0, dy, 0.002)), m.n, UP, 0.07, 0.007, 0.008, kit.helmetTrim);
+      for (const dx of [-0.033, 0.033]) plate(shell, m.p.clone().add(v3(dx, 0, 0.002)), m.n, UP, 0.007, 0.045, 0.008, kit.helmetTrim);
     }
     for (const s of [-1, 1]) {
-      vent(-0.082, 90 - s * 45, 0.032, 0.014); // chin bar sides
-      vent(0.076, 270 - s * 34, 0.03, 0.013); // rear exhausts
+      scoop(shellAt(-0.09, 90 - s * 44), 0.03, 0.016, v3(s, 0, 0.6)); // chin bar intakes
+      scoop(shellAt(0.064, 270 - s * 20), 0.026, 0.014, v3(0, 1, 0), kit.helmetSecond); // rear exhausts
       if (hero) {
-        vent(0.084, 90 - s * 22.5, 0.026, 0.01); // brow intakes
-        vent(0.122, 270 - s * 34, 0.014, 0.034); // crown channels
-        vent(0.112, 90 - s * 45, 0.014, 0.03);
+        scoop(shellAtX(0.088, s * 0.027, false), 0.018, 0.013, v3(0, -1, 0.2)); // brow intakes, between fin and ribs
+        scoop(shellAtX(0.133, s * 0.027, false), 0.016, 0.03, FWD); // crown channels
+        scoop(shellAtX(0.126, s * 0.027, true), 0.016, 0.03, BACK);
+        scoop(shellAt(-0.088, 90 - s * 74), 0.026, 0.013, v3(s, 0, 0.2)); // cheek
       }
     }
   }

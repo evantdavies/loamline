@@ -375,6 +375,8 @@ export class Rider {
   private geos: THREE.BufferGeometry[] = [];
   private mats: BikeMaterials;
   private lensMat: THREE.MeshStandardMaterial;
+  /** See-through copies of the fabric material, one per upper arm, for fading it in helmet view (made on first use). */
+  private fpArmMat: THREE.MeshStandardMaterial[] = [];
   private pelvis!: THREE.Mesh;
   private torso!: THREE.Mesh;
   private neck!: Segment;
@@ -400,10 +402,11 @@ export class Rider {
   private leverZ = [-0.03, -0.03];
   private leverPullY = [0, 0];
   private leverPullZ = [0, 0];
-  private gripRadius = -1;
-  private gripAngles = new Float32Array(CHAINS * 3);
+  private gripRadius = 0.0165;
   private fingerAngles = [new Float32Array(CHAINS * 3), new Float32Array(CHAINS * 3)];
   private armsWide = 0;
+  /** 0..1 how hard the rider is holding on (soaking up a hit, crouched, bracing for a landing). */
+  private squeeze = 0;
 
   constructor(mats: BikeMaterials, livery: LiveryConfig | string, detail: RiderDetail = 'hero') {
     this.mats = mats;
@@ -418,6 +421,8 @@ export class Rider {
     for (const g of this.geos) g.dispose();
     this.geos.length = 0;
     this.lensMat.dispose();
+    for (const m of this.fpArmMat) m.dispose();
+    this.fpArmMat.length = 0;
     this.group.clear();
   }
 
@@ -487,6 +492,12 @@ export class Rider {
         m.material = this.mats.shadowOnly;
       }
       this.limbSaved.length = 0;
+      while (this.fpArmMat.length < 2) {
+        const m = this.mats.matte.clone();
+        m.transparent = true;
+        m.depthWrite = false;
+        this.fpArmMat.push(m);
+      }
       for (const seg of this.upperArm) this.limbSaved.push(seg.mesh.material as THREE.Material);
       for (const seg of this.thigh) this.limbSaved.push(seg.mesh.material as THREE.Material);
     } else {
@@ -525,6 +536,7 @@ export class Rider {
     const fpTwist = 1 - 0.65 * fp * Math.min(1, styleA * 2.5);
     this.fpStyle = styleA;
     this.armsWide = wide;
+    this.squeeze = clamp(Math.max(c * 0.9, Math.abs(inp.heave) * 9, inp.airTuck, pop), 0, 1);
     if (inp.gripRadius > 0.005) this.setGripRadius(inp.gripRadius);
 
     // ---- Feet on the pedals ------------------------------------------------------
@@ -592,7 +604,10 @@ export class Rider {
     const sway = Math.sin(inp.crankAngle) * 0.014 * pd;
     const pel = j[J.pelvis];
     pel.set(
-      lean * 0.05 + sway + style * 0.085 + spin * 0.03,
+      // Cornering: the bike is leaned further than the rider, so the hips come off the saddle
+      // line toward the outside of the turn (the high side) while the chest stays over the bars.
+      // (Not in helmet view, where it would only swing the arms further into the picture.)
+      lerp(-inp.rollComp * 0.085 * (1 - styleA) - lean * 0.015, lean * 0.05, fp) + sway + style * 0.085 + spin * 0.03,
       inp.bb.y +
         0.75 -
         0.2 * c -
@@ -631,7 +646,8 @@ export class Rider {
     tau += 0.12 * spinA + 0.24 * ftk - 0.1 * pop;
     tau = lerp(clamp(tau, 0.05, 1.35), 0.14, wide * 0.92);
     const roll = -lean * 0.15 + inp.rollComp + Math.cos(inp.crankAngle) * 0.03 * pd - spin * 0.1;
-    const twist = inp.yawComp * fpTwist + inp.steer * 0.18 + lean * 0.16 + spin * 0.3 - style * 0.24 * fpTwist;
+    // (shoulders and chest turn with the bars, and a little further into a leaned corner)
+    const twist = inp.yawComp * fpTwist + inp.steer * (0.3 - 0.12 * fp) + lean * 0.16 + spin * 0.3 - style * 0.24 * fpTwist;
     const torsoLen = BODY.torso - 0.035 * c;
 
     const torsoDir = _torsoDir.set(0, Math.cos(tau), Math.sin(tau)).applyAxisAngle(Z, roll);
@@ -878,9 +894,14 @@ export class Rider {
       kn.copy(hip).addScaledVector(th, BODY.thigh);
       const sn = crashDir(7 + slot * 2, 5.3 + i, _c);
       an.copy(kn).addScaledVector(sn, BODY.shin);
-      // Foot: sole perpendicular to the shin, toes toward the body's front.
-      _d.copy(sn).multiplyScalar(-1);
-      quatFromYZ(q[i === 0 ? F.footL : F.footR], _d, _e.copy(bodyZ).addScaledVector(th, 0.4));
+      // Foot: toes toward the body's front, and a slack ankle: toes dropped away from the shin
+      // (more as the body comes to rest) and the feet falling open to the sides.
+      const slack = 0.2 + 0.45 * cr.kC;
+      _e.copy(bodyZ).addScaledVector(th, 0.4).addScaledVector(bodyX, side * 0.5 * cr.kC);
+      _e.addScaledVector(sn, -_e.dot(sn)).normalize();
+      _d.copy(sn).multiplyScalar(-Math.cos(slack)).addScaledVector(_e, Math.sin(slack));
+      _e.multiplyScalar(Math.cos(slack)).addScaledVector(sn, Math.sin(slack));
+      quatFromYZ(q[i === 0 ? F.footL : F.footR], _d, _e);
     }
 
     // Nothing sinks into the ground.
@@ -929,11 +950,18 @@ export class Rider {
       _pole.subVectors(el, _c);
       if (_pole.lengthSq() < 1e-6) _pole.copy(_z).multiplyScalar(-1);
       this.poseSegment(this.upperArm[i], sh, el, _pole, BODY.upperArm);
-      // Helmet view: a twisted upper body (a whip, a tabletop, a hard corner) swings an upper arm
-      // through the lens plane inside the frame, where it shows as a hollow shard. Drop it then.
+      // Helmet view: a whip or tabletop puts an upper arm right in front of the lens, so it is
+      // dropped. In a hard corner an upper arm can also swing through the lens plane inside the
+      // frame, where it would show cut open. That arm is faded out, by an amount that follows
+      // how far into the picture it reaches: nothing switches at a threshold, so nothing pops.
       if (fp) {
-        const cut = this.fpStyle > 0.12 || this.cutsLens(sh, el, pose.cam);
-        const upMat = cut ? this.mats.shadowOnly : this.limbSaved[i];
+        const fade = this.fpStyle > 0.12 ? 1 : this.lensFade(sh, el, pose.cam);
+        let upMat: THREE.Material = this.limbSaved[i];
+        if (fade >= 0.995) upMat = this.mats.shadowOnly;
+        else if (fade > 0.005) {
+          upMat = this.fpArmMat[i];
+          this.fpArmMat[i].opacity = 1 - fade;
+        }
         if (this.upperArm[i].mesh.material !== upMat) this.upperArm[i].mesh.material = upMat;
       }
       // The forearm twists with the hand, so the sleeve and cuff stay square to the glove. It is
@@ -955,7 +983,10 @@ export class Rider {
       // leaves the bar (relaxed for a barspin or a crash, spread for a no-hander).
       const hand = this.hands[i];
       const ang = this.fingerAngles[i];
-      ang.set(this.gripAngles);
+      // The grip tightens under braking and whenever the body is working (a landing, a deep
+      // crouch): relaxed, the fingers lie a hair off the rubber; clenched, they bite into it.
+      const clench = Math.max(pull, this.squeeze);
+      hand.gripAngles(this.gripRadius + lerp(GRIP_LOOSE, GRIP_TIGHT, clench), ang);
       hand.leverAngles(this.leverY[i] + this.leverPullY[i] * pull, this.leverZ[i] + this.leverPullZ[i] * pull, ang);
       ang[CHAIN.thumb * 3] = hand.thumbGrip[0];
       ang[CHAIN.thumb * 3 + 1] = hand.thumbGrip[1];
@@ -991,23 +1022,27 @@ export class Rider {
   }
 
   /**
-   * True when the segment a -> b passes through the helmet camera's near plane inside the view
-   * (root space: the view looks along +Z from `cam`, give or take a few degrees).
+   * 0..1 how much of the segment a -> b shows cut open by the helmet camera's near plane: 0 while
+   * it stays behind the lens or crosses the lens plane outside the picture, rising smoothly to 1
+   * as the crossing point moves into the frame. (Root space: the view looks along +Z from `cam`,
+   * give or take a few degrees, so the frame's edges are taken generously.)
    */
-  private cutsLens(a: THREE.Vector3, b: THREE.Vector3, cam: THREE.Vector3): boolean {
+  private lensFade(a: THREE.Vector3, b: THREE.Vector3, cam: THREE.Vector3): number {
     const za = a.z - cam.z;
     const zb = b.z - cam.z;
-    if (zb <= FP_NEAR) return false;
-    const t = za >= FP_NEAR ? 0 : (FP_NEAR - za) / (zb - za);
+    // (Fading starts as the elbow's surface, not its centre, reaches the lens plane.)
+    const ahead = smoothstep(FP_NEAR - 0.045, FP_NEAR, zb);
+    if (ahead <= 0) return 0;
+    const t = za >= FP_NEAR ? 0 : (FP_NEAR - za) / Math.max(1e-4, zb - za);
     const x = Math.abs(a.x + (b.x - a.x) * t - cam.x);
     const y = a.y + (b.y - a.y) * t - (cam.y + 0.04);
-    return x < FP_NEAR * 1.72 + 0.03 && y < FP_NEAR * 0.75 + 0.03 && y > -(FP_NEAR * 1.25 + 0.03);
+    // Distance inside the nearest edge of the frame, at the lens plane (metres; negative = outside).
+    const inside = Math.min(FP_NEAR * 1.72 - x, FP_NEAR * 0.75 - y, y + FP_NEAR * 1.25);
+    return ahead * smoothstep(-0.09, -0.03, inside);
   }
 
   private setGripRadius(r: number): void {
-    if (Math.abs(r - this.gripRadius) < 1e-5) return;
     this.gripRadius = r;
-    this.hands[0].gripAngles(r, this.gripAngles);
   }
 
   private poseSegment(seg: Segment, a: THREE.Vector3, b: THREE.Vector3, front: THREE.Vector3, restLen: number): void {
@@ -1021,6 +1056,10 @@ export class Rider {
 
 /** Near plane of the game camera (metres): limbs that cross it in view are cut open. */
 const FP_NEAR = 0.1;
+
+// Finger clearance off the grip rubber: relaxed, and clenched (negative = pressed into it).
+const GRIP_LOOSE = 0.0006;
+const GRIP_TIGHT = -0.0024;
 
 // Brake-blade pad relative to the grip centre when the rig does not supply it (metres).
 const LEVER_INBOARD = 0.04;
@@ -1079,8 +1118,8 @@ const POSE_TUCK: Dir[] = [
 const POSE_REST: Dir[] = [
   [0.04, 1, 0],
   [0.12, 1, 0.02],
-  [0.86, 0.5, -0.1],
-  [0.25, 0.95, -0.04],
+  [0.93, 0.26, -0.08],
+  [0.6, 0.8, -0.03],
   [-0.72, -0.66, -0.09],
   [-0.3, -0.95, -0.03],
   [0.28, -0.95, -0.05],

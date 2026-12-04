@@ -14,6 +14,12 @@ export const PEDAL_HALF_Z = 0.054;
 export const PEDAL_TOP_Y = 0.009;
 
 const CHAIN_LIGHT = '#737982';
+/** Chain section: the drive side is -X, which is the section's -side. */
+const CHAIN_SEC: Array<[number, number]> = [
+  [-1, -1],
+  [1, 0],
+  [-1, 1],
+];
 
 /** Tangent points of the belt line over (side = 1) or under (-1) two circles in the bike plane. */
 function tangent(c1: THREE.Vector3, r1: number, c2: THREE.Vector3, r2: number, side: number): [THREE.Vector3, THREE.Vector3] {
@@ -42,20 +48,27 @@ function angOf(c: THREE.Vector3, p: THREE.Vector3): number {
   return Math.atan2(p.z - c.z, p.y - c.y);
 }
 
-/** A run of chain as a unit-length mesh along +Y (BikeModel stretches and aims it every frame). */
-function chainRun(ctx: BuildCtx, restLen: number): THREE.Mesh {
+/** Chain pitch: a little coarser than a real half-inch chain, so links read from the garage camera. */
+export const CHAIN_PITCH = 0.0159;
+
+/**
+ * A run of chain along +Y. Hero: `links` links, one unit long each, every link the same shape (a
+ * tall light pin end waisting to a dark plate), so sliding the run by any whole link looks
+ * identical: poseRear() moves it by the fraction of a link the cranks have turned. Standard: a
+ * plain unit-length strip.
+ */
+function chainRun(ctx: BuildCtx, links: number): THREE.Mesh {
   const b = new GeoBuilder();
-  if (ctx.hero) {
-    // Alternating outer and inner links: wide-tall, narrow-low.
-    const links = Math.max(8, Math.round(restLen / 0.0127));
+  if (links > 0) {
     const nodes: PipeNode[] = [];
     const cols: ColorArg[] = [];
-    for (let i = 0; i <= links; i++) {
-      const outer = i % 2 === 0;
-      nodes.push(N(v3(0, i / links, 0), outer ? 0.0042 : 0.0026, outer ? 0.0047 : 0.003));
-      cols.push(i % 2 === 0 ? CHAIN : CHAIN_LIGHT);
+    for (let i = 0; i < links; i++) {
+      nodes.push(N(v3(0, i, 0), 0.0044, 0.0052), N(v3(0, i + 0.5, 0), 0.003, 0.0034));
+      cols.push(CHAIN_LIGHT, CHAIN);
     }
-    b.pipe(nodes, SEC_BOX, cols, { capStart: false, capEnd: false });
+    nodes.push(N(v3(0, links, 0), 0.0044, 0.0052));
+    // Three-sided: a flat face outward (the side plates) and a ridge toward the frame.
+    b.pipe(nodes, CHAIN_SEC, cols, { capStart: false, capEnd: false });
   } else {
     b.pipe([N(v3(0, 0, 0), 0.0036, 0.0042), N(v3(0, 1, 0), 0.0036, 0.0042)], SEC_BOX, CHAIN, { capStart: false, capEnd: false });
   }
@@ -77,13 +90,25 @@ export interface DriveOut {
   chainRingBottom: THREE.Vector3;
   chainCogTop: THREE.Vector3;
   chainPulley: THREE.Vector3;
+  /** Links in each run (0 = plain strip), and the chain's pitch-line radius on the ring. */
+  chainLinksTop: number;
+  chainLinksBottom: number;
+  chainRingR: number;
+  /** Derailleur cage: pivots about the guide pulley as the chain grows and shrinks. */
+  cage: THREE.Group | null;
+  cagePivot: THREE.Vector3;
+  /** Change of the lower run's length per radian of cage swing. */
+  cageGain: number;
+  /** High-pivot idler pulley and how fast it turns relative to the cranks. */
+  idler: THREE.Group | null;
+  idlerRatio: number;
 }
 
 /**
  * Cranks, chainring, pedals, chain, derailleur, chain guide, rear caliper. Static parts go into
  * the frame (`frame`, chassis space) or the swingarm (`arm`, pivot space).
  */
-export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THREE.Group, frame: PartSet, arm: PartSet): DriveOut {
+export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THREE.Group, swingarmGroup: THREE.Group, frame: PartSet, arm: PartSet): DriveOut {
   const d = ctx.d;
   const hero = ctx.hero;
   const cx = g.chainX;
@@ -117,7 +142,7 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
       }
     }
     // Chainring: toothed ring on a four-arm spider.
-    const teeth = hero ? Math.round((Math.PI * 2 * ringR) / 0.0127) : 0;
+    const teeth = hero ? Math.round((Math.PI * 2 * ringR) / CHAIN_PITCH) : 0;
     const rIn = ringR - 0.016;
     const xa = cx - 0.002;
     const xb = cx + 0.002;
@@ -145,7 +170,7 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
           [ringR + 0.002, xa],
           [rIn, xa],
         ],
-        14,
+        12,
         ringCol,
         v3(),
         'x',
@@ -178,6 +203,13 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
     const hx = PEDAL_HALF_X;
     const hz = PEDAL_HALF_Z;
     const body = ctx.accent;
+    if (!hero) {
+      // Standard model: a plain platform.
+      set.metal.box(0, 0, 0, hx * 2, 0.013, hz * 2, body);
+      set.metal.rod(v3(-side * hx, 0, 0), v3(-side * (hx + 0.009), 0, 0), 0.0058, 4, STEEL);
+      finish(ctx, set, grp);
+      return grp;
+    }
     // A frame with windows: leading and trailing bars, two rails, the axle housing through the middle.
     const bar = 0.0135;
     for (const z of [-1, 1]) {
@@ -240,6 +272,9 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
   const pulR = 0.0185;
   const idlerC = hp ? g.pivot.clone().add(v3(0, 0.014, 0.004)) : null;
   const idlerR = 0.0295;
+  let idler: THREE.Group | null = null;
+  let cage: THREE.Group | null = null;
+  let cageGain = 0;
 
   let chainRingTop: THREE.Vector3;
   let chainCogTop: THREE.Vector3;
@@ -249,22 +284,42 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
     const [i2, c2] = tangent(idlerC, idlerR, cogC, cogRR, 1);
     frame.metal.pipe([N(r1.setX(cx), 0.0036, 0.004), N(i1.setX(cx), 0.0036, 0.004)], SEC_BOX, CHAIN, { capStart: false, capEnd: false });
     frame.metal.pipe(arcNodes(idlerC, idlerR, angOf(idlerC, i1), angOf(idlerC, i2), 3, cx), SEC_BOX, CHAIN, { capStart: false, capEnd: false });
-    // The idler itself, on its own bolt.
-    frame.metal.lathe(
-      [
-        [0.008, cx + 0.003],
-        [idlerR - 0.004, cx + 0.003],
-        [idlerR - 0.004, cx - 0.003],
-        [0.008, cx - 0.003],
-      ],
-      hero ? 12 : 8,
-      ctx.accent,
-      idlerC,
-      'x',
-      { closed: true }
-    );
-    capX(frame.metal, idlerC, cx - 0.003, cx - 0.008, 0.0075, 6, STEEL);
-    capX(frame.metal, idlerC, cx + 0.003, -0.03, 0.009, 6, DARK);
+    // The idler turns with the chain: a toothed ring on five spokes, in its own group. On the
+    // standard model it is part of the frame and does not turn (one draw call fewer per rider).
+    if (hero) {
+      idler = new THREE.Group();
+      idler.position.copy(idlerC);
+    }
+    {
+      const set = hero ? new PartSet() : frame;
+      const o = hero ? v3() : idlerC;
+      const segs = hero ? 14 : 8;
+      set.metal.lathe(
+        [
+          [idlerR - 0.0105, cx + 0.003],
+          [idlerR - 0.003, cx + 0.003],
+          [idlerR - 0.003, cx - 0.003],
+          [idlerR - 0.0105, cx - 0.003],
+        ],
+        segs,
+        ctx.accent,
+        o,
+        'x',
+        { closed: true, radius: hero ? (seg, r) => (r > idlerR - 0.005 && seg % 2 === 0 ? r + 0.0035 : r) : undefined }
+      );
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2;
+        const rm = (idlerR - 0.0105 + 0.007) / 2;
+        set.metal.box(cx, o.y + Math.cos(a) * rm, o.z + Math.sin(a) * rm, 0.0045, idlerR - 0.016, 0.006, ctx.accent, a, 0, 0);
+      }
+      set.metal.rod(v3(cx - 0.0045, o.y, o.z), v3(cx + 0.0045, o.y, o.z), 0.0085, hero ? 8 : 6, DARK);
+      if (idler) {
+        finish(ctx, set, idler);
+        chassis.add(idler);
+      }
+    }
+    capX(frame.metal, idlerC, cx - 0.0045, cx - 0.0085, 0.006, 6, STEEL);
+    capX(frame.metal, idlerC, cx + 0.0045, -0.03, 0.009, 6, DARK);
     chainRingTop = i2.setX(cx);
     chainCogTop = c2.setX(cx);
     // Chain around the front of the ring, from the bottom run up to where it leaves for the idler.
@@ -308,15 +363,32 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
     const gC = L(guideC);
     const tC = L(tensC);
     const cC = L(cogC);
-    const nodes: PipeNode[] = [];
     // Angles run from straight up (0) toward the front (+): down is +-PI, the back is -PI/2.
     let aT0 = angOf(tensC, tb);
     if (aT0 > 0) aT0 -= Math.PI * 2;
-    nodes.push(...arcNodes(tC, pulR, aT0, -Math.PI * 0.12, hero ? 4 : 2, cx));
-    nodes.push(...arcNodes(gC, pulR, Math.PI * 0.66, Math.PI * 0.04, hero ? 3 : 1, cx));
+    // The cage and what it carries are modelled about the guide pulley, where the cage pivots.
+    // On the standard model the cage is part of the swingarm and does not swing.
+    if (hero) {
+      cage = new THREE.Group();
+      cage.position.copy(gC);
+    }
+    const cg = hero ? new PartSet() : arm;
+    const o = hero ? v3() : gC;
+    const tRel = hero ? tC.clone().sub(gC) : tC;
+    const lower: PipeNode[] = [];
+    lower.push(...arcNodes(tRel, pulR, aT0, -Math.PI * 0.12, hero ? 4 : 2, cx));
+    lower.push(...arcNodes(o, pulR, Math.PI * 0.66, Math.PI * 0.04, hero ? 3 : 1, cx));
+    cg.metal.pipe(lower, SEC_BOX, CHAIN, { capStart: false, capEnd: false });
     const aC1 = angOf(cogC, chainCogTop) + Math.PI * 2;
-    nodes.push(...arcNodes(cC, cogRR, Math.PI * 0.9, aC1, hero ? 7 : 4, cx));
-    arm.metal.pipe(nodes, SEC_BOX, CHAIN, { capStart: false, capEnd: false });
+    const wrap: PipeNode[] = [N(v3(cx, gC.y + Math.cos(Math.PI * 0.04) * pulR, gC.z + Math.sin(Math.PI * 0.04) * pulR), 0.0036, 0.004)];
+    wrap.push(...arcNodes(cC, cogRR, Math.PI * 0.9, aC1, hero ? 7 : 4, cx));
+    arm.metal.pipe(wrap, SEC_BOX, CHAIN, { capStart: false, capEnd: false });
+    // How much the lower run shortens per radian the cage swings forward (see poseRear).
+    {
+      const run = rb.clone().sub(tb).setX(0).normalize();
+      const rel = tb.clone().sub(guideC).setX(0);
+      cageGain = hero ? -(run.y * -rel.z + run.z * rel.y) : 0;
+    }
 
     // ---- Derailleur ---------------------------------------------------------------------------------
     const hangerPt = L(axle).add(v3(-(dropX + 0.012), -0.03, -0.006));
@@ -324,18 +396,18 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
     arm.metal.rod(v3(hangerPt.x - 0.012, hangerPt.y, hangerPt.z), v3(hangerPt.x + 0.008, hangerPt.y, hangerPt.z), 0.013, hero ? 8 : 6, DARK);
     arm.metal.pipe(hero ? [N(hangerPt, 0.008, 0.013), N(hangerPt.clone().lerp(knuckle, 0.55).add(v3(-0.004, 0, 0.004)), 0.009, 0.0125), N(knuckle, 0.0085, 0.012)] : [N(hangerPt, 0.009, 0.013), N(knuckle, 0.009, 0.012)], hero ? secOct(0.55) : SEC_BOX, '#2b2f35');
     capX(arm.metal, knuckle, cx - 0.012, cx - 0.034, 0.0145, hero ? 8 : 6, DARK);
-    // Cage: plates either side of the pulleys.
-    const cage = hullOutline(
+    // Cage: plates either side of the pulleys, the pulleys themselves and their bolts.
+    const plate = hullOutline(
       [
-        [gC.z, gC.y, 0.0115],
-        [tC.z, tC.y, 0.013],
+        [o.z, o.y, 0.0115],
+        [tRel.z, tRel.y, 0.013],
       ],
       hero ? 7 : 4
     );
-    sidePlate(arm.metal, cage, v3(), cx - 0.0065, cx - 0.009, DARK);
-    if (hero) sidePlate(arm.metal, cage, v3(), cx + 0.0065, cx + 0.009, DARK);
-    for (const c of [gC, tC]) {
-      arm.metal.lathe(
+    sidePlate(cg.metal, plate, v3(), cx - 0.0065, cx - 0.009, DARK);
+    if (hero) sidePlate(cg.metal, plate, v3(), cx + 0.0065, cx + 0.009, DARK);
+    for (const c of [o, tRel]) {
+      cg.metal.lathe(
         [
           [0.005, cx + 0.0028],
           [pulR - 0.003, cx + 0.0028],
@@ -346,9 +418,13 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
         ctx.accent,
         c,
         'x',
-        { closed: true }
+        { closed: true, radius: hero ? (seg, r) => (r > 0.01 && seg % 2 === 0 ? r + 0.0022 : r) : undefined }
       );
-      if (hero) capX(arm.metal, c, cx - 0.009, cx - 0.0125, 0.0045, 5, STEEL);
+      if (hero) capX(cg.metal, c, cx - 0.009, cx - 0.0125, 0.0045, 5, STEEL);
+    }
+    if (cage) {
+      finish(ctx, cg, cage);
+      swingarmGroup.add(cage);
     }
     if (hero) {
       // Shift cable: out of the chainstay end, a loop into the derailleur.
@@ -358,10 +434,11 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
     }
   }
 
-  const topLen = chainRingTop.distanceTo(chainCogTop);
-  const botLen = chainRingBottom.distanceTo(chainPulley);
-  const chainTop = chainRun(ctx, topLen);
-  const chainBottom = chainRun(ctx, botLen);
+  // One spare link on each run, so the run always reaches both sprockets as it slides.
+  const linksTop = hero ? Math.max(6, Math.round(chainRingTop.distanceTo(chainCogTop) / CHAIN_PITCH)) + 1 : 0;
+  const linksBottom = hero ? Math.max(6, Math.round(chainRingBottom.distanceTo(chainPulley) / CHAIN_PITCH)) + 1 : 0;
+  const chainTop = chainRun(ctx, linksTop);
+  const chainBottom = chainRun(ctx, linksBottom);
   chassis.add(chainTop, chainBottom);
 
   // ---- Chain guide + bash guard (gravity bikes) -------------------------------------------------------
@@ -446,5 +523,23 @@ export function buildDrivetrain(ctx: BuildCtx, g: Geom, paint: Paint, chassis: T
       );
     }
   }
-  return { crank, pedalL, pedalR, chainTop, chainBottom, chainRingTop, chainRingBottom, chainCogTop, chainPulley };
+  return {
+    crank,
+    pedalL,
+    pedalR,
+    chainTop,
+    chainBottom,
+    chainRingTop,
+    chainRingBottom,
+    chainCogTop,
+    chainPulley,
+    chainLinksTop: linksTop,
+    chainLinksBottom: linksBottom,
+    chainRingR: rr,
+    cage,
+    cagePivot: guideC.clone().setX(0),
+    cageGain,
+    idler,
+    idlerRatio: rr / idlerR,
+  };
 }

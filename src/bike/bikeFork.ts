@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { BuildCtx, DARK, DARKER, GOLD, PartSet, STEEL, finish } from './bikeKit';
-import { CUP, Geom } from './bikeGeom';
+import { CUP, Geom, headPorts } from './bikeGeom';
+import { FlexHoses, Strand, buildFlexHoses } from './bikeHose';
 import { Paint } from './bikePaint';
-import { N, sidePlate } from './bikeFrame';
+import { N, sidePlate, sweep } from './bikeFrame';
 import { ColorArg, GeoBuilder, PipeNode, SEC_BOX, hullOutline, secOct, secRound, v3 } from './geo';
 
 const XA = v3(1, 0, 0);
@@ -62,6 +63,7 @@ export interface SteerOut {
   barGroup: THREE.Group;
   leverL: THREE.Group;
   leverR: THREE.Group;
+  hoses: FlexHoses | null;
   /** Chassis-space contact points at zero steer. */
   gripL: THREE.Vector3;
   gripR: THREE.Vector3;
@@ -106,7 +108,7 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
   const crownAt = (yc: number, hh: number, top: boolean): void => {
     const zc = legZ * 0.45;
     const nodes: PipeNode[] = [];
-    const xs = [-(sx + st + 0.007), -sx, -sx * 0.5, 0, sx * 0.5, sx, sx + st + 0.007];
+    const xs = hero ? [-(sx + st + 0.007), -sx, -sx * 0.5, 0, sx * 0.5, sx, sx + st + 0.007] : [-(sx + st + 0.007), -sx, 0, sx, sx + st + 0.007];
     for (const x of xs) {
       const ax = Math.abs(x);
       const atLeg = ax > sx * 0.75;
@@ -192,6 +194,8 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     }
     const sh = 0.04;
     const yMid = y1 + sh / 2;
+    // Machined stem: the top flat and its chamfers are cut bright, the sides stay anodised black.
+    const machined = hero ? (_seg: number, facet: number): string | null => (facet === 2 ? '#626a76' : facet === 1 || facet === 3 ? '#474d57' : null) : undefined;
     const zBar = d.stemLen;
     // Steerer clamp
     upper.metal.pipe([N(v3(0, y1, 0), 0.0205, 0.0215), N(v3(0, y1 + sh, 0), 0.0205, 0.0215)], secOct(0.6), DARK);
@@ -200,10 +204,10 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
       [N(v3(0, yMid, 0.008), 0.0165, 0.0185), N(v3(0, yMid, zBar * 0.5), 0.0135, 0.0155), N(v3(0, yMid, zBar - 0.012), 0.0175, 0.0195)],
       secOct(0.55),
       DARK,
-      { capStart: false, capEnd: false }
+      { capStart: false, capEnd: false, facetColor: machined }
     );
     // Bar clamp + faceplate
-    upper.metal.pipe([N(v3(0, yMid, zBar - 0.014), 0.026, 0.024), N(v3(0, yMid, zBar + 0.006), 0.026, 0.024)], secOct(0.55), DARK);
+    upper.metal.pipe([N(v3(0, yMid, zBar - 0.014), 0.026, 0.024), N(v3(0, yMid, zBar + 0.006), 0.026, 0.024)], secOct(0.55), DARK, { facetColor: machined });
     upper.metal.pipe([N(v3(0, yMid, zBar + 0.007), 0.0255, 0.0235), N(v3(0, yMid, zBar + 0.021), 0.023, 0.02)], secOct(0.5), '#2c2f35');
     if (hero) {
       for (const bx of [-0.0165, 0.0165]) {
@@ -211,8 +215,9 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
           upper.metal.rod(v3(bx, yMid + by, zBar + 0.018), v3(bx, yMid + by, zBar + 0.0245), 0.0036, 6, STEEL);
         }
       }
-      // Steerer pinch bolts
-      for (const by of [-0.011, 0.011]) upper.metal.rod(v3(-0.012, yMid + by, -0.0245), v3(0.012, yMid + by, -0.0245), 0.0033, 5, STEEL);
+      // Steerer clamp, facing the rider: the slot and its two pinch bolts.
+      upper.metal.box(0, yMid, -0.0218, 0.0026, sh - 0.004, 0.0012, DARKER);
+      for (const by of [-0.011, 0.011]) upper.metal.rod(v3(-0.0135, yMid + by, -0.0245), v3(0.0135, yMid + by, -0.0245), 0.0038, 6, STEEL);
     }
     if (hero) {
       // The house mark on top of the bar clamp: it is in the rider's view for the whole ride.
@@ -220,7 +225,12 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     }
     // Top cap + bolt
     upper.metal.pipe([N(v3(0, y1 + sh, 0), 0.017, 0.017), N(v3(0, y1 + sh + 0.005, 0), 0.0145, 0.0145)], secRound(hero ? 10 : 6), ctx.accent, { capStart: false });
-    if (hero) upper.metal.rod(v3(0, y1 + sh + 0.005, 0), v3(0, y1 + sh + 0.0075, 0), 0.0045, 6, STEEL);
+    if (hero) {
+      upper.metal.rod(v3(0, y1 + sh + 0.005, 0), v3(0, y1 + sh + 0.0075, 0), 0.0045, 6, STEEL);
+      // Cap mark: the three bars again, small, on the rider's side of the bolt.
+      const ink = ctx.accent.getHSL({ h: 0, s: 0, l: 0 }).l > 0.55 ? DARKER : '#f4f3ee';
+      paint.mark(upper.metal, v3(-0.0066, y1 + sh + 0.005, -0.0108), XA, ZA, YA, 0.0036, ink);
+    }
     clampPt.set(0, yMid, zBar);
     yStemTop = y1 + sh;
   }
@@ -255,6 +265,16 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
   const barSec = secRound(barSides);
   const barCol = '#49505a';
   const out: Partial<SteerOut> = {};
+  // Lines that end on the frame are flexible (see bikeHose.ts): they drop from the lever, pass in
+  // front of the stem and round the side of the head tube to a port on the down tube.
+  const strands: Strand[] = [];
+  const ports = headPorts(g, d);
+  const toTilt = (p: THREE.Vector3): THREE.Vector3 => p.clone().sub(g.crown).applyAxisAngle(XA, g.rake);
+  const portPath = (portChassis: THREE.Vector3, out: number): THREE.Vector3[] => {
+    const P = toTilt(portChassis);
+    const ps = Math.sign(P.x) || 1;
+    return [v3(ps * (0.062 + out), P.y + 0.05, 0.045), v3(ps * (Math.abs(P.x) + 0.014 + out * 0.5), P.y + 0.008, P.z + 0.04), P];
+  };
 
   // Clamp bulge (one piece across the stem)
   bar.metal.pipe([N(v3(-0.06, 0, 0), 0.0125, 0.0125), N(v3(-0.04, 0, 0), 0.0175, 0.0175), N(v3(0.04, 0, 0), 0.0175, 0.0175), N(v3(0.06, 0, 0), 0.0125, 0.0125)], barSec, barCol, { capStart: false, capEnd: false });
@@ -318,7 +338,7 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     bar.metal.pipe(hero ? [N(mc0, 0.0085, 0.0085), N(mc0.clone().lerp(mc1, 0.25), 0.0105, 0.0105), N(mc1, 0.0095, 0.0095)] : [N(mc0, 0.0095, 0.0095), N(mc1, 0.0095, 0.0095)], hero ? secOct(0.5) : SEC_BOX, lvB >= 2 ? '#353a42' : DARK);
     if (hero) {
       const lid = mc0.clone().lerp(mc1, 0.5).add(v3(0, 0.0105, 0));
-      bar.metal.pipe([N(lid.clone().addScaledVector(dir, 0.014), 0.0015, 0.0075), N(lid.clone().addScaledVector(dir, -0.014), 0.0015, 0.0075)], SEC_BOX, lvB >= 3 ? ctx.accent : '#3a3e45');
+      bar.metal.pipe([N(lid.clone().addScaledVector(dir, 0.014), 0.0015, 0.0075), N(lid.clone().addScaledVector(dir, -0.014), 0.0015, 0.0075)], SEC_BOX, lvB >= 3 ? ctx.accent : '#727985', { hint: YA });
       // Pivot pin
       bar.metal.rod(pivot.clone().add(v3(0, -0.009, 0)), pivot.clone().add(v3(0, 0.009, 0)), 0.0038, 6, STEEL);
     }
@@ -328,20 +348,17 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     const lb = new PartSet();
     const lp = (alongOut: number, fwd: number, up: number): THREE.Vector3 => v3().addScaledVector(dir, alongOut).add(v3(0, up, fwd));
     const padL = pad.clone().sub(pivot);
-    const bladeCol = lvB >= 3 ? new THREE.Color(DARK) : new THREE.Color(STEEL);
-    lb.metal.pipe(
-      [
-        N(lp(-0.005, 0.001, 0), 0.0034, 0.0046),
-        N(lp(0.012, 0.0125, -0.002), 0.003, 0.0042),
-        N(padL.clone().addScaledVector(dir, -0.03).add(v3(0, 0.001, -0.0035)), 0.0026, 0.0042),
-        N(padL.clone().add(v3(0, 0, -0.003)), 0.0026, 0.0052),
-        N(lp(0.08, padL.z + 0.001, padL.y - 0.001), 0.0026, 0.0052),
-        N(lp(0.087, padL.z + 0.006, padL.y - 0.001), 0.0024, 0.0044),
-      ],
-      hero ? secOct(0.5) : SEC_BOX,
-      bladeCol,
-      { hint: ZA }
-    );
+    const bladeCol = lvB >= 3 ? new THREE.Color(DARK) : new THREE.Color('#c9ced6');
+    // A one-finger blade: out from the pivot, a long shallow curve under the finger, a hooked tip.
+    const bladeCtrl = [
+      N(lp(-0.005, 0.001, 0), 0.0034, 0.0046),
+      N(lp(0.012, 0.0125, -0.002), 0.003, 0.0042),
+      N(padL.clone().addScaledVector(dir, -0.03).add(v3(0, 0.001, -0.0045)), 0.0026, 0.0044),
+      N(padL.clone().add(v3(0, 0, -0.003)), 0.0026, 0.0054),
+      N(lp(0.08, padL.z + 0.0015, padL.y - 0.001), 0.0026, 0.0054),
+      N(lp(0.087, padL.z + 0.0065, padL.y - 0.001), 0.0024, 0.0044),
+    ];
+    lb.metal.pipe(hero ? sweep(bladeCtrl, 9) : bladeCtrl, hero ? secOct(0.5) : SEC_BOX, bladeCol, { hint: ZA });
     if (hero) {
       // Reach-adjust knob on the knuckle.
       lb.metal.rod(lp(0.01, 0.012, 0.006), lp(0.01, 0.012, 0.012), 0.004, 5, lvB >= 2 ? ctx.accent : DARKER);
@@ -357,16 +374,16 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
       bar.metal.pipe([N(c.clone().addScaledVector(dir, -0.017), 0.0085, 0.013), N(c.clone().addScaledVector(dir, 0.017), 0.0085, 0.013)], secOct(0.55), DARKER, { hint: YA });
       // Two thumb paddles reaching back toward the grip's inner end.
       const p0 = c.clone().addScaledVector(dir, 0.012).add(v3(0, -0.004, -0.008));
-      bar.metal.pipe([N(p0, 0.0022, 0.006), N(p0.clone().addScaledVector(dir, 0.026).add(v3(0, -0.002, -0.014)), 0.0022, 0.0075)], SEC_BOX, '#3a3e45', { hint: YA });
+      bar.matte.pipe([N(p0, 0.0022, 0.006), N(p0.clone().addScaledVector(dir, 0.026).add(v3(0, -0.002, -0.014)), 0.0022, 0.0075)], SEC_BOX, '#3a3e45', { hint: YA });
       if (hero) {
         const p1 = c.clone().addScaledVector(dir, 0.01).add(v3(0, -0.004, 0.012));
-        bar.metal.pipe([N(p1, 0.0022, 0.005), N(p1.clone().addScaledVector(dir, 0.02).add(v3(0, -0.001, 0.01)), 0.0022, 0.006)], SEC_BOX, '#3a3e45', { hint: YA });
+        bar.matte.pipe([N(p1, 0.0022, 0.005), N(p1.clone().addScaledVector(dir, 0.02).add(v3(0, -0.001, 0.01)), 0.0022, 0.006)], SEC_BOX, '#3a3e45', { hint: YA });
       }
     } else if (hasRemote) {
       const c = at(-0.116, 0.004, -0.02);
       bar.metal.pipe([N(c.clone().addScaledVector(dir, -0.012), 0.0065, 0.009), N(c.clone().addScaledVector(dir, 0.012), 0.0065, 0.009)], secOct(0.55), DARKER, { hint: YA });
       const p0 = c.clone().addScaledVector(dir, 0.008).add(v3(0, -0.004, -0.006));
-      bar.metal.pipe([N(p0, 0.0022, 0.006), N(p0.clone().addScaledVector(dir, 0.028).add(v3(0, -0.003, -0.015)), 0.0022, 0.008)], SEC_BOX, ctx.accent, { hint: YA });
+      bar.matte.pipe([N(p0, 0.0022, 0.006), N(p0.clone().addScaledVector(dir, 0.028).add(v3(0, -0.003, -0.015)), 0.0022, 0.008)], SEC_BOX, DARKER, { hint: YA });
     }
 
     // ---- Hoses and cables (hero): clean arcs from the controls -----------------------------------------
@@ -375,13 +392,13 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     if (hero) {
       const hoseCol = DARKER;
       const start = mc1.clone().addScaledVector(dir, -0.003);
-      const port = fromSpin(v3(s * 0.011, yHT + 0.006, 0.027)); // into the headset cover, under the stem
-      const portIn = fromSpin(v3(s * 0.013, yHT + 0.02, 0.05));
       // Each line drops off the lever along the bar's blind side (forward and down, on the rider's
       // sight line through the bar), runs inboard there, then heads for the frame or the fork.
       const dip = start.clone().add(v3(-s * 0.028, -0.024, 0.014));
       const run = v3(s * 0.1, rise * 0.35 - 0.05, 0.052);
       const near = v3(s * 0.045, -0.058, 0.05);
+      // Lines bound for the frame hang in one arc from the lever to the side of the head tube.
+      const drop = v3(s * 0.135, rise * 0.3 - 0.07, 0.05);
       if (s > 0) {
         // Front brake: down in front of the crown, then straight down the steering axis so the
         // lower-leg hose can slide along it as the fork compresses.
@@ -396,19 +413,13 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
           16
         );
       } else {
-        // Rear brake: tucks into the headset under the stem.
-        hose(bar.metal, [start, dip, run, near, portIn, port], 0.0023, 4, hoseCol, 12);
+        // Rear brake: crosses in front of the head tube to a port on the other side of the frame.
+        strands.push({ path: [start, dip, drop].map(toSpin).concat(portPath(ports.rearBrake, 0)), radius: 0.0023, color: hoseCol });
       }
       if (hasShifter || hasRemote) {
         const c = at(-0.136, 0.006, -0.022);
-        hose(
-          bar.metal,
-          [c, c.clone().add(v3(-s * 0.03, -0.014, 0.022)), run.clone().add(v3(-s * 0.012, -0.012, -0.012)), near.clone().add(v3(s * 0.004, -0.01, -0.012)), portIn.clone().add(v3(s * 0.01, -0.004, -0.004)), port.clone().add(v3(s * 0.008, 0, 0))],
-          0.0018,
-          3,
-          hoseCol,
-          12
-        );
+        const lead = [c, c.clone().add(v3(-s * 0.03, -0.014, 0.022)), drop.clone().add(v3(-s * 0.014, -0.012, -0.014))];
+        strands.push({ path: lead.map(toSpin).concat(portPath(hasShifter ? ports.shift : ports.dropper, 0.012)), radius: 0.0018, color: hoseCol });
       }
     }
 
@@ -428,6 +439,7 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
   }
   finish(ctx, upper, steerSpin);
   finish(ctx, bar, barGroup);
+  const hoses = buildFlexHoses(ctx, strands, steerTilt);
 
   // ---- Lowers ------------------------------------------------------------------------------------------
   const forkLower = new THREE.Group();
@@ -473,6 +485,7 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
       [0.32, 0.034, 0.018],
       [0, 0.036, 0.018],
     ];
+    if (!hero) prof.splice(3, 1);
     const all = prof.concat(
       prof
         .slice(0, -1)
@@ -498,7 +511,7 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     // Post mount bosses on the leg.
     const m0 = c.clone().addScaledVector(tan, 0.03);
     const m1 = c.clone().addScaledVector(tan, -0.03);
-    for (const m of [m0, m1]) lower.paint.pipe([N(v3(sx - 0.004, m.y, legZ - 0.006), 0.008, 0.008), N(v3(g.rotorXF + 0.02, m.y, m.z + 0.004), 0.007, 0.007)], secOct(0.5), forkCol, { hint: YA });
+    if (hero) for (const m of [m0, m1]) lower.paint.pipe([N(v3(sx - 0.004, m.y, legZ - 0.006), 0.008, 0.008), N(v3(g.rotorXF + 0.02, m.y, m.z + 0.004), 0.007, 0.007)], secOct(0.5), forkCol, { hint: YA });
     if (hero) {
       // Hose: up the back of the leg to the guide, then onto the steering-axis line.
       const lineX = sx - rTop - 0.0045;
@@ -522,6 +535,7 @@ export function buildSteering(ctx: BuildCtx, g: Geom, paint: Paint, chassis: THR
     barGroup,
     leverL,
     leverR,
+    hoses,
     gripL: out.gripL!,
     gripR: out.gripR!,
     gripAxisL: out.gripAxisL!,

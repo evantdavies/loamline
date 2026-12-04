@@ -23,9 +23,12 @@ export interface RiderKit {
   collar: THREE.Color;
   trouser: THREE.Color;
   trouserPanel: THREE.Color;
+  /** Knee-pad sleeve (knit) and its hard cap. */
   knee: THREE.Color;
+  padCap: THREE.Color;
   cuff: THREE.Color;
   sock: THREE.Color;
+  sockBand: THREE.Color;
   neck: THREE.Color;
   helmet: THREE.Color;
   helmetSecond: THREE.Color;
@@ -116,7 +119,8 @@ export function buildRiderKit(livery: LiveryConfig | string | undefined): RiderK
   const panel = dark ? hsl(P.h, tintS * 0.7, 0.46) : hsl(P.h, tintS, 0.235);
   const trouser = dark ? hsl(P.h, tintS * 0.6, 0.4) : hsl(P.h, tintS, 0.3);
   const trouserPanel = dark ? hsl(P.h, tintS * 0.6, 0.27) : hsl(P.h, tintS, 0.37);
-  const knee = dark ? hsl(P.h, tintS * 0.5, 0.2) : hsl(P.h, tintS * 0.8, 0.17);
+  const knee = hsl(P.h, tintS * 0.5, 0.125);
+  const padCap = hsl(P.h, tintS * 0.5, 0.27);
 
   const pick = (ground: THREE.Color, want: THREE.Color): THREE.Color => {
     if (contrast(ground, want) >= 0.2) return want;
@@ -129,7 +133,7 @@ export function buildRiderKit(livery: LiveryConfig | string | undefined): RiderK
 
   const helmet = fabric(primaryRaw, 0.1, 0.9, 1);
   const hl = luma(helmet);
-  const helmetSecond = hl > 0.42 ? hsl(P.h, tintS, 0.11) : new THREE.Color('#e9e6de');
+  const helmetSecond = hl > 0.42 ? hsl(P.h, tintS, 0.23) : new THREE.Color('#e9e6de');
   const helmetStripe = pick(helmet, accent);
   const trim = new THREE.Color('#15171b');
 
@@ -149,7 +153,10 @@ export function buildRiderKit(livery: LiveryConfig | string | undefined): RiderK
     trouserPanel,
     knee,
     cuff: ink.clone(),
-    sock: hsl(P.h, tintS * 0.5, dark ? 0.2 : 0.42),
+    padCap,
+    // Socks take the jersey colour: with shorts and dark pads between, they tie top to bottom.
+    sock: jersey.clone(),
+    sockBand: mark.clone(),
     neck: new THREE.Color('#16181c'),
     helmet,
     helmetSecond,

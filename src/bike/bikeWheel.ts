@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BRASS, BuildCtx, DARK, DARKER, PartSet, RUBBER, SILVER, STEEL, TREAD, finish } from './bikeKit';
+import { BuildCtx, DARK, DARKER, PartSet, SILVER, STEEL, finish } from './bikeKit';
+import { BikeKind } from './bikeDesign';
 import { clamp, num, v3 } from './geo';
 
 export interface WheelOpts {
@@ -11,23 +12,120 @@ export interface WheelOpts {
 }
 
 export interface WheelDims {
-  /** Outer radius of the tyre carcass (the knobs stand on this). */
+  /** Crown radius of the tyre carcass (the centre knobs stand on this). */
   carcassR: number;
-  rimOuterR: number;
+  /** Bead seat: where the tyre meets the rim. */
+  beadR: number;
   rimInnerR: number;
+  rimHalfW: number;
   tyreHalfW: number;
+  tyreH: number;
   knobH: number;
 }
 
-/** Sizes shared by the wheel builder and the parts that must clear it (fork arch, stays, fender). */
+// Rubber: knob tops are scuffed lighter than their walls, the casing sits between the two.
+const KNOB_TOP = '#4b4d55';
+const KNOB_WALL = '#232428';
+const CASING = '#303136';
+const SIDEWALL = '#3f4148';
+const SIDEWALL_BAND = '#5c5f68';
+const GUM = '#b08a58';
+const GUM_BAND = '#c9a878';
+
+/** Centre-knob height by tyre type (exaggerated a little so the tread reads at garage distance). */
+const KNOB_H: Record<BikeKind, number> = { trail_ht: 0.0058, trail_fs: 0.0062, dj: 0.0034, enduro: 0.0074, dh: 0.0088 };
+
+/** Sizes shared by the wheel builder and the parts that must clear it. */
 export function wheelDims(ctx: BuildCtx): WheelDims {
   const d = ctx.d;
   const wr = clamp(num(ctx.spec.wheelRadius, 0.36), 0.25, 0.42);
-  const knobH = (0.0062 + ctx.lvTires * 0.002) * d.knobScale;
-  const tyreH = d.tyreWidth * 0.9;
+  const knobH = KNOB_H[d.kind] * (1 + (ctx.lvTires - 1) * 0.14);
+  const tyreH = d.tyreWidth * 0.95;
   const carcassR = wr - knobH;
-  const rimOuterR = carcassR - tyreH + 0.007;
-  return { carcassR, rimOuterR, rimInnerR: rimOuterR - (d.kind === 'dh' || d.kind === 'dj' ? 0.021 : 0.024), tyreHalfW: d.tyreWidth / 2, knobH };
+  const beadR = carcassR - tyreH;
+  return { carcassR, beadR, rimInnerR: beadR - 0.027, rimHalfW: d.tyreWidth * 0.27, tyreHalfW: d.tyreWidth / 2, tyreH, knobH };
+}
+
+/** One tread block: a tapered lug standing on the casing. Lateral positions are fractions of the half-width. */
+interface Knob {
+  /** Angular centre and half-length, in row pitches. */
+  a: number;
+  da: number;
+  /** Footprint on the casing (lateral, signed) and the narrower top. */
+  b0: number;
+  b1: number;
+  t0: number;
+  t1: number;
+  /** Height as a multiple of the tyre's knob height. */
+  h: number;
+  /** How much shorter (along the tyre) the top is than the foot, 0..1. */
+  taper?: number;
+  /** Leading-edge drop, 0..1: the block rolls in on a ramp. */
+  ramp?: number;
+  /** Chevron: the b1 edge trails the b0 edge by this many pitches. */
+  skew?: number;
+}
+
+/** Mirror a knob to the other side of the tyre. */
+function mirror(k: Knob): Knob {
+  return { ...k, b0: -k.b0, b1: -k.b1, t0: -k.t0, t1: -k.t1 };
+}
+
+/**
+ * Tread designs: the knobs of one repeat (two rows) for each tyre type. Centre, transition and
+ * shoulder blocks differ in size, spacing and stagger, the way a real pattern does.
+ */
+function treadPattern(kind: BikeKind, hero: boolean, lv: number): Knob[] {
+  const out: Knob[] = [];
+  const pair = (k: Knob): void => {
+    out.push(k, mirror(k));
+  };
+  const sharp = lv >= 3 ? 0.06 : 0;
+  if (kind === 'dj') {
+    // Fast-rolling: a low continuous-looking centre of bars and squares, small tight shoulder blocks.
+    out.push({ a: 0, da: 0.34, b0: -0.24, b1: 0.24, t0: -0.2, t1: 0.2, h: 1, taper: 0.2, ramp: 0.3 });
+    pair({ a: 1, da: 0.3, b0: 0.2, b1: 0.5, t0: 0.24, t1: 0.46, h: 0.95, taper: 0.2 });
+    if (hero) pair({ a: 0, da: 0.26, b0: 0.36, b1: 0.6, t0: 0.4, t1: 0.57, h: 0.9, taper: 0.2 });
+    pair({ a: 0.5, da: 0.3, b0: 0.64, b1: 0.95, t0: 0.67, t1: 0.88, h: 1.3, taper: 0.2 });
+    pair({ a: 1.5, da: 0.3, b0: 0.64, b1: 0.95, t0: 0.67, t1: 0.88, h: 1.3, taper: 0.2 });
+    return out;
+  }
+  if (kind === 'dh') {
+    // Mud-shedding spikes: tall, well separated, with slab shoulder lugs on every row.
+    pair({ a: 0, da: 0.3, b0: 0.05, b1: 0.4, t0: 0.1, t1: 0.34, h: 1, taper: 0.3 + sharp, ramp: 0.2 });
+    pair({ a: 1, da: 0.27, b0: 0.3, b1: 0.62, t0: 0.35, t1: 0.57, h: 1, taper: 0.3 + sharp });
+    pair({ a: 0.5, da: 0.34, b0: 0.6, b1: 0.97, t0: 0.66, t1: 0.92, h: 1.25, taper: 0.22 });
+    pair({ a: 1.5, da: 0.3, b0: 0.66, b1: 0.97, t0: 0.72, t1: 0.96, h: 1.25, taper: 0.22 });
+    return out;
+  }
+  if (kind === 'enduro') {
+    // Two big ramped blocks, then a row of three; shoulder lugs alternate in and out.
+    pair({ a: 0, da: 0.36, b0: 0.04, b1: 0.4, t0: 0.08, t1: 0.35, h: 1, taper: 0.2 + sharp, ramp: 0.32, skew: 0.1 });
+    out.push({ a: 1, da: 0.26, b0: -0.15, b1: 0.15, t0: -0.11, t1: 0.11, h: 1, taper: 0.22 });
+    pair({ a: 1, da: 0.3, b0: 0.33, b1: 0.62, t0: 0.37, t1: 0.57, h: 1, taper: 0.22 });
+    pair({ a: 0.5, da: 0.38, b0: 0.58, b1: 0.97, t0: 0.63, t1: 0.9, h: 1.2, taper: 0.2 });
+    pair({ a: 1.5, da: 0.34, b0: 0.68, b1: 0.97, t0: 0.74, t1: 0.97, h: 1.2, taper: 0.2 });
+    return out;
+  }
+  // Trail: a close chevron pair, then a wider transition pair; shoulder lugs alternate long and short.
+  pair({ a: 0, da: 0.35, b0: 0.05, b1: 0.36, t0: 0.08, t1: 0.32, h: 1, taper: 0.2 + sharp, ramp: 0.36, skew: 0.14 });
+  pair({ a: 1, da: 0.27, b0: 0.3, b1: 0.58, t0: 0.34, t1: 0.54, h: 0.94, taper: 0.22 });
+  pair({ a: 0.5, da: 0.37, b0: 0.6, b1: 0.97, t0: 0.65, t1: 0.9, h: 1.18, taper: 0.2 });
+  pair({ a: 1.5, da: 0.26, b0: 0.66, b1: 0.97, t0: 0.71, t1: 0.94, h: 1.12, taper: 0.2 });
+  return out;
+}
+
+/** The same tread boiled down for the standard model: one centre block and one shoulder lug a side per row. */
+function treadPatternStandard(kind: BikeKind): Knob[] {
+  const out: Knob[] = [];
+  const wide = kind === 'dj' ? 0.28 : 0.42;
+  out.push({ a: 0, da: 0.34, b0: -wide, b1: wide, t0: -wide + 0.05, t1: wide - 0.05, h: 1, taper: 0.2, ramp: 0.3 });
+  out.push({ a: 1, da: 0.28, b0: -wide * 0.55, b1: wide * 0.55, t0: -wide * 0.45, t1: wide * 0.45, h: 1, taper: 0.2 });
+  for (const s of [-1, 1]) {
+    out.push({ a: 0.5, da: 0.36, b0: s * 0.58, b1: s * 0.97, t0: s * 0.64, t1: s * 0.92, h: 1.2, taper: 0.2 });
+    out.push({ a: 1.5, da: 0.3, b0: s * 0.64, b1: s * 0.97, t0: s * 0.7, t1: s * 0.95, h: 1.2, taper: 0.2 });
+  }
+  return out;
 }
 
 /**
@@ -43,163 +141,161 @@ export function buildWheel(ctx: BuildCtx, opts: WheelOpts): THREE.Group {
   const lv = ctx.lvTires;
   const hw = dim.tyreHalfW;
   const Rc = dim.carcassR;
-  const H = d.tyreWidth * 0.9;
-  const rows = hero ? d.knobs : Math.max(18, Math.round(d.knobs * 0.72));
+  const Rb = dim.beadR;
+  const H = dim.tyreH;
+  // Rows of knobs round the tyre: always even, so the two-row pattern closes on itself.
+  const rows = 2 * Math.round((hero ? d.knobs : Math.max(18, d.knobs * 0.64)) / 2);
   const pitch = (Math.PI * 2) / rows;
+  const rw = dim.rimHalfW;
 
-  // ---- Tyre carcass: one flat facet per knob row --------------------------------------------
-  const sidewall = new THREE.Color(lv >= 3 ? '#2e2f34' : RUBBER);
-  const tread = new THREE.Color(TREAD);
-  const patch = ctx.accent;
-  const profile: Array<[number, number]> = hero
+  // ---- Tyre casing: a round section with a real sidewall, one flat facet per knob row -----------
+  // Half profile from the bead over the shoulder to the crown: [radius, lateral].
+  const half: Array<[number, number]> = hero
     ? [
-        [Rc - H, -hw * 0.52],
-        [Rc - H * 0.66, -hw * 0.95],
-        [Rc - H * 0.33, -hw],
-        [Rc - H * 0.1, -hw * 0.8],
-        [Rc, -hw * 0.42],
-        [Rc, hw * 0.42],
-        [Rc - H * 0.1, hw * 0.8],
-        [Rc - H * 0.33, hw],
-        [Rc - H * 0.66, hw * 0.95],
-        [Rc - H, hw * 0.52],
+        [Rb + 0.002, rw - 0.001],
+        [Rb + H * 0.2, hw * 0.86],
+        [Rb + H * 0.46, hw],
+        [Rb + H * 0.7, hw * 0.96],
+        [Rb + H * 0.88, hw * 0.78],
+        [Rb + H * 0.975, hw * 0.46],
+        [Rc, hw * 0.15],
       ]
     : [
-        [Rc - H, -hw * 0.52],
-        [Rc - H * 0.5, -hw],
-        [Rc - H * 0.12, -hw * 0.82],
-        [Rc, -hw * 0.4],
-        [Rc, hw * 0.4],
-        [Rc - H * 0.12, hw * 0.82],
-        [Rc - H * 0.5, hw],
-        [Rc - H, hw * 0.52],
+        [Rb + 0.002, rw - 0.001],
+        [Rb + H * 0.44, hw],
+        [Rb + H * 0.87, hw * 0.78],
+        [Rc, hw * 0.3],
       ];
-  const lastFacet = profile.length - 2;
-  set.matte.lathe(profile, rows, RUBBER, origin, 'x', {
-    phase: -pitch / 2,
-    facetColor: (facet, seg) => {
-      // Sidewall facets: a pair of hot-patch blocks per side from tyre level 2 (four at level 3).
-      const side = facet <= 1 || facet >= lastFacet - 1;
-      if (!side) return tread;
-      const lower = facet === 0 || facet === lastFacet;
-      if (lv >= 2 && !lower) {
-        const q = seg % Math.round(rows / (lv >= 3 ? 3 : 2));
-        if (q === 1 || q === 2) return patch;
+  const profile: Array<[number, number]> = half.concat(
+    half
+      .slice()
+      .reverse()
+      .map(([r, x]) => [r, -x] as [number, number])
+  );
+  const nHalf = half.length - 1; // facets from bead to crown edge
+  /** Casing radius at a lateral position (for standing knobs on it). */
+  const casingR = (x: number): number => {
+    const ax = Math.min(Math.abs(x), hw);
+    for (let i = half.length - 1; i > 0; i--) {
+      const [r1, x1] = half[i];
+      const [r0, x0] = half[i - 1];
+      if (ax <= x0 || i === 1) {
+        if (ax <= x1) return r1;
+        const t = clamp((ax - x1) / Math.max(1e-6, x0 - x1), 0, 1);
+        return r1 + (r0 - r1) * t;
       }
-      return sidewall;
+    }
+    return Rc;
+  };
+  const gum = lv >= 3 && (d.kind === 'trail_ht' || d.kind === 'trail_fs' || d.kind === 'dj');
+  const wallCol = new THREE.Color(gum ? GUM : SIDEWALL);
+  const bandCol = new THREE.Color(gum ? GUM_BAND : SIDEWALL_BAND);
+  const casing = new THREE.Color(CASING);
+  const patch = ctx.accent;
+  // Sidewall graphics: a label band broken into arcs; colour patches arrive with the tyre upgrade.
+  const arcs = 2;
+  const arcLen = Math.round(rows / arcs);
+  const wallFacets = hero ? 3 : 2;
+  set.matte.lathe(profile, rows, casing, origin, 'x', {
+    phase: -pitch / 2,
+    flip: false,
+    facetColor: (facet, seg) => {
+      const f = facet < nHalf ? facet : profile.length - 2 - facet; // 0 = at the bead, counting up
+      if (f >= wallFacets) return casing;
+      if (f === 0 && hero) return gum ? '#8a6b44' : KNOB_WALL; // bead strip
+      // The label sits a quarter turn round from the rim's decals, so the two do not pile up.
+      const q = (seg + Math.round(rows / 4)) % arcLen;
+      const label = f === (hero ? 1 : 0);
+      // A grey label at level 1; the upgrade paints it in the accent colour, longer again at level 3.
+      if (label && q >= 1 && q <= (hero ? lv + 2 : 1) && (hero || lv >= 2)) return lv >= 2 ? patch : bandCol;
+      return wallCol;
     },
   });
 
-  // ---- Tread ----------------------------------------------------------------------------------
-  // Centre knobs are ramped wedges (they roll in on a slope, as real ones do); shoulder knobs are
-  // square blocks tipped out over the edge. Rows alternate a close pair with a wide pair.
+  // ---- Tread ------------------------------------------------------------------------------------
   const kh = dim.knobH;
-  const kLen = pitch * (0.62 - lv * 0.05); // angular length of a knob: tighter tread rolls faster
-  const knobCol = TREAD;
-  const pt = (r: number, x: number, ang: number): THREE.Vector3 => v3(x, Math.cos(ang) * r, Math.sin(ang) * r);
-  const ramp = (ang: number, x0: number, x1: number, h: number, base: number): void => {
-    // Leading edge at the carcass, trailing edge h proud.
-    const a0 = ang - kLen / 2;
-    const a1 = ang + kLen / 2;
-    const b = base - 0.0012;
-    const p0 = pt(b, x0, a0);
-    const p1 = pt(b, x1, a0);
-    const q0 = pt(base + h, x0, a0 + kLen * 0.24);
-    const q1 = pt(base + h, x1, a0 + kLen * 0.24);
-    const t0 = pt(base + h, x0, a1);
-    const t1 = pt(base + h, x1, a1);
-    const e0 = pt(b, x0, a1 + kLen * 0.06);
-    const e1 = pt(b, x1, a1 + kLen * 0.06);
-    const ref = pt(base - 0.01, (x0 + x1) / 2, ang);
-    set.matte.quad(p0, p1, q1, q0, knobCol, ref); // ramp
-    set.matte.quad(q0, q1, t1, t0, knobCol, ref); // top
-    set.matte.quad(t0, t1, e1, e0, knobCol, ref); // braking edge
-    if (hero) {
-      set.matte.tri(p0, q0, e0, knobCol, ref);
-      set.matte.tri(q0, t0, e0, knobCol, ref);
-      set.matte.tri(p1, q1, e1, knobCol, ref);
-      set.matte.tri(q1, t1, e1, knobCol, ref);
-    }
+  const pattern = hero ? treadPattern(d.kind, true, lv) : treadPatternStandard(d.kind);
+  const top = new THREE.Color(KNOB_TOP);
+  const wall = new THREE.Color(KNOB_WALL);
+  const P = (r: number, x: number, ang: number): THREE.Vector3 => v3(x, Math.cos(ang) * r, Math.sin(ang) * r);
+  const knob = (k: Knob, rowAngle: number): void => {
+    const a = rowAngle + k.a * pitch;
+    const da = k.da * pitch;
+    const taper = k.taper ?? 0.2;
+    const skew = (k.skew ?? 0) * pitch * Math.sign(k.b0 + k.b1 || 1);
+    const h = kh * k.h;
+    const bx0 = k.b0 * hw;
+    const bx1 = k.b1 * hw;
+    const tx0 = k.t0 * hw;
+    const tx1 = k.t1 * hw;
+    const sink = 0.0012;
+    const r0 = casingR(bx0) - sink;
+    const r1 = casingR(bx1) - sink;
+    const rt0 = casingR(tx0) + h;
+    const rt1 = casingR(tx1) + h;
+    const lead = 1 - (k.ramp ?? 0);
+    // Foot: leading (-) and trailing (+) edges; skew slides the b1 side back.
+    const f00 = P(r0, bx0, a - da);
+    const f10 = P(r1, bx1, a - da + skew);
+    const f01 = P(r0, bx0, a + da);
+    const f11 = P(r1, bx1, a + da + skew);
+    const dt = da * (1 - taper);
+    const t00 = P(casingR(tx0) + h * lead, tx0, a - dt);
+    const t10 = P(casingR(tx1) + h * lead, tx1, a - dt + skew);
+    const t01 = P(rt0, tx0, a + dt);
+    const t11 = P(rt1, tx1, a + dt + skew);
+    const ref = P((r0 + r1) / 2 - 0.004, (bx0 + bx1) / 2, a + skew / 2);
+    set.matte.quad(t00, t10, t11, t01, top, ref);
+    set.matte.quad(f00, f10, t10, t00, wall, ref); // leading
+    set.matte.quad(f01, f11, t11, t01, wall, ref); // trailing
+    // The standard model keeps only the wall that shows from the side.
+    const centre = Math.abs(k.b0 + k.b1) < 0.02;
+    if (hero || (!centre && Math.abs(k.b0) > Math.abs(k.b1))) set.matte.quad(f00, f01, t01, t00, wall, ref); // b0 side
+    if (hero || (!centre && Math.abs(k.b1) > Math.abs(k.b0))) set.matte.quad(f10, f11, t11, t10, wall, ref); // b1 side
   };
-  const shoulder = (ang: number, side: number, long: boolean): void => {
-    const len = kLen * (long ? 1.05 : 0.8);
-    const a0 = ang - len / 2;
-    const a1 = ang + len / 2;
-    // Block sits on the shoulder facet, leaning out: inner top edge, outer top edge, outer foot.
-    const rIn = Rc - H * 0.02 + kh * 0.9;
-    const rOut = Rc - H * 0.12 + kh * 1.05;
-    const xIn = side * hw * 0.5;
-    const xOut = side * (hw * 0.84 + kh * 0.55);
-    const rFoot = Rc - H * 0.26;
-    const xFoot = side * hw * 0.98;
-    const rInFoot = Rc - 0.0015;
-    const ref = pt(Rc - H * 0.3, side * hw * 0.5, ang);
-    const A0 = pt(rIn, xIn, a0);
-    const A1 = pt(rIn, xIn, a1);
-    const B0 = pt(rOut, xOut, a0);
-    const B1 = pt(rOut, xOut, a1);
-    const C0 = pt(rFoot, xFoot, a0);
-    const C1 = pt(rFoot, xFoot, a1);
-    const D0 = pt(rInFoot, xIn, a0);
-    const D1 = pt(rInFoot, xIn, a1);
-    set.matte.quad(A0, A1, B1, B0, knobCol, ref); // top
-    set.matte.quad(B0, B1, C1, C0, knobCol, ref); // outer wall
-    if (hero) {
-      set.matte.quad(A1, B1, C1, D1, knobCol, ref); // trailing end
-      set.matte.quad(A0, B0, C0, D0, knobCol, ref); // leading end
-      set.matte.quad(A0, A1, D1, D0, knobCol, ref); // inner wall
-    }
-  };
-  for (let i = 0; i < rows; i++) {
-    const ang = i * pitch;
-    if (hero) {
-      if (i % 2 === 0) {
-        ramp(ang, -hw * 0.36, -hw * 0.05, kh, Rc);
-        ramp(ang, hw * 0.05, hw * 0.36, kh, Rc);
-      } else {
-        ramp(ang, -hw * 0.5, -hw * 0.2, kh, Rc - 0.0006);
-        ramp(ang, hw * 0.2, hw * 0.5, kh, Rc - 0.0006);
-      }
-    } else {
-      ramp(ang, -hw * 0.4, hw * 0.4, kh, Rc);
-    }
-    shoulder(ang + pitch / 2, 1, i % 2 === 0);
-    shoulder(ang + pitch / 2, -1, i % 2 === 1);
+  for (let i = 0; i < rows; i += 2) {
+    for (const k of pattern) knob(k, i * pitch);
   }
 
-  // ---- Rim -------------------------------------------------------------------------------------
-  const Ro = dim.rimOuterR;
+  // ---- Rim: a deep section whose walls catch the light -------------------------------------------
   const Ri = dim.rimInnerR;
-  const rw = d.kind === 'dh' || d.kind === 'enduro' ? 0.0175 : 0.016;
-  const rimSegs = hero ? Math.max(rows, 32) : 18;
+  const lipR = Rb + 0.0045;
+  const rimSegs = hero ? Math.max(28, Math.min(rows, 34)) : 18;
   const rimCol = new THREE.Color(ctx.livery.rimColor);
-  const rimMark = rimCol.getHSL({ h: 0, s: 0, l: 0 }).l > 0.45 ? new THREE.Color(DARKER) : new THREE.Color('#e9e7e0');
+  const rimHsl = rimCol.getHSL({ h: 0, s: 0, l: 0 });
+  const rimMark = rimHsl.l > 0.45 ? new THREE.Color(DARKER) : new THREE.Color('#e9e7e0');
+  // The lip is machined bare on dark rims, and a shade deeper on bright ones.
+  const lipCol = rimHsl.l < 0.25 ? new THREE.Color('#8f959d') : rimCol.clone().multiplyScalar(0.72);
+  const bedCol = rimCol.clone().multiplyScalar(0.62);
   const rimProfile: Array<[number, number]> = hero
     ? [
-        [Ro, rw],
-        [Ro - 0.008, rw],
-        [Ri + 0.004, rw * 0.72],
-        [Ri, rw * 0.3],
-        [Ri, -rw * 0.3],
-        [Ri + 0.004, -rw * 0.72],
-        [Ro - 0.008, -rw],
-        [Ro, -rw],
+        [lipR, -rw],
+        [Rb - 0.0045, -rw],
+        [Ri + 0.006, -rw * 0.58],
+        [Ri, -rw * 0.2],
+        [Ri, rw * 0.2],
+        [Ri + 0.006, rw * 0.58],
+        [Rb - 0.0045, rw],
+        [lipR, rw],
       ]
     : [
-        [Ro, rw],
-        [Ri + 0.003, rw * 0.75],
+        [lipR, -rw],
+        [Ri + 0.004, -rw * 0.6],
         [Ri, 0],
-        [Ri + 0.003, -rw * 0.75],
-        [Ro, -rw],
+        [Ri + 0.004, rw * 0.6],
+        [lipR, rw],
       ];
   const markEvery = Math.round(rimSegs / 2);
   set.metal.lathe(rimProfile, rimSegs, rimCol, origin, 'x', {
+    flip: false,
     facetColor: (facet, seg) => {
-      // Rim decal: three bars either side of the valve and again opposite, on the deep side walls.
-      const wall = hero ? facet === 1 || facet === 5 : facet === 0 || facet === 3;
-      if (!wall) return null;
+      if (hero && (facet === 0 || facet === 6)) return lipCol;
+      if (hero && facet === 3) return bedCol;
+      // Rim decal: bars either side of the valve and again opposite, on the deep walls.
+      const wallFacet = hero ? facet === 1 || facet === 5 : facet === 0 || facet === 3;
+      if (!wallFacet) return null;
       const q = seg % markEvery;
-      return q === 1 || q === 2 || q === markEvery - 2 ? rimMark : null;
+      return q === 1 || (hero && q === 3) ? rimMark : null;
     },
   });
 
@@ -209,7 +305,7 @@ export function buildWheel(ctx: BuildCtx, opts: WheelOpts): THREE.Group {
   const xL = opts.rear ? 0.034 : 0.029; // rotor-side flange
   const xR = opts.rear ? -0.019 : -0.033; // drive-side flange
   const hubCol = d.kind === 'dj' || d.kind === 'dh' ? ctx.accent : new THREE.Color(DARK);
-  const hubSegs = hero ? 12 : 6;
+  const hubSegs = hero ? 10 : 6;
   set.metal.lathe(
     hero
       ? [
@@ -255,18 +351,12 @@ export function buildWheel(ctx: BuildCtx, opts: WheelOpts): THREE.Group {
     const fx = left ? xL + 0.001 + dir * 0.0015 : xR - 0.001 - dir * 0.0015;
     const hubPt = v3(fx, Math.cos(aHub) * holeR, Math.sin(aHub) * holeR);
     const rimPt = v3((left ? 1 : -1) * 0.004, Math.cos(aRim) * (Ri + 0.001), Math.sin(aRim) * (Ri + 0.001));
-    if (hero) {
-      const nip = rimPt.clone().lerp(hubPt, 0.016 / rimPt.distanceTo(hubPt));
-      set.metal.tube(hubPt, nip, rSp, rSp, 3, STEEL, { caps: false });
-      set.metal.tube(nip, rimPt, rSp * 1.9, rSp * 1.9, 3, BRASS, { caps: false });
-    } else {
-      set.metal.tube(hubPt, rimPt, rSp, rSp, 3, STEEL, { caps: false });
-    }
+    set.metal.tube(hubPt, rimPt, rSp, rSp, 3, STEEL, { caps: false });
   }
 
   // Valve stem, between two spokes.
   if (hero) {
-    set.metal.rod(v3(0, Ri + 0.002, 0), v3(0, Ri - 0.03, 0), 0.0028, 4, BRASS, false);
+    set.metal.rod(v3(0, Ri + 0.002, 0), v3(0, Ri - 0.03, 0), 0.0028, 4, '#b9954a', false);
     set.metal.rod(v3(0, Ri - 0.03, 0), v3(0, Ri - 0.04, 0), 0.0036, 4, ctx.lvTires >= 2 ? ctx.accent : DARKER);
   }
 
@@ -334,7 +424,7 @@ export function buildWheel(ctx: BuildCtx, opts: WheelOpts): THREE.Group {
 
   // ---- Cassette / single cog -------------------------------------------------------------------
   if (opts.rear) {
-    const segs = hero ? 14 : 8;
+    const segs = hero ? 12 : 8;
     let radii: number[];
     let x0: number; // inboard face (largest cog)
     let step: number;

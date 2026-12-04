@@ -344,7 +344,14 @@ export class GeoBuilder {
     color: ColorArg,
     centre: THREE.Vector3,
     axis: 'x' | 'y' = 'x',
-    opts: { closed?: boolean; phase?: number; facetColor?: (facet: number, seg: number) => ColorArg | null | undefined; radius?: (seg: number, r: number) => number } = {}
+    opts: {
+      closed?: boolean;
+      phase?: number;
+      facetColor?: (facet: number, seg: number) => ColorArg | null | undefined;
+      radius?: (seg: number, r: number) => number;
+      /** Force the winding instead of guessing it: false = a facet running in +axial faces the axis. */
+      flip?: boolean;
+    } = {}
   ): this {
     const n = profile.length;
     const facets = opts.closed ? n : n - 1;
@@ -380,6 +387,7 @@ export class GeoBuilder {
       flip = radial < 0;
       if (r0 + r1 <= 0) flip = false;
     }
+    if (opts.flip !== undefined) flip = opts.flip;
     for (let j = 0; j < segs; j++) {
       for (let i = 0; i < facets; i++) {
         const [r0, a0] = profile[i];

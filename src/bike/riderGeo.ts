@@ -74,7 +74,12 @@ export function faces(k: number, n: number, deg: number, tol: number, phase = 0)
   return d <= tol + 1e-6;
 }
 
-export type SkinColor = THREE.Color | ((i: number, k: number, n: number) => THREE.Color);
+/**
+ * Colour of a facet: interval i, facet k of n. `t` says which of the facet's two triangles is
+ * being asked for (0 = the one on the lower loop's edge, 1 = the one on the upper loop's edge),
+ * so a colour boundary can also run along a facet's diagonal.
+ */
+export type SkinColor = THREE.Color | ((i: number, k: number, n: number, t: number) => THREE.Color);
 
 export interface SkinOpts {
   capStart?: THREE.Color | null;
@@ -87,6 +92,8 @@ export interface SkinOpts {
    * the middle of the loop" is not a reliable outward direction.
    */
   outward?: (k: number) => THREE.Vector3;
+  /** Turn the diagonal of facet (i, k) the other way (it normally mirrors left to right). */
+  flip?: (i: number, k: number) => boolean;
 }
 
 const _c0 = new THREE.Vector3();
@@ -140,19 +147,21 @@ export function skin(b: GeoBuilder, rings: Ring[], color: SkinColor, o: SkinOpts
     for (let s = 0; s < span; s++) {
       const k = (k0 + s) % n;
       const k2 = (k + 1) % n;
-      const col = typeof color === 'function' ? color(i, k, n) : color;
+      const col0 = typeof color === 'function' ? color(i, k, n, 0) : color;
+      const col1 = typeof color === 'function' ? color(i, k, n, 1) : color;
       const a = r0[k];
       const bb = r0[k2];
       const c = r1[k2];
       const d = r1[k];
-      const left = a.x + bb.x + c.x + d.x < 4 * ref.x;
+      let left = a.x + bb.x + c.x + d.x < 4 * ref.x;
+      if (o.flip && o.flip(i, k)) left = !left;
       const hint = o.outward ? o.outward(k) : null;
       if (left) {
-        tri(b, a, bb, c, col, ref, hint);
-        tri(b, a, c, d, col, ref, hint);
+        tri(b, a, bb, c, col0, ref, hint);
+        tri(b, a, c, d, col1, ref, hint);
       } else {
-        tri(b, a, bb, d, col, ref, hint);
-        tri(b, bb, c, d, col, ref, hint);
+        tri(b, a, bb, d, col0, ref, hint);
+        tri(b, bb, c, d, col1, ref, hint);
       }
     }
   }
@@ -304,4 +313,76 @@ export function facetAt(n: number, deg: number, phase = 0): number {
 export function decal(b: GeoBuilder, f: FacetFrame, w: number, h: number, color: THREE.Color, proud = 0.0016, taper = 1): void {
   const thick = proud + 0.002;
   plate(b, f.p.clone().addScaledVector(f.n, proud - thick / 2), f.n, f.along, w, h, thick, color, taper);
+}
+
+/** Per-vertex adjustment of a shaped loop: `r` pushes the point out from the axis, `y` lifts it. */
+export interface RingMod {
+  r?: number;
+  y?: number;
+}
+
+/**
+ * Closed loop around the Y axis through an explicit list of directions (degrees, ascending;
+ * 90 = front, 0 = +X). Unlike ringY the corners sit where the form needs an edge (the spine, the
+ * sternum, the edge of a shoulder blade), and `mod` moves single corners in or out, which is what
+ * turns a smooth barrel into a body: a groove down the spine, blades, a hollow under the arm.
+ */
+export function ringAt(
+  angles: number[],
+  y: number,
+  hw: number,
+  zf: number,
+  zb: number,
+  p = 2,
+  mod?: (deg: number) => RingMod | null
+): Ring {
+  return angles.map((deg) => {
+    const a = (deg * Math.PI) / 180;
+    const c = sp(Math.cos(a), p);
+    const s = sp(Math.sin(a), p);
+    let x = c * hw;
+    let z = s * (s > 0 ? zf : zb);
+    let yy = y;
+    const m = mod ? mod(deg) : null;
+    if (m) {
+      if (m.r) {
+        const len = Math.hypot(x, z) || 1;
+        x += (x / len) * m.r;
+        z += (z / len) * m.r;
+      }
+      if (m.y) yy += m.y;
+    }
+    return new THREE.Vector3(x, yy, z);
+  });
+}
+
+/** Direction each facet of an explicit-angle loop faces (the middle of its two corners), in degrees. */
+export function facetMids(angles: number[]): number[] {
+  return angles.map((a, k) => {
+    const b = angles[(k + 1) % angles.length];
+    const span = (((b - a) % 360) + 360) % 360;
+    return (a + span / 2) % 360;
+  });
+}
+
+/** Smallest angle between two directions, in degrees. */
+export function degBetween(a: number, b: number): number {
+  let d = Math.abs(a - b) % 360;
+  if (d > 180) d = 360 - d;
+  return d;
+}
+
+/** Index of the facet in `mids` facing closest to `deg`. */
+export function nearestFacet(mids: number[], deg: number): number {
+  let best = 0;
+  for (let k = 1; k < mids.length; k++) if (degBetween(mids[k], deg) < degBetween(mids[best], deg)) best = k;
+  return best;
+}
+
+/** 0..1..0 bump: rises from `a` to full between `b` and `c`, falls to zero at `d`. */
+export function band(x: number, a: number, b: number, c: number, d: number): number {
+  if (x <= a || x >= d) return 0;
+  if (x < b) return (x - a) / (b - a);
+  if (x > c) return (d - x) / (d - c);
+  return 1;
 }

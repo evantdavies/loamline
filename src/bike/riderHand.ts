@@ -47,6 +47,8 @@ const FINGERS: ChainDef[] = [
 interface Segment {
   chain: number;
   seg: number;
+  /** Stands in for this bone and the next one (standard build). */
+  merged: boolean;
   start: number; // first vertex in the mesh
   count: number;
   local: Float32Array; // lx, ly, lz per vertex
@@ -122,7 +124,6 @@ export class RiderHand {
 
     const chains: { o: THREE.Vector3; ex: THREE.Vector3; ey: THREE.Vector3; ez: THREE.Vector3; def: ChainDef }[] = [];
     FINGERS.forEach((f, i) => {
-      if (!hero && i >= 2) return; // standard: ring and little finger ride with the middle one
       chains[i] = { o: v3(s * f.x, MCP_Y, MCP_Z), ex: v3(1, 0, 0), ey: v3(0, 1, 0), ez: v3(0, 0, 1), def: f };
     });
     {
@@ -145,32 +146,33 @@ export class RiderHand {
     }
 
     // ---- Finger segments ----------------------------------------------------------------------
-    const parts: { chain: number; seg: number; geo: THREE.BufferGeometry }[] = [];
+    const parts: { chain: number; seg: number; merged: boolean; geo: THREE.BufferGeometry }[] = [];
     for (let ci = 0; ci < CHAINS; ci++) {
       const ch = chains[ci];
       if (!ch) continue;
       const isThumb = ci === CHAIN.thumb;
-      const segCount = isThumb ? 2 : 3;
-      // Standard hands: one wide mitt segment chain stands in for three fingers.
-      const mitt = !hero && ci === CHAIN.middle;
-      const lat = mitt ? -s * 0.0225 : 0;
+      // Hero fingers have three bones. Standard fingers have two: the outer two bones are one
+      // piece, aimed from the middle joint at the fingertip (four separate fingers, a third
+      // fewer triangles than three-boned ones).
+      const segCount = isThumb || !hero ? 2 : 3;
       for (let si = 0; si < 3; si++) {
-        const L = ch.def.len[si];
-        this.len[ci * 3 + si] = L;
+        this.len[ci * 3 + si] = ch.def.len[si];
         if (si >= segCount) continue;
+        const merged = !hero && !isThumb && si === 1;
+        const L = merged ? (ch.def.len[1] + ch.def.len[2]) * 0.9 : ch.def.len[si];
         const b = new GeoBuilder();
         const lastSeg = si === segCount - 1;
-        const w0 = (mitt ? 0.033 : ch.def.halfW) * (1 - 0.06 * si);
-        const w1 = (mitt ? 0.033 : ch.def.halfW) * (1 - 0.06 * (si + 1)) * (lastSeg ? 0.86 : 1);
+        const w0 = ch.def.halfW * (1 - 0.06 * si);
+        const w1 = ch.def.halfW * (1 - 0.06 * (si + 1)) * (lastSeg ? 0.86 : 1);
         const h0 = (isThumb ? 0.0098 : FINGER_HALF_T) * (1 - 0.07 * si);
         const h1 = (isThumb ? 0.0098 : FINGER_HALF_T) * (1 - 0.07 * (si + 1)) * (lastSeg ? 0.85 : 1);
         const sec = (y: number, w: number, h: number, k = 1): Ring => {
           if (!hero) {
             return [
-              new THREE.Vector3(lat - w * k, y, h * k),
-              new THREE.Vector3(lat + w * k, y, h * k),
-              new THREE.Vector3(lat + w * k, y, -h * k),
-              new THREE.Vector3(lat - w * k, y, -h * k),
+              new THREE.Vector3(-w * k, y, h * k),
+              new THREE.Vector3(w * k, y, h * k),
+              new THREE.Vector3(w * k * 0.9, y, -h * k),
+              new THREE.Vector3(-w * k * 0.9, y, -h * k),
             ];
           }
           return [
@@ -182,11 +184,16 @@ export class RiderHand {
             new THREE.Vector3(-w * k, y, 0),
           ];
         };
-        const rings: Ring[] = [sec(-h0 * 0.75, w0, h0, 0.62), sec(0, w0, h0)];
-        if (lastSeg) {
-          rings.push(sec(L * 0.72, w1, h1), sec(L, w1, h1, 0.6));
+        let rings: Ring[];
+        if (!hero) {
+          // Each piece starts a little behind its joint, inside the piece before it.
+          rings = lastSeg
+            ? [sec(-h0 * 0.6, w0, h0), sec(L * 0.74, w1, h1), sec(L, w1, h1, 0.55)]
+            : [sec(-h0 * 0.6, w0, h0), sec(L + h1 * 0.4, w1, h1)];
         } else {
-          rings.push(sec(L, w1, h1), sec(L + h1 * 0.75, w1, h1, 0.62));
+          rings = [sec(-h0 * 0.75, w0, h0, 0.62), sec(0, w0, h0)];
+          if (lastSeg) rings.push(sec(L * 0.72, w1, h1), sec(L, w1, h1, 0.6));
+          else rings.push(sec(L, w1, h1), sec(L + h1 * 0.75, w1, h1, 0.62));
         }
         const m = rings[0].length;
         skin(
@@ -206,7 +213,7 @@ export class RiderHand {
         if (hero && isThumb && si === 1) {
           plate(b, v3(0, L * 0.5, h0 + 0.0006), v3(0, 0, 1), v3(0, 1, 0), w0 * 1.1, L * 0.5, 0.003, kit.knuckle);
         }
-        parts.push({ chain: ci, seg: si, geo: b.build() });
+        parts.push({ chain: ci, seg: si, merged, geo: b.build() });
       }
       this.origin.set([ch.o.x, ch.o.y, ch.o.z], ci * 3);
       this.basis.set([ch.ex.x, ch.ex.y, ch.ex.z, ch.ey.x, ch.ey.y, ch.ey.z, ch.ez.x, ch.ez.y, ch.ez.z], ci * 9);
@@ -227,7 +234,7 @@ export class RiderHand {
       const lp = p.geo.getAttribute('position').array as Float32Array;
       const lc = p.geo.getAttribute('color').array as Float32Array;
       col.set(lc, at * 3);
-      this.segments.push({ chain: p.chain, seg: p.seg, start: at, count: lp.length / 3, local: new Float32Array(lp) });
+      this.segments.push({ chain: p.chain, seg: p.seg, merged: p.merged, start: at, count: lp.length / 3, local: new Float32Array(lp) });
       at += lp.length / 3;
       p.geo.dispose();
     }
@@ -281,9 +288,11 @@ export class RiderHand {
     // The finger drapes over the blade: first bone forward from the knuckle, second down the
     // blade's front face, the last hooked back under it. The joint between the last two sits
     // just in front of and below the blade.
-    const th3 = -2.85;
-    const dy = py + 0.0075 - MCP_Y;
-    const dz = pz - 0.0145 - MCP_Z;
+    // (Measured against the blade: with these offsets the second bone lies on its front face and
+    // the last bone runs back along its underside, in contact from joint to fingertip.)
+    const th3 = -3.2;
+    const dy = py + 0.0065 - MCP_Y;
+    const dz = pz - 0.0115 - MCP_Z;
     const dist = Math.hypot(dy, dz);
     const d = Math.min(l1 + l2 - 0.0005, Math.max(Math.abs(l1 - l2) + 0.0005, dist));
     const base = Math.atan2(dz, dy);
@@ -318,7 +327,15 @@ export class RiderHand {
         u += Math.cos(th) * this.len[c * 3 + k];
         w += Math.sin(th) * this.len[c * 3 + k];
       }
-      const th = angles[c * 3 + sg.seg];
+      let th = angles[c * 3 + sg.seg];
+      if (sg.merged && c !== CHAIN.index) {
+        // Aim at where the fingertip of a three-boned finger would be. (The index finger keeps
+        // its middle bone's direction: down the front of the brake blade.)
+        const t2 = angles[c * 3 + sg.seg + 1];
+        const l1 = this.len[c * 3 + sg.seg];
+        const l2 = this.len[c * 3 + sg.seg + 1];
+        th = Math.atan2(Math.sin(th) * l1 + Math.sin(t2) * l2, Math.cos(th) * l1 + Math.cos(t2) * l2);
+      }
       const cs = Math.cos(th);
       const sn = Math.sin(th);
       const ox = O[c * 3];

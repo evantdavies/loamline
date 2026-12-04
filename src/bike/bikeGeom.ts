@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BuildCtx } from './bikeKit';
-import { SuspLayout } from './bikeDesign';
+import { BikeDesign, SuspLayout } from './bikeDesign';
 import { clamp, num, v3 } from './geo';
 
 /** Four-bar rear suspension: swingarm -> seatstay -> rocker -> shock. All points chassis space at rest. */
@@ -183,4 +183,16 @@ export function swingAngleFor(A: THREE.Vector3, rise: number): number {
   if (R < 1e-6 || rise <= 0) return 0;
   const alpha = Math.atan2(A.z, A.y);
   return -Math.acos(clamp((A.y + rise) / R, -1, 1)) - alpha;
+}
+
+/**
+ * Where the lines from the handlebar enter the frame (chassis space): on the sides of the down
+ * tube just behind the head tube, each on the side of the lever it comes from: the rear brake and
+ * the shift cable on the rider's right, the dropper cable on the left.
+ */
+export function headPorts(g: Geom, d: BikeDesign): { rearBrake: THREE.Vector3; shift: THREE.Vector3; dropper: THREE.Vector3 } {
+  const dir = g.dtHead.clone().sub(g.dtBB).normalize();
+  const x = Math.min(d.downTube[0], 0.0275) + 0.0015;
+  const at = (back: number, side: number): THREE.Vector3 => g.dtHead.clone().addScaledVector(dir, -back).add(v3(side * x, 0.004, 0));
+  return { rearBrake: at(0.05, -1), shift: at(0.078, -1), dropper: at(0.05, 1) };
 }

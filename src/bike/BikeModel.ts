@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig } from '../types';
-import { BikeMaterials, BikeRig, buildBike, createBikeMaterials, poseRear } from './bikeParts';
+import { BikeMaterials, BikeRig, buildBike, createBikeMaterials, poseRear, poseSteer } from './bikeParts';
 import { J, Rider, RiderPose, RideInput, createRideInput, fillHandContacts } from './Rider';
 import { ModelDetail, clamp, lerp, num, smoothstep } from './geo';
 
@@ -413,13 +413,14 @@ export class BikeModel {
     const rearRise = rig.travelRear * rc;
     const dyF = forkStroke * Math.sin(rig.headAngle);
     rig.forkLower.position.y = forkStroke;
-    // Swingarm, linkage, shock and chain all follow from the axle's rise.
-    poseRear(rig, rearRise);
+    // Swingarm, linkage, shock, chain and derailleur all follow from the axle's rise; the chain's
+    // links move with the cranks (their angle as last shown: one call behind, which cannot be seen).
+    poseRear(rig, rearRise, this.crankShown);
     rig.chassis.position.y = -(dyF + rearRise) * 0.5;
     rig.chassis.rotation.x = (dyF - rearRise) / this.spec.wheelbase;
 
     // ---- Steering, wheels, levers -----------------------------------------------------
-    rig.steerSpin.rotation.y = steer;
+    poseSteer(rig, steer);
     const spin = num(s.wheelSpin);
     rig.frontWheel.rotation.x = spin;
     rig.rearWheel.rotation.x = spin;

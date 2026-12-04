@@ -6,8 +6,9 @@ import { computeGeom, swingAngleFor } from './bikeGeom';
 import { Paint } from './bikePaint';
 import { buildFrontTriangle, buildLinkage, buildRearEnd, buildSaddle, buildShock } from './bikeFrame';
 import { GRIP_LEN, GRIP_RADIUS, buildSteering } from './bikeFork';
-import { CRANK_LEN, PEDAL_HALF_X, PEDAL_HALF_Z, PEDAL_TOP_Y, PEDAL_X, buildDrivetrain } from './bikeDrive';
+import { CHAIN_PITCH, CRANK_LEN, PEDAL_HALF_X, PEDAL_HALF_Z, PEDAL_TOP_Y, PEDAL_X, buildDrivetrain } from './bikeDrive';
 import { buildWheel } from './bikeWheel';
+import { FlexHoses, poseFlexHoses } from './bikeHose';
 import { ModelDetail } from './geo';
 
 /**
@@ -42,6 +43,11 @@ export interface BikeRig {
   rocker: THREE.Group | null;
   chainTop: THREE.Mesh;
   chainBottom: THREE.Mesh;
+  /** Derailleur cage (pivots as the chain grows) and the high-pivot idler (spins with the chain). */
+  cage: THREE.Group | null;
+  idler: THREE.Group | null;
+  /** Flexible lines from the bar to the frame (hero only). */
+  hoses: FlexHoses | null;
   geos: THREE.BufferGeometry[];
   triangles: number;
   detail: ModelDetail;
@@ -86,6 +92,16 @@ export interface BikeRig {
   chainRingBottom: THREE.Vector3;
   chainCogTop: THREE.Vector3;
   chainPulley: THREE.Vector3;
+  /** Links in each run (0 = plain strip), nominal pitch, pitch radius on the ring. */
+  chainLinksTop: number;
+  chainLinksBottom: number;
+  chainPitch: number;
+  chainRingR: number;
+  /** Total length of the two runs at rest: what the cage keeps constant. */
+  chainLen0: number;
+  cagePivot: THREE.Vector3;
+  cageGain: number;
+  idlerRatio: number;
   comHeight: number;
 
   // ---- Rider contact details (zero steer, lever released) ----
@@ -128,7 +144,7 @@ export function buildBike(spec: BikeSpec, upgrades: BikeUpgrades, livery: Livery
   buildRearEnd(ctx, g, paint, arm);
   const link = buildLinkage(ctx, g, paint, frame);
   const shock = buildShock(ctx, g, paint, frame);
-  const drive = buildDrivetrain(ctx, g, paint, chassis, frame, arm);
+  const drive = buildDrivetrain(ctx, g, paint, chassis, swingarm, frame, arm);
   finish(ctx, arm, swingarm);
 
   const rearWheel = buildWheel(ctx, { rear: true, hubHalf: g.hubHalfR, rotorR: g.rotorRR, rotorX: g.rotorXR });
@@ -181,6 +197,9 @@ export function buildBike(spec: BikeSpec, upgrades: BikeUpgrades, livery: Livery
     rocker: link ? link.rocker : null,
     chainTop: drive.chainTop,
     chainBottom: drive.chainBottom,
+    cage: drive.cage,
+    idler: drive.idler,
+    hoses: steer.hoses,
     geos: ctx.geos,
     triangles: 0,
     detail,
@@ -219,6 +238,14 @@ export function buildBike(spec: BikeSpec, upgrades: BikeUpgrades, livery: Livery
     chainRingBottom: drive.chainRingBottom,
     chainCogTop: drive.chainCogTop,
     chainPulley: drive.chainPulley,
+    chainLinksTop: drive.chainLinksTop,
+    chainLinksBottom: drive.chainLinksBottom,
+    chainPitch: CHAIN_PITCH,
+    chainRingR: drive.chainRingR,
+    chainLen0: drive.chainRingTop.distanceTo(drive.chainCogTop) + drive.chainRingBottom.distanceTo(drive.chainPulley),
+    cagePivot: drive.cagePivot,
+    cageGain: drive.cageGain,
+    idlerRatio: drive.idlerRatio,
     comHeight: g.wr + 0.45,
     gripAxisL: steer.gripAxisL,
     gripAxisR: steer.gripAxisR,
@@ -255,9 +282,12 @@ export function buildBike(spec: BikeSpec, upgrades: BikeUpgrades, livery: Livery
     [rig.rocker, 'rocker'],
     [rig.chainTop, 'chainTop'],
     [rig.chainBottom, 'chainBottom'],
+    [rig.cage, 'cage'],
+    [rig.idler, 'idler'],
   ];
   for (const [o, name] of names) if (o) o.name = name;
   poseRear(rig, 0);
+  poseSteer(rig, 0);
   return rig;
 }
 
@@ -288,11 +318,30 @@ function aimY(obj: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3): numb
 }
 
 /**
+ * Lay a run of chain from `from` to `to`. A run with links is one link longer than the gap and is
+ * slid back by the fraction of a link the chain has travelled, so links appear at one sprocket,
+ * cross, and vanish into the other.
+ */
+function poseRun(mesh: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3, links: number, phase: number): void {
+  const len = aimY(mesh, from, to);
+  if (links <= 1) {
+    mesh.scale.y = len;
+    return;
+  }
+  const pitch = len / (links - 1);
+  mesh.scale.y = pitch;
+  // aimY left the mesh at `from` with +Y along the run: step back up to one link.
+  _by.subVectors(to, from).multiplyScalar(1 / Math.max(1e-6, len));
+  mesh.position.addScaledVector(_by, (phase - 1) * pitch);
+}
+
+/**
  * Move everything behind the bottom bracket for a rear axle lifted by `rearRise` metres: the
  * swingarm swings about its pivot, the seatstays push the rocker round, the rocker squeezes the
- * shock, and the chain follows the cog. Returns the swingarm angle.
+ * shock, the chain follows the cog and the derailleur cage takes up the slack. `crankAngle`
+ * (rad) moves the chain's links along their runs and turns the idler. Returns the swingarm angle.
  */
-export function poseRear(rig: BikeRig, rearRise: number): number {
+export function poseRear(rig: BikeRig, rearRise: number, crankAngle = 0): number {
   const swing = swingAngleFor(rig.axleRel, rearRise);
   rig.swingarm.rotation.x = swing;
 
@@ -324,10 +373,31 @@ export function poseRear(rig: BikeRig, rearRise: number): number {
     if (rig.shockCoil) rig.shockCoil.scale.y = Math.max(0.02, len - rig.coilSeatBody - rig.coilSeatShaft) / rig.coilRestLen;
   }
 
-  // Chain runs
+  // Chain: how far along its pitch the chain has moved (0..1 of a link).
+  const travel = (crankAngle * rig.chainRingR) / rig.chainPitch;
+  const phase = travel - Math.floor(travel);
+  // Top run: links travel toward the chainring.
   _p1.copy(rig.chainCogTop).sub(rig.swingPivot).applyAxisAngle(X_AXIS, swing).add(rig.swingPivot);
-  rig.chainTop.scale.y = aimY(rig.chainTop, rig.chainRingTop, _p1);
-  _p1.copy(rig.chainPulley).sub(rig.swingPivot).applyAxisAngle(X_AXIS, swing).add(rig.swingPivot);
-  rig.chainBottom.scale.y = aimY(rig.chainBottom, rig.chainRingBottom, _p1);
+  const topLen = _p1.distanceTo(rig.chainRingTop);
+  poseRun(rig.chainTop, rig.chainRingTop, _p1, rig.chainLinksTop, 1 - phase);
+  // Bottom run: to the tension pulley, which the cage swings to keep the chain's length constant.
+  let cageAngle = 0;
+  _p3.copy(rig.chainPulley);
+  if (rig.cage && rig.cageGain > 1e-4) {
+    _p2.copy(rig.chainPulley).sub(rig.swingPivot).applyAxisAngle(X_AXIS, swing).add(rig.swingPivot);
+    const excess = topLen + _p2.distanceTo(rig.chainRingBottom) - rig.chainLen0;
+    cageAngle = Math.max(-0.9, Math.min(0.6, -excess / rig.cageGain));
+    rig.cage.rotation.x = cageAngle;
+    _p3.sub(rig.cagePivot).applyAxisAngle(X_AXIS, cageAngle).add(rig.cagePivot);
+  }
+  _p3.sub(rig.swingPivot).applyAxisAngle(X_AXIS, swing).add(rig.swingPivot);
+  poseRun(rig.chainBottom, rig.chainRingBottom, _p3, rig.chainLinksBottom, phase);
+  if (rig.idler) rig.idler.rotation.x = crankAngle * rig.idlerRatio;
   return swing;
+}
+
+/** Turn the bars: the steering assembly rotates, and the lines to the frame follow at one end. */
+export function poseSteer(rig: BikeRig, steer: number): void {
+  rig.steerSpin.rotation.y = steer;
+  if (rig.hoses) poseFlexHoses(rig.hoses, steer);
 }

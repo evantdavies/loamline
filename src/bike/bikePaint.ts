@@ -1,29 +1,16 @@
 import * as THREE from 'three';
 import { LiveryConfig } from '../types';
 import { SAND, hash3 } from './bikeKit';
-import { ColorArg, ColorFn, GeoBuilder, PipeNode, PipeOpts, Section, pipeRings, v3 } from './geo';
-
-/** Smooth value noise in 0..1 (bilinear over a hashed lattice). */
-function vnoise(u: number, v: number): number {
-  const iu = Math.floor(u);
-  const iv = Math.floor(v);
-  const fu = u - iu;
-  const fv = v - iv;
-  const su = fu * fu * (3 - 2 * fu);
-  const sv = fv * fv * (3 - 2 * fv);
-  const a = hash3(iu, iv, 1.7);
-  const b = hash3(iu + 1, iv, 1.7);
-  const c = hash3(iu, iv + 1, 1.7);
-  const d = hash3(iu + 1, iv + 1, 1.7);
-  return a + (b - a) * su + (c - a) * sv + (a - b - c + d) * su * sv;
-}
+import { ColorArg, GeoBuilder, PipeNode, PipeOpts, Section, pipeRings, v3 } from './geo';
 
 /**
  * Livery painter. A pattern is a set of paint breaks on the frame tubes:
  *  - 'stripes' and 'racing' slice every tube with the same family of slanted planes, so a band
  *    that crosses the down tube lines up with the one on the top tube: the frame reads as one
  *    graphic, with crisp diagonal edges that cost one ring each;
- *  - 'splatter' and 'camo' divide tubes into short lengths and colour each facet on its own.
+ *  - 'splatter' and 'camo' lay irregular patches of paint on the tubes. A patch is a polygon in
+ *    the tube's unrolled surface, cut where it crosses a facet edge, so it wraps round corners
+ *    the way sprayed and thrown paint does.
  */
 export class Paint {
   public primary: THREE.Color;
@@ -39,16 +26,14 @@ export class Paint {
   private m = v3(0, -0.24, 0.97).normalize();
   private vLo = 0;
   private vHi = 1;
-  private step: number;
-  private fleckScale: number;
+  private hero: boolean;
 
   constructor(livery: LiveryConfig, hero: boolean) {
     this.primary = new THREE.Color(livery.primaryColor);
     this.accent = new THREE.Color(livery.accentColor);
     this.deep = this.primary.clone().multiplyScalar(0.32).lerp(new THREE.Color('#14181d'), 0.45);
     this.pattern = livery.pattern;
-    this.step = hero ? 0.042 : 0.11;
-    this.fleckScale = hero ? 1 : 0.45;
+    this.hero = hero;
     const hslA = { h: 0, s: 0, l: 0 };
     const hslP = { h: 0, s: 0, l: 0 };
     this.accent.getHSL(hslA);
@@ -95,19 +80,6 @@ export class Paint {
     return [];
   }
 
-  private facetColor(): ColorFn {
-    const { primary, accent, deep } = this;
-    // Camo: three tones in broad, wandering patches.
-    return (x, y, z) => {
-      const side = x > 0 ? 5.3 : 0;
-      const n = vnoise(z * 9 + side, y * 9 - side);
-      const n2 = vnoise(z * 17 - 4.1 + side, y * 17 + 2.3);
-      if (n > 0.6) return accent;
-      if (n < 0.36 || (n < 0.46 && n2 > 0.6)) return deep;
-      return primary;
-    };
-  }
-
   /**
    * Insert this livery's paint breaks into a tube's stations. Returns the new stations and one
    * colour per segment. `main` tubes (down tube, top tube) carry the bold graphics.
@@ -116,9 +88,7 @@ export class Paint {
     const out: PipeNode[] = [];
     const colors: ColorArg[] = [];
     const plane = this.pattern === 'stripes' || this.pattern === 'racing';
-    const facets = this.pattern === 'camo';
     const edges = plane ? this.bandEdges(main).map((t) => this.vLo + t * (this.vHi - this.vLo)) : [];
-    const facetFn = facets ? this.facetColor() : null;
     for (let i = 0; i < nodes.length - 1; i++) {
       const a = nodes[i];
       const b = nodes[i + 1];
@@ -135,9 +105,6 @@ export class Paint {
             if (t * len > 0.014 && (1 - t) * len > 0.014) ts.push({ t, cut: slant > 0.45 ? this.m : undefined });
           }
         }
-      } else if (facets) {
-        const count = Math.max(1, Math.round(len / this.step));
-        for (let k = 1; k < count; k++) ts.push({ t: k / count });
       }
       ts.sort((p, q) => p.t - q.t);
       out.push(a);
@@ -145,10 +112,10 @@ export class Paint {
       for (const s of ts) {
         const p = a.p.clone().lerp(b.p, s.t);
         out.push({ p, w: a.w + (b.w - a.w) * s.t, h: a.h + (b.h - a.h) * s.t, cut: s.cut });
-        colors.push(facetFn ?? this.bandColor(prev.clone().add(p).multiplyScalar(0.5).dot(this.m), main));
+        colors.push(this.bandColor(prev.clone().add(p).multiplyScalar(0.5).dot(this.m), main));
         prev = p;
       }
-      colors.push(facetFn ?? this.bandColor(prev.clone().add(b.p).multiplyScalar(0.5).dot(this.m), main));
+      colors.push(this.bandColor(prev.clone().add(b.p).multiplyScalar(0.5).dot(this.m), main));
     }
     out.push(nodes[nodes.length - 1]);
     return { nodes: out, colors };
@@ -156,9 +123,11 @@ export class Paint {
 
   /** A painted frame tube. */
   public pipe(builder: GeoBuilder, nodes: PipeNode[], sec: Section, main = false, opts: PipeOpts = {}): void {
-    if (this.pattern === 'splatter') {
+    if (this.pattern === 'splatter' || this.pattern === 'camo') {
       builder.pipe(nodes, sec, this.primary, opts);
-      this.scatter(builder, pipeRings(nodes, sec, opts.hint), main);
+      const surface = new TubeSurface(pipeRings(nodes, sec, opts.hint));
+      if (this.pattern === 'splatter') this.splatter(builder, surface, main);
+      else this.camo(builder, surface, main);
       return;
     }
     const s = this.split(nodes, main);
@@ -166,65 +135,90 @@ export class Paint {
   }
 
   /**
-   * Splatter: flecks and runs of thrown paint, each a small diamond lying on a tube facet. Costs
-   * two triangles a fleck instead of cutting every tube into short lengths.
+   * Thrown paint: a few hits along each tube. Each hit is a ragged splat with arms, a spray of
+   * droplets flung to one side of it, and sometimes a run trailing off round the tube.
    */
-  private scatter(builder: GeoBuilder, rings: THREE.Vector3[][], main: boolean): void {
-    if (rings.length < 2) return;
-    const first = rings[0][0];
-    let seed = (Math.floor(hash3(first.x * 31 + 1.3, first.y * 17, first.z * 13) * 1e6) | 1) >>> 0;
-    const rnd = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-    const density = (main ? 520 : 380) * this.fleckScale; // flecks per square metre of tube
-    const n = rings[0].length;
-    const eu = new THREE.Vector3();
-    const ev = new THREE.Vector3();
-    const nrm = new THREE.Vector3();
-    const mid = new THREE.Vector3();
-    for (let i = 0; i < rings.length - 1; i++) {
-      const r0 = rings[i];
-      const r1 = rings[i + 1];
-      mid.set(0, 0, 0);
-      for (const q of r0) mid.add(q);
-      for (const q of r1) mid.add(q);
-      mid.multiplyScalar(1 / (n * 2));
+  private splatter(builder: GeoBuilder, surf: TubeSurface, main: boolean): void {
+    if (!surf.valid) return;
+    const rnd = surf.rng(0.37);
+    const hero = this.hero;
+    const hits = Math.max(surf.length > 0.16 ? 1 : 0, Math.round((surf.length / (main ? 0.135 : 0.2)) * (hero ? 1 : 0.42)));
+    for (let hIdx = 0; hIdx < hits; hIdx++) {
+      const col = rnd() < 0.24 ? this.white : this.accent;
+      const u = surf.length * ((hIdx + 0.2 + rnd() * 0.6) / hits);
+      const v = rnd() * surf.girth;
+      const r = Math.min(surf.girth * 0.19, 0.012 + rnd() * 0.013) * (main ? 1.15 : 0.85);
+      // Main splat: alternate long arms and tucked-in bays.
+      const n = hero ? 8 : 6;
+      const pts: Array<[number, number]> = [];
+      const spin = rnd() * 6.28;
       for (let k = 0; k < n; k++) {
-        const a = r0[k];
-        const b = r0[(k + 1) % n];
-        const d = r1[k];
-        const c = r1[(k + 1) % n];
-        eu.subVectors(d, a);
-        ev.subVectors(b, a);
-        const len = eu.length();
-        const wid = ev.length();
-        if (wid < 0.007 || len < 0.02) continue;
-        eu.multiplyScalar(1 / len);
-        ev.multiplyScalar(1 / wid);
-        // Narrow facets (round steel tubes) get more, bolder flecks so the pattern still reads.
-        const want = len * wid * density * Math.min(2.6, Math.max(1, 0.024 / wid));
-        const count = Math.floor(want) + (rnd() < want - Math.floor(want) ? 1 : 0);
-        for (let j = 0; j < count; j++) {
-          const pale = rnd() < 0.18;
-          const hw = wid * (pale ? 0.12 + rnd() * 0.12 : 0.2 + rnd() * 0.24);
-          const run = rnd() < 0.3;
-          const hl = Math.min(len * 0.42, hw * (run ? 2.4 + rnd() * 3.4 : 1 + rnd() * 0.7));
-          const u = hl / len + rnd() * (1 - (2 * hl) / len);
-          const v = (hw / wid) * 1.05 + rnd() * (1 - (2.1 * hw) / wid);
-          // Bilinear point on the facet.
-          const p = a.clone().lerp(b, v).lerp(d.clone().lerp(c, v), u);
-          nrm.crossVectors(eu, ev);
-          if (nrm.dot(p.clone().sub(mid)) < 0) nrm.multiplyScalar(-1);
-          p.addScaledVector(nrm, 0.0007);
-          const skew = (rnd() - 0.5) * hw * 0.9;
-          const t0 = p.clone().addScaledVector(eu, -hl).addScaledVector(ev, skew);
-          const t1 = p.clone().addScaledVector(eu, hl * (0.7 + rnd() * 0.5)).addScaledVector(ev, -skew);
-          const s0 = p.clone().addScaledVector(ev, -hw).addScaledVector(eu, (rnd() - 0.5) * hl * 0.5);
-          const s1 = p.clone().addScaledVector(ev, hw).addScaledVector(eu, (rnd() - 0.5) * hl * 0.5);
-          builder.quad(t0, s0, t1, s1, pale ? this.white : this.accent, mid);
-        }
+        const a = spin + (k / n) * 6.283 + (rnd() - 0.5) * 0.3;
+        const rad = r * (k % 2 === 0 ? 1.05 + rnd() * 0.75 : 0.5 + rnd() * 0.25);
+        pts.push([u + Math.cos(a) * rad * 1.25, v + Math.sin(a) * rad]);
       }
+      surf.patch(builder, pts, col, 0.0008);
+      // Droplets flung in the direction of the throw, shrinking with distance.
+      const dir = rnd() * 6.28;
+      const drops = hero ? 3 + Math.floor(rnd() * 3) : 2;
+      for (let k = 0; k < drops; k++) {
+        const dist = r * (1.7 + rnd() * 3.4);
+        const a = dir + (rnd() - 0.5) * 1.3;
+        const dr = Math.max(0.0022, r * (0.34 - 0.06 * (dist / r - 1.7)) * (0.6 + rnd() * 0.7));
+        const cu = u + Math.cos(a) * dist * 1.2;
+        const cv = v + Math.sin(a) * dist;
+        const dn = dr > 0.004 ? 5 : 4;
+        const dp: Array<[number, number]> = [];
+        const ds = rnd() * 6.28;
+        for (let q = 0; q < dn; q++) {
+          const b = ds + (q / dn) * 6.283;
+          // Stretched along the line of flight.
+          const ex = Math.cos(b) * dr * 1.5;
+          const ey = Math.sin(b) * dr * 0.8;
+          dp.push([cu + ex * Math.cos(a) - ey * Math.sin(a), cv + ex * Math.sin(a) + ey * Math.cos(a)]);
+        }
+        surf.patch(builder, dp, col, 0.0008);
+      }
+      // A run: paint that kept going, thin, ending in a bead.
+      if (hero && rnd() < 0.6) {
+        const a = rnd() < 0.5 ? Math.PI / 2 + (rnd() - 0.5) * 0.5 : dir;
+        const len = r * (2.2 + rnd() * 2.6);
+        const wd = 0.0019 + rnd() * 0.0012;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const at = (along: number, across: number): [number, number] => [u + ca * along - sa * across, v + sa * along + ca * across];
+        surf.patch(builder, [at(r * 0.5, -wd * 1.4), at(len * 0.8, -wd), at(len * 0.92, -wd * 2), at(len, 0), at(len * 0.92, wd * 2), at(len * 0.8, wd), at(r * 0.5, wd * 1.4)], col, 0.0008);
+      }
+    }
+  }
+
+  /** Camouflage: overlapping lobed patches in two tones, stretched along the tube and wrapping round it. */
+  private camo(builder: GeoBuilder, surf: TubeSurface, main: boolean): void {
+    if (!surf.valid) return;
+    const rnd = surf.rng(0.71);
+    const hero = this.hero;
+    const spacing = (main ? 0.105 : 0.13) / (hero ? 1 : 0.42);
+    const count = Math.max(1, Math.round(surf.length / spacing));
+    for (let i = 0; i < count; i++) {
+      // Three tones: the dark one in long sweeps, the bright one in smaller islands.
+      const dark = rnd() < 0.58;
+      const u = surf.length * ((i + 0.2 + rnd() * 0.6) / count);
+      const v = rnd() * surf.girth;
+      const r = Math.min(surf.girth * 0.33, (dark ? 0.032 : 0.024) + rnd() * 0.022);
+      const n = hero ? 11 : 7;
+      const p1 = rnd() * 6.28;
+      const p2 = rnd() * 6.28;
+      const stretch = (dark ? 1.9 : 1.4) + rnd() * 0.9;
+      const lean = (rnd() - 0.5) * 1.6;
+      const pts: Array<[number, number]> = [];
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * 6.283;
+        const rad = r * (0.74 + 0.3 * Math.sin(2 * a + p1) + 0.2 * Math.sin(3 * a + p2));
+        const x = Math.cos(a) * rad * stretch;
+        const y = Math.sin(a) * rad;
+        pts.push([u + x + y * lean, v + y]);
+      }
+      surf.patch(builder, pts, dark ? this.deep : this.accent, dark ? 0.0006 : 0.001);
     }
   }
 
@@ -255,4 +249,119 @@ export class Paint {
       x += w + 0.42;
     }
   }
+}
+
+/**
+ * A tube's skin as a flat sheet: u runs along the tube in metres, v round it in metres. Patches
+ * are polygons in (u, v); `patch` cuts them along ring and facet edges and lays each piece on its
+ * facet, lifted a hair so it sits on the paint.
+ */
+class TubeSurface {
+  public readonly length: number;
+  public readonly girth: number;
+  public readonly valid: boolean;
+  private rings: THREE.Vector3[][];
+  /** Cumulative length at each ring and cumulative girth at each facet edge (measured mid-tube). */
+  private us: number[] = [0];
+  private vs: number[] = [0];
+  private centres: THREE.Vector3[];
+
+  constructor(rings: THREE.Vector3[][]) {
+    this.rings = rings;
+    this.centres = rings.map((ring) => {
+      const c = new THREE.Vector3();
+      for (const p of ring) c.add(p);
+      return c.multiplyScalar(1 / ring.length);
+    });
+    for (let i = 1; i < rings.length; i++) this.us.push(this.us[i - 1] + this.centres[i].distanceTo(this.centres[i - 1]));
+    const n = rings.length ? rings[0].length : 0;
+    const mid = rings[Math.floor(rings.length / 2)] ?? [];
+    for (let k = 0; k < n; k++) this.vs.push(this.vs[k] + mid[k].distanceTo(mid[(k + 1) % n]));
+    this.length = this.us[this.us.length - 1];
+    this.girth = this.vs[this.vs.length - 1];
+    this.valid = rings.length >= 2 && n >= 3 && this.length > 0.03 && this.girth > 0.02;
+  }
+
+  /** Repeatable random numbers for this tube. */
+  public rng(salt: number): () => number {
+    const f = this.rings[0][0];
+    let seed = (Math.floor(hash3(f.x * 31 + salt, f.y * 17 + this.length, f.z * 13) * 1e6) | 1) >>> 0;
+    return () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  }
+
+  public patch(builder: GeoBuilder, poly: Array<[number, number]>, color: ColorArg, lift: number): void {
+    const n = this.vs.length - 1;
+    let uMin = Infinity;
+    let uMax = -Infinity;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (const [u, v] of poly) {
+      uMin = Math.min(uMin, u);
+      uMax = Math.max(uMax, u);
+      vMin = Math.min(vMin, v);
+      vMax = Math.max(vMax, v);
+    }
+    if (vMax - vMin > this.girth * 0.95) return;
+    const wraps = [0];
+    if (vMin < 0) wraps.push(this.girth);
+    if (vMax > this.girth) wraps.push(-this.girth);
+    const nrm = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    for (let i = 0; i < this.us.length - 1; i++) {
+      const u0 = this.us[i];
+      const u1 = this.us[i + 1];
+      if (uMax <= u0 || uMin >= u1) continue;
+      const r0 = this.rings[i];
+      const r1 = this.rings[i + 1];
+      for (const shift of wraps) {
+        for (let k = 0; k < n; k++) {
+          const v0 = this.vs[k] - shift;
+          const v1 = this.vs[k + 1] - shift;
+          if (vMax <= v0 || vMin >= v1) continue;
+          let piece = clipHalf(poly, 0, u0, 1);
+          piece = clipHalf(piece, 0, u1, -1);
+          piece = clipHalf(piece, 1, v0, 1);
+          piece = clipHalf(piece, 1, v1, -1);
+          if (piece.length < 3) continue;
+          const a = r0[k];
+          const b = r0[(k + 1) % n];
+          const c = r1[(k + 1) % n];
+          const d = r1[k];
+          e1.subVectors(d, a);
+          e2.subVectors(b, a);
+          nrm.crossVectors(e1, e2).normalize();
+          const ref = this.centres[i];
+          if (nrm.dot(e1.copy(a).sub(ref)) < 0) nrm.multiplyScalar(-1);
+          const pts = piece.map(([u, v]) => {
+            const s = (u - u0) / (u1 - u0);
+            const t = (v - v0) / (v1 - v0);
+            return a.clone().lerp(b, t).lerp(d.clone().lerp(c, t), s).addScaledVector(nrm, lift);
+          });
+          for (let q = 1; q < pts.length - 1; q++) builder.tri(pts[0], pts[q], pts[q + 1], color, ref);
+        }
+      }
+    }
+  }
+}
+
+/** Keep the part of a polygon on one side of an axis-aligned line (Sutherland-Hodgman). */
+function clipHalf(poly: Array<[number, number]>, axis: 0 | 1, at: number, sign: 1 | -1): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % n];
+    const dp = (p[axis] - at) * sign;
+    const dq = (q[axis] - at) * sign;
+    if (dp >= 0) out.push(p);
+    if ((dp >= 0) !== (dq >= 0)) {
+      const t = dp / (dp - dq);
+      out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+    }
+  }
+  return out;
 }
