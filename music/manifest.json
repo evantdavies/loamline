@@ -1,0 +1,1447 @@
+{
+ "version": 2,
+ "themes": {
+  "alpine": {
+   "version": 1,
+   "title": "full",
+   "bpm": 130.6466,
+   "beatsPerBar": 4,
+   "bars": 12,
+   "tempo": {
+    "detected": 130.82,
+    "nominal": 120,
+    "sure": 1.05,
+    "strength": 7.09,
+    "candidates": [
+     {
+      "bpm": 130.82,
+      "strength": 7.09,
+      "prior": 0.52
+     },
+     {
+      "bpm": 65.8,
+      "strength": 7.76,
+      "prior": 0.45
+     },
+     {
+      "bpm": 87.88,
+      "strength": 6.4,
+      "prior": 0.45
+     },
+     {
+      "bpm": 100.13,
+      "strength": 3.96,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.009,
+    "downbeatClarity": 0.1
+   },
+   "key": {
+    "root": 4,
+    "mode": "major",
+    "name": "E major",
+    "overlays": "full",
+    "tonicMargin": 0.173,
+    "thirdMargin": 0.747,
+    "tonicCandidates": [
+     {
+      "root": "E",
+      "score": 0.376
+     },
+     {
+      "root": "B",
+      "score": 0.311
+     },
+     {
+      "root": "A",
+      "score": 0.288
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.873,
+     "minor": 0.127
+    },
+    "scale": {
+     "notesOf": "E major",
+     "plausible": [
+      "E major"
+     ],
+     "certainty": 1.527
+    },
+    "bassShare": {
+     "E": 0.258,
+     "A": 0.236,
+     "B": 0.228,
+     "C#": 0.165
+    },
+    "requested": "E lydian"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 22.344208,
+    "seconds": 22.044208
+   },
+   "periodic": true,
+   "fileSeconds": 22.944208,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.9438,
+   "loudnessDb": -17.7,
+   "files": {
+    "full": "alpine/full.mp3",
+    "drums": "alpine/drums.mp3",
+    "bass": "alpine/bass.mp3",
+    "harmony": "alpine/harmony.mp3",
+    "lead": "alpine/lead.mp3"
+   },
+   "bytes": {
+    "full": 403196,
+    "drums": 330476,
+    "bass": 189308,
+    "harmony": 329084,
+    "lead": 147452
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ],
+    "lead": [
+     "vocals.wav"
+    ]
+   },
+   "source": {
+    "start": 90.913,
+    "end": 112.957,
+    "startBar": 40,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.869,
+    "barsBefore": 0.74,
+    "rhythm": 0.835,
+    "wave": 0.437,
+    "levelJumpDb": 0.64,
+    "click": 1.04,
+    "xfadeDiffDb": -2.9,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "autumn": {
+   "version": 1,
+   "title": "full",
+   "bpm": 118.1239,
+   "beatsPerBar": 4,
+   "bars": 16,
+   "tempo": {
+    "detected": 118.41,
+    "nominal": 116,
+    "sure": 1.93,
+    "strength": 10.08,
+    "candidates": [
+     {
+      "bpm": 118.41,
+      "strength": 10.08,
+      "prior": 0.94
+     },
+     {
+      "bpm": 59.2,
+      "strength": 10.89,
+      "prior": 0.45
+     },
+     {
+      "bpm": 78.67,
+      "strength": 9.61,
+      "prior": 0.45
+     },
+     {
+      "bpm": 157.35,
+      "strength": 5.4,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0041,
+    "downbeatClarity": 0.31
+   },
+   "key": {
+    "root": 10,
+    "mode": "major",
+    "name": "Bb major",
+    "overlays": "fifths",
+    "tonicMargin": 0.015,
+    "thirdMargin": 0.319,
+    "tonicCandidates": [
+     {
+      "root": "Bb",
+      "score": 0.367
+     },
+     {
+      "root": "C",
+      "score": 0.361
+     },
+     {
+      "root": "F",
+      "score": 0.252
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.66,
+     "minor": 0.34
+    },
+    "scale": {
+     "notesOf": "F major",
+     "plausible": [
+      "F major"
+     ],
+     "certainty": 1.515
+    },
+    "bassShare": {
+     "Bb": 0.307,
+     "C": 0.276,
+     "D": 0.152,
+     "F": 0.137
+    },
+    "requested": "F major"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 32.808229,
+    "seconds": 32.508229
+   },
+   "periodic": true,
+   "fileSeconds": 33.408229,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.9639,
+   "loudnessDb": -17.88,
+   "files": {
+    "full": "autumn/full.mp3",
+    "drums": "autumn/drums.mp3",
+    "bass": "autumn/bass.mp3",
+    "harmony": "autumn/harmony.mp3"
+   },
+   "bytes": {
+    "full": 601244,
+    "drums": 470588,
+    "bass": 217340,
+    "harmony": 451436
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ]
+   },
+   "source": {
+    "start": 23.597,
+    "end": 56.105,
+    "startBar": 8,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.904,
+    "barsBefore": 0.601,
+    "rhythm": 0.822,
+    "wave": 0.681,
+    "levelJumpDb": 1.88,
+    "click": 0.53,
+    "xfadeDiffDb": 0.7,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "coast": {
+   "version": 1,
+   "title": "full",
+   "bpm": 96.6633,
+   "beatsPerBar": 4,
+   "bars": 16,
+   "tempo": {
+    "detected": 96.96,
+    "nominal": 96,
+    "sure": 1.58,
+    "strength": 7.63,
+    "candidates": [
+     {
+      "bpm": 96.96,
+      "strength": 7.63,
+      "prior": 0.98
+     },
+     {
+      "bpm": 72.57,
+      "strength": 10.56,
+      "prior": 0.45
+     },
+     {
+      "bpm": 144.24,
+      "strength": 9.98,
+      "prior": 0.45
+     },
+     {
+      "bpm": 106.72,
+      "strength": 3.76,
+      "prior": 0.47
+     }
+    ],
+    "loopDrift": 0.0008,
+    "downbeatClarity": 0.4
+   },
+   "key": {
+    "root": 7,
+    "mode": "major",
+    "name": "G major",
+    "overlays": "fifths",
+    "tonicMargin": 0.121,
+    "thirdMargin": 0.583,
+    "tonicCandidates": [
+     {
+      "root": "G",
+      "score": 0.272
+     },
+     {
+      "root": "A",
+      "score": 0.239
+     },
+     {
+      "root": "D",
+      "score": 0.221
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.791,
+     "minor": 0.209
+    },
+    "scale": {
+     "notesOf": "G major",
+     "plausible": [
+      "G major"
+     ],
+     "certainty": 1.341
+    },
+    "bassShare": {
+     "G": 0.182,
+     "A": 0.178,
+     "D": 0.158,
+     "B": 0.152
+    },
+    "requested": "G mixolydian"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 40.025521,
+    "seconds": 39.725521
+   },
+   "periodic": true,
+   "fileSeconds": 40.625521,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.9485,
+   "loudnessDb": -17.74,
+   "files": {
+    "full": "coast/full.mp3",
+    "drums": "coast/drums.mp3",
+    "bass": "coast/bass.mp3",
+    "harmony": "coast/harmony.mp3",
+    "lead": "coast/lead.mp3"
+   },
+   "bytes": {
+    "full": 789212,
+    "drums": 649172,
+    "bass": 309044,
+    "harmony": 523676,
+    "lead": 363692
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ],
+    "lead": [
+     "vocals.wav"
+    ]
+   },
+   "source": {
+    "start": 34.1,
+    "end": 73.826,
+    "startBar": 11,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.797,
+    "barsBefore": 0.703,
+    "rhythm": 0.928,
+    "wave": 0.583,
+    "levelJumpDb": 1.64,
+    "click": 0.3,
+    "xfadeDiffDb": -0.9,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "forest": {
+   "version": 1,
+   "title": "full",
+   "bpm": 95.9306,
+   "beatsPerBar": 4,
+   "bars": 8,
+   "tempo": {
+    "detected": 95.75,
+    "nominal": 96,
+    "sure": 2.5,
+    "strength": 10,
+    "candidates": [
+     {
+      "bpm": 95.75,
+      "strength": 10,
+      "prior": 1
+     },
+     {
+      "bpm": 63.92,
+      "strength": 8.88,
+      "prior": 0.45
+     },
+     {
+      "bpm": 127.84,
+      "strength": 6.89,
+      "prior": 0.45
+     },
+     {
+      "bpm": 85.24,
+      "strength": 3.68,
+      "prior": 0.46
+     }
+    ],
+    "loopDrift": 0.0004,
+    "downbeatClarity": 1.26
+   },
+   "key": {
+    "root": 9,
+    "mode": "major",
+    "name": "A major",
+    "overlays": "fifths",
+    "tonicMargin": 0.177,
+    "thirdMargin": 0.324,
+    "tonicCandidates": [
+     {
+      "root": "A",
+      "score": 0.461
+     },
+     {
+      "root": "G",
+      "score": 0.379
+     },
+     {
+      "root": "D",
+      "score": 0.172
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.662,
+     "minor": 0.338
+    },
+    "scale": {
+     "notesOf": "D major",
+     "plausible": [
+      "D major",
+      "G major",
+      "C major",
+      "F major"
+     ],
+     "certainty": 1.01
+    },
+    "bassShare": {
+     "G": 0.328,
+     "A": 0.325,
+     "D": 0.095,
+     "F": 0.076
+    },
+    "requested": "A minor"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 20.314479,
+    "seconds": 20.014479
+   },
+   "periodic": true,
+   "fileSeconds": 20.914479,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.8115,
+   "loudnessDb": -16.39,
+   "files": {
+    "full": "forest/full.mp3",
+    "drums": "forest/drums.mp3",
+    "bass": "forest/bass.mp3",
+    "harmony": "forest/harmony.mp3"
+   },
+   "bytes": {
+    "full": 421052,
+    "drums": 258356,
+    "bass": 155588,
+    "harmony": 238820
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ]
+   },
+   "source": {
+    "start": 77.688,
+    "end": 97.702,
+    "startBar": 25,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.917,
+    "barsBefore": 0.846,
+    "rhythm": 0.945,
+    "wave": 0.509,
+    "levelJumpDb": 0.24,
+    "click": 0.23,
+    "xfadeDiffDb": -5.2,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "garage": {
+   "version": 1,
+   "title": "full",
+   "bpm": 89.2784,
+   "beatsPerBar": 4,
+   "bars": 16,
+   "tempo": {
+    "detected": 89.29,
+    "nominal": 88,
+    "sure": 2.71,
+    "strength": 14.42,
+    "candidates": [
+     {
+      "bpm": 89.29,
+      "strength": 14.42,
+      "prior": 0.97
+     },
+     {
+      "bpm": 59.52,
+      "strength": 11.45,
+      "prior": 0.45
+     },
+     {
+      "bpm": 178.57,
+      "strength": 10.91,
+      "prior": 0.45
+     },
+     {
+      "bpm": 133.93,
+      "strength": 7.76,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0017,
+    "downbeatClarity": 0.05
+   },
+   "key": {
+    "root": 5,
+    "mode": "major",
+    "name": "F major",
+    "overlays": "full",
+    "tonicMargin": 0.174,
+    "thirdMargin": 0.528,
+    "tonicCandidates": [
+     {
+      "root": "F",
+      "score": 0.316
+     },
+     {
+      "root": "Bb",
+      "score": 0.261
+     },
+     {
+      "root": "D",
+      "score": 0.235
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.764,
+     "minor": 0.236
+    },
+    "scale": {
+     "notesOf": "F major",
+     "plausible": [
+      "F major",
+      "Bb major"
+     ],
+     "certainty": 1.168
+    },
+    "bassShare": {
+     "F": 0.199,
+     "Bb": 0.198,
+     "D": 0.182,
+     "C": 0.123
+    },
+    "requested": "F dorian"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 43.3115,
+    "seconds": 43.0115
+   },
+   "periodic": true,
+   "fileSeconds": 43.9115,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.9355,
+   "loudnessDb": -17.62,
+   "files": {
+    "full": "garage/full.mp3",
+    "drums": "garage/drums.mp3",
+    "bass": "garage/bass.mp3",
+    "harmony": "garage/harmony.mp3"
+   },
+   "bytes": {
+    "full": 773948,
+    "drums": 343532,
+    "bass": 217676,
+    "harmony": 443564
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ]
+   },
+   "source": {
+    "start": 33.661,
+    "end": 76.673,
+    "startBar": 8,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.93,
+    "barsBefore": 0.855,
+    "rhythm": 0.974,
+    "wave": 0.81,
+    "levelJumpDb": 0.21,
+    "click": 0.37,
+    "xfadeDiffDb": -2.1,
+    "crossfade": "linear",
+    "acceptable": true
+   }
+  },
+  "meadow": {
+   "version": 1,
+   "title": "full",
+   "bpm": 91.4986,
+   "beatsPerBar": 4,
+   "bars": 16,
+   "tempo": {
+    "detected": 91.47,
+    "nominal": 90,
+    "sure": 2.4,
+    "strength": 11.73,
+    "candidates": [
+     {
+      "bpm": 91.47,
+      "strength": 11.73,
+      "prior": 0.96
+     },
+     {
+      "bpm": 61.14,
+      "strength": 10.45,
+      "prior": 0.45
+     },
+     {
+      "bpm": 182.92,
+      "strength": 9.97,
+      "prior": 0.45
+     },
+     {
+      "bpm": 122.28,
+      "strength": 7.3,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0008,
+    "downbeatClarity": 1.37
+   },
+   "key": {
+    "root": 2,
+    "mode": "major",
+    "name": "D major",
+    "overlays": "fifths",
+    "tonicMargin": 0.066,
+    "thirdMargin": 0.644,
+    "tonicCandidates": [
+     {
+      "root": "D",
+      "score": 0.308
+     },
+     {
+      "root": "G",
+      "score": 0.287
+     },
+     {
+      "root": "A",
+      "score": 0.247
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.822,
+     "minor": 0.178
+    },
+    "scale": {
+     "notesOf": "D major",
+     "plausible": [
+      "D major"
+     ],
+     "certainty": 1.24
+    },
+    "bassShare": {
+     "G": 0.222,
+     "D": 0.176,
+     "A": 0.17,
+     "E": 0.151
+    },
+    "requested": "D major"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 42.267875,
+    "seconds": 41.967875
+   },
+   "periodic": true,
+   "fileSeconds": 42.867875,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.7803,
+   "loudnessDb": -16.05,
+   "files": {
+    "full": "meadow/full.mp3",
+    "drums": "meadow/drums.mp3",
+    "bass": "meadow/bass.mp3",
+    "harmony": "meadow/harmony.mp3"
+   },
+   "bytes": {
+    "full": 874316,
+    "drums": 674228,
+    "bass": 247916,
+    "harmony": 538124
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ]
+   },
+   "source": {
+    "start": 61.758,
+    "end": 103.726,
+    "startBar": 19,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.797,
+    "barsBefore": 0.83,
+    "rhythm": 0.932,
+    "wave": 0.654,
+    "levelJumpDb": 0.56,
+    "click": 0.49,
+    "xfadeDiffDb": -5.6,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "menu": {
+   "version": 1,
+   "title": "full",
+   "bpm": 71.0022,
+   "beatsPerBar": 4,
+   "bars": 16,
+   "tempo": {
+    "detected": 70.98,
+    "nominal": 72,
+    "sure": 3.23,
+    "strength": 17.12,
+    "candidates": [
+     {
+      "bpm": 70.98,
+      "strength": 17.12,
+      "prior": 0.97
+     },
+     {
+      "bpm": 142.4,
+      "strength": 11.44,
+      "prior": 0.45
+     },
+     {
+      "bpm": 94.53,
+      "strength": 6.94,
+      "prior": 0.45
+     },
+     {
+      "bpm": 108.63,
+      "strength": 6.43,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0006,
+    "downbeatClarity": 1.75
+   },
+   "key": {
+    "root": 2,
+    "mode": "major",
+    "name": "D major",
+    "overlays": "fifths",
+    "tonicMargin": 0.022,
+    "thirdMargin": 0.661,
+    "tonicCandidates": [
+     {
+      "root": "D",
+      "score": 0.298
+     },
+     {
+      "root": "A",
+      "score": 0.291
+     },
+     {
+      "root": "G",
+      "score": 0.285
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.83,
+     "minor": 0.17
+    },
+    "scale": {
+     "notesOf": "G major",
+     "plausible": [
+      "G major"
+     ],
+     "certainty": 1.534
+    },
+    "bassShare": {
+     "A": 0.236,
+     "D": 0.217,
+     "G": 0.18,
+     "E": 0.142
+    },
+    "requested": "G major"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 54.382833,
+    "seconds": 54.082833
+   },
+   "periodic": true,
+   "fileSeconds": 54.982833,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.8566,
+   "loudnessDb": -16.86,
+   "files": {
+    "full": "menu/full.mp3",
+    "drums": "menu/drums.mp3",
+    "bass": "menu/bass.mp3",
+    "harmony": "menu/harmony.mp3"
+   },
+   "bytes": {
+    "full": 1019612,
+    "drums": 399356,
+    "bass": 322580,
+    "harmony": 676124
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ]
+   },
+   "source": {
+    "start": 76.66,
+    "end": 130.742,
+    "startBar": 19,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.907,
+    "barsBefore": 0.767,
+    "rhythm": 0.88,
+    "wave": 0.736,
+    "levelJumpDb": 0.06,
+    "click": 0.58,
+    "xfadeDiffDb": -6.5,
+    "crossfade": "linear",
+    "acceptable": true
+   }
+  },
+  "mesa": {
+   "version": 1,
+   "title": "full",
+   "bpm": 84.3339,
+   "beatsPerBar": 4,
+   "bars": 8,
+   "tempo": {
+    "detected": 84.59,
+    "nominal": 84,
+    "sure": 2.01,
+    "strength": 10.65,
+    "candidates": [
+     {
+      "bpm": 84.59,
+      "strength": 10.65,
+      "prior": 0.99
+     },
+     {
+      "bpm": 56.25,
+      "strength": 11.7,
+      "prior": 0.45
+     },
+     {
+      "bpm": 169.18,
+      "strength": 9.55,
+      "prior": 0.45
+     },
+     {
+      "bpm": 112.5,
+      "strength": 8.1,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0004,
+    "downbeatClarity": 0.53
+   },
+   "key": {
+    "root": 4,
+    "mode": "major",
+    "name": "E major",
+    "overlays": "fifths",
+    "tonicMargin": 0.548,
+    "thirdMargin": 0.09,
+    "tonicCandidates": [
+     {
+      "root": "E",
+      "score": 0.611
+     },
+     {
+      "root": "D",
+      "score": 0.276
+     },
+     {
+      "root": "G",
+      "score": 0.237
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.545,
+     "minor": 0.455
+    },
+    "scale": {
+     "notesOf": "D major",
+     "plausible": [
+      "D major",
+      "G major"
+     ],
+     "certainty": 1.078
+    },
+    "bassShare": {
+     "E": 0.481,
+     "D": 0.225,
+     "G": 0.2,
+     "A": 0.033
+    },
+    "requested": "E dorian"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 23.066646,
+    "seconds": 22.766646
+   },
+   "periodic": true,
+   "fileSeconds": 23.666646,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.9452,
+   "loudnessDb": -17.71,
+   "files": {
+    "full": "mesa/full.mp3",
+    "drums": "mesa/drums.mp3",
+    "bass": "mesa/bass.mp3",
+    "harmony": "mesa/harmony.mp3",
+    "lead": "mesa/lead.mp3"
+   },
+   "bytes": {
+    "full": 459884,
+    "drums": 374588,
+    "bass": 176276,
+    "harmony": 271628,
+    "lead": 123068
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ],
+    "lead": [
+     "vocals.wav"
+    ]
+   },
+   "source": {
+    "start": 34.358,
+    "end": 57.125,
+    "startBar": 4,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.899,
+    "barsBefore": 0.909,
+    "rhythm": 0.948,
+    "wave": 0.74,
+    "levelJumpDb": 0.46,
+    "click": 0.21,
+    "xfadeDiffDb": -1.6,
+    "crossfade": "linear",
+    "acceptable": true
+   }
+  },
+  "night": {
+   "version": 1,
+   "title": "full",
+   "bpm": 100.0554,
+   "beatsPerBar": 4,
+   "bars": 16,
+   "tempo": {
+    "detected": 100,
+    "nominal": 100,
+    "sure": 2.49,
+    "strength": 10.36,
+    "candidates": [
+     {
+      "bpm": 100,
+      "strength": 10.36,
+      "prior": 1
+     },
+     {
+      "bpm": 200.88,
+      "strength": 9.22,
+      "prior": 0.45
+     },
+     {
+      "bpm": 66.75,
+      "strength": 8.27,
+      "prior": 0.45
+     },
+     {
+      "bpm": 133.93,
+      "strength": 7.68,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0015,
+    "downbeatClarity": 0.4
+   },
+   "key": {
+    "root": 5,
+    "mode": "minor",
+    "name": "F minor",
+    "overlays": "full",
+    "tonicMargin": 0.309,
+    "thirdMargin": 0.52,
+    "tonicCandidates": [
+     {
+      "root": "F",
+      "score": 0.332
+     },
+     {
+      "root": "C",
+      "score": 0.23
+     },
+     {
+      "root": "C#",
+      "score": 0.185
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.24,
+     "minor": 0.76
+    },
+    "scale": {
+     "notesOf": "Ab major",
+     "plausible": [
+      "Ab major"
+     ],
+     "certainty": 1.252
+    },
+    "bassShare": {
+     "F": 0.274,
+     "C": 0.168,
+     "C#": 0.142,
+     "E": 0.1
+    },
+    "requested": "F# dorian"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 38.678729,
+    "seconds": 38.378729
+   },
+   "periodic": true,
+   "fileSeconds": 39.278729,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.9051,
+   "loudnessDb": -17.33,
+   "files": {
+    "full": "night/full.mp3",
+    "drums": "night/drums.mp3",
+    "bass": "night/bass.mp3",
+    "harmony": "night/harmony.mp3",
+    "lead": "night/lead.mp3"
+   },
+   "bytes": {
+    "full": 768668,
+    "drums": 569516,
+    "bass": 323300,
+    "harmony": 522428,
+    "lead": 188180
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ],
+    "lead": [
+     "vocals.wav"
+    ]
+   },
+   "source": {
+    "start": 45.857,
+    "end": 84.236,
+    "startBar": 14,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.792,
+    "barsBefore": 0.747,
+    "rhythm": 0.749,
+    "wave": 0.575,
+    "levelJumpDb": 0.59,
+    "click": 0.09,
+    "xfadeDiffDb": -2.5,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "quarry": {
+   "version": 1,
+   "title": "full",
+   "bpm": 109.8983,
+   "beatsPerBar": 4,
+   "bars": 12,
+   "tempo": {
+    "detected": 109.23,
+    "nominal": 108,
+    "sure": 2.29,
+    "strength": 9.28,
+    "candidates": [
+     {
+      "bpm": 109.23,
+      "strength": 9.28,
+      "prior": 0.98
+     },
+     {
+      "bpm": 73.05,
+      "strength": 8.83,
+      "prior": 0.45
+     },
+     {
+      "bpm": 146.1,
+      "strength": 6.46,
+      "prior": 0.45
+     },
+     {
+      "bpm": 80.34,
+      "strength": 3.87,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0039,
+    "downbeatClarity": 1.42
+   },
+   "key": {
+    "root": 0,
+    "mode": "major",
+    "name": "C major",
+    "overlays": "fifths",
+    "tonicMargin": 0.673,
+    "thirdMargin": 0.131,
+    "tonicCandidates": [
+     {
+      "root": "C",
+      "score": 0.548
+     },
+     {
+      "root": "F",
+      "score": 0.179
+     },
+     {
+      "root": "G",
+      "score": 0.163
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.566,
+     "minor": 0.434
+    },
+    "scale": {
+     "notesOf": "Ab major",
+     "plausible": [
+      "Ab major",
+      "Eb major",
+      "Bb major",
+      "F major",
+      "C major"
+     ],
+     "certainty": 1.032
+    },
+    "bassShare": {
+     "C": 0.426,
+     "F": 0.127,
+     "G": 0.11,
+     "Eb": 0.089
+    },
+    "requested": "C minor"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 26.506042,
+    "seconds": 26.206042
+   },
+   "periodic": true,
+   "fileSeconds": 27.106042,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.6625,
+   "loudnessDb": -14.62,
+   "files": {
+    "full": "quarry/full.mp3",
+    "drums": "quarry/drums.mp3",
+    "bass": "quarry/bass.mp3",
+    "harmony": "quarry/harmony.mp3",
+    "lead": "quarry/lead.mp3"
+   },
+   "bytes": {
+    "full": 491084,
+    "drums": 398300,
+    "bass": 236540,
+    "harmony": 384452,
+    "lead": 180812
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ],
+    "lead": [
+     "vocals.wav"
+    ]
+   },
+   "source": {
+    "start": 88.212,
+    "end": 114.418,
+    "startBar": 35,
+    "phraseStart": true
+   },
+   "seam": {
+    "barsAfter": 0.924,
+    "barsBefore": 0.789,
+    "rhythm": 0.856,
+    "wave": 0.376,
+    "levelJumpDb": 0.49,
+    "click": 0.6,
+    "xfadeDiffDb": -0.8,
+    "crossfade": "equal-power",
+    "acceptable": true
+   }
+  },
+  "winter": {
+   "version": 1,
+   "title": "full",
+   "bpm": 76.0732,
+   "beatsPerBar": 4,
+   "bars": 8,
+   "tempo": {
+    "detected": 76.02,
+    "nominal": 76,
+    "sure": 2.47,
+    "strength": 13.43,
+    "candidates": [
+     {
+      "bpm": 76.02,
+      "strength": 13.43,
+      "prior": 1
+     },
+     {
+      "bpm": 152.02,
+      "strength": 12.1,
+      "prior": 0.45
+     },
+     {
+      "bpm": 101.37,
+      "strength": 8.67,
+      "prior": 0.45
+     },
+     {
+      "bpm": 111.72,
+      "strength": 3.35,
+      "prior": 0.45
+     }
+    ],
+    "loopDrift": 0.0014,
+    "downbeatClarity": 1.81
+   },
+   "key": {
+    "root": 6,
+    "mode": "major",
+    "name": "F# major",
+    "overlays": "fifths",
+    "tonicMargin": 0.07,
+    "thirdMargin": 0.645,
+    "tonicCandidates": [
+     {
+      "root": "F#",
+      "score": 0.297
+     },
+     {
+      "root": "Ab",
+      "score": 0.276
+     },
+     {
+      "root": "E",
+      "score": 0.266
+     }
+    ],
+    "thirdCandidates": {
+     "major": 0.822,
+     "minor": 0.178
+    },
+    "scale": {
+     "notesOf": "B major",
+     "plausible": [
+      "B major"
+     ],
+     "certainty": 1.991
+    },
+    "bassShare": {
+     "Ab": 0.245,
+     "E": 0.202,
+     "F#": 0.194,
+     "Eb": 0.127
+    },
+    "requested": "Bb lydian"
+   },
+   "loop": {
+    "start": 0.3,
+    "end": 25.538833,
+    "seconds": 25.238833
+   },
+   "periodic": true,
+   "fileSeconds": 26.138833,
+   "sampleRate": 48000,
+   "codec": "mp3",
+   "gain": 0.7387,
+   "loudnessDb": -15.57,
+   "files": {
+    "full": "winter/full.mp3",
+    "drums": "winter/drums.mp3",
+    "bass": "winter/bass.mp3",
+    "harmony": "winter/harmony.mp3"
+   },
+   "bytes": {
+    "full": 475388,
+    "drums": 303308,
+    "bass": 162068,
+    "harmony": 312908
+   },
+   "stems": {
+    "drums": [
+     "drums.wav"
+    ],
+    "bass": [
+     "bass.wav"
+    ],
+    "harmony": [
+     "other.wav"
+    ]
+   },
+   "source": {
+    "start": 68.018,
+    "end": 93.257,
+    "startBar": 17,
+    "phraseStart": false
+   },
+   "seam": {
+    "barsAfter": 0.956,
+    "barsBefore": 0.945,
+    "rhythm": 0.899,
+    "wave": 0.869,
+    "levelJumpDb": 0.05,
+    "click": 0.23,
+    "xfadeDiffDb": -9.2,
+    "crossfade": "linear",
+    "acceptable": true
+   }
+  }
+ }
+}
