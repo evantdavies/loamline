@@ -43,6 +43,30 @@ barspin, no-hander, 360, an optional backflip, then rewind. Miss a move and you 
 again; after three tries you can skip. Learned moves are saved and any station can be replayed from the
 list. It keeps no times, ghosts or medals. Tests: `node tests/tutorial/run.mjs`.
 
+## Rider levels
+
+Pick how forgiving the bike is: **Easy** (the handling the game has always had, and the default),
+**Normal** or **Expert**. The picker sits at the top of the trail select screen, with a line on what
+each level does, and in Settings. A new level applies from your next start or restart.
+
+- **Normal:** overshoot a jump onto the flat and it costs speed, or crashes you if it is bad; the
+  ground beside the trail is rough and slow.
+- **Expert:** land on the downslope or crash; trees and rocks stop you sooner; leave the trail and the
+  run is over.
+- The trail, the gates, the clock and the medal times are the same at every level: judging your speed
+  into the jumps costs almost no time, so a medal on Expert is the same time earned the hard way.
+- On Normal and Expert a landing that was nearly a crash shows **HEAVY LANDING** and costs speed.
+  Drops are judged more gently than jumps, because how hard a drop lands does not depend on speed.
+- **Records:** each level keeps its own best time, splits, score, medals and ghost on every trail (and
+  its own bests in other conditions). A harder level is strictly harder, so a run also counts for
+  every easier level: an Expert run can set your Normal and Easy records too. Trail cards, the HUD and
+  the finish card show the records of the level you picked; tasks, unlocks and credits work as before.
+- The **skills park** always rides Easy. In **multiplayer** the host picks the room's level in the
+  lobby and everyone rides it. A **ghost link** carries its level (and condition), and racing a rival
+  puts you on the rival's level for that ride; rivals and replays from Normal or Expert are tagged.
+- Finish a trail with gold on Easy and the finish card offers Normal once.
+- `node tests/difficulty/run.mjs` (or `npm run test:difficulty`) runs the level tests.
+
 ## Conditions
 
 Any trail can be ridden in other conditions: **wet** or damp ground, **wind** (breezy or strong, from

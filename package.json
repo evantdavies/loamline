@@ -12,6 +12,7 @@
     "test:ghost": "node tests/ghost/run.mjs",
     "test:nav": "node tests/nav/run.mjs",
     "test:pwa": "node tests/pwa/run.mjs",
+    "test:difficulty": "node tests/difficulty/run.mjs",
     "icons": "node tools/icons/render.mjs"
   },
   "dependencies": {

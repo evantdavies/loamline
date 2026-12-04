@@ -9,6 +9,8 @@ import { CaptureUI } from './CaptureUI';
 import { GhostShareUI } from './GhostShareUI';
 import { TrailsUI } from './TrailsUI';
 import { ConditionsUI, pickerHtml } from './ConditionsUI';
+import { bindLevelSetting, LevelsUI, levelPickerHtml, levelSettingRowHtml, levelTagHtml } from './LevelsUI';
+import { bestAt, medalTimesAt, selectedLevel } from './levelsStore';
 import { bindMusicSetting, musicSettingRowHtml } from '../audio/MusicSettings';
 import { bindInstall, installNavHtml } from '../pwa/pwa';
 import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
@@ -54,6 +56,8 @@ export class UIManager {
   private trails: TrailsUI;
   /** Riding conditions: trail-card pickers, finish block, HUD chip (see ConditionsUI). */
   private conditions: ConditionsUI;
+  /** Rider levels: trail-select picker, settings row, tags, results nudge (see LevelsUI). */
+  private levels: LevelsUI;
   /** A trail is building behind the loading card: nothing may redraw over it. */
   private loading = false;
   // Cached HUD element refs; values are diffed so the DOM is only touched on change.
@@ -101,6 +105,7 @@ export class UIManager {
     this.conditions = new ConditionsUI(engine, () => {
       if (this.engine.mode === 'menu') this.render();
     });
+    this.levels = new LevelsUI(engine, () => this.render());
     this.mp.checkInviteLink();
     // Trail first: it stands down while a ghost is in the address, and the ghost check then clears the address.
     this.trails.checkTrailLink();
@@ -318,11 +323,12 @@ export class UIManager {
     let bellsTotal = 0;
     let ridden = 0;
 
+    const level = selectedLevel(profile); // best times and medals shown at the picked rider level
     const cards = ZONES.map((z) => {
       const doneCount = z.challenges.filter((c) => profile.completedChallenges[c.id]).length;
       const pct = z.challenges.length ? Math.round((doneCount / z.challenges.length) * 100) : 0;
-      const best = profile.bestTimes[z.id];
-      const medal = this.engine.getMedalFor(z.id, best);
+      const { best, medal } = bestAt(profile, z.id, level);
+      const zMedals = medalTimesAt(z.id, level);
       const bells = Math.min(bellsIn(z.id), z.cargoTagCount);
       const diff = Math.max(0, Math.min(5, Math.round(z.difficulty)));
       const stars = '★'.repeat(diff) + '☆'.repeat(5 - diff);
@@ -357,7 +363,7 @@ export class UIManager {
           <div class="zone-foot">
             <div class="zone-stats">
               <div><span>Best</span><strong>${best !== undefined ? formatTime(best) : '—'}</strong></div>
-              <div><span>${nextMedal ? `<i class="h2-medal ${nextMedal}"></i>Target` : 'Status'}</span><strong>${nextMedal ? formatTime(z.medals[nextMedal]) : 'Gold'}</strong></div>
+              <div><span>${nextMedal ? `<i class="h2-medal ${nextMedal}"></i>Target` : 'Status'}</span><strong>${nextMedal ? formatTime(zMedals[nextMedal]) : 'Gold'}</strong></div>
               <div><span>Tasks</span><strong>${doneCount}/${z.challenges.length}</strong></div>
               ${z.cargoTagCount > 0 ? `<div><span>Bells</span><strong class="bells">${bells}/${z.cargoTagCount}</strong></div>` : ''}
             </div>
@@ -397,6 +403,7 @@ export class UIManager {
             <button class="btn ghost-close" data-action="close-sub">← Back</button>
           </div>
           ${summary}
+          ${levelPickerHtml(this.engine)}
           <div class="panel-body">
             ${this.trails.zonesHtml()}<div class="zones-grid">${cards}</div>
           </div>
@@ -467,7 +474,7 @@ export class UIManager {
               <div>
                 <div class="replay-list-title">
                   <span>${r.zoneName}</span>
-                  <span class="status-tag ${r.finished ? 'ok' : 'clip'}">${r.finished ? 'Finished' : 'Clip'}</span>
+                  <span class="status-tag ${r.finished ? 'ok' : 'clip'}">${r.finished ? 'Finished' : 'Clip'}</span>${levelTagHtml(r.level)}
                 </div>
                 <div class="replay-list-meta">
                   ${r.dateStr} · ${r.duration.toFixed(1)}s · ${r.score.toLocaleString()} pts · ${getBikeById(r.bikeId).name}
@@ -603,6 +610,7 @@ export class UIManager {
             <button class="btn lime" data-action="${fromPause ? 'close-pause-settings' : 'close-sub'}">Done</button>
           </div>
           <div class="panel-body settings-list">
+${levelSettingRowHtml(s)}
             <div class="setting-row">
               <div>
                 <div class="setting-label">Camera Perspective</div>
@@ -804,6 +812,7 @@ ${musicSettingRowHtml(s)}
     this.ghostShare.bind(this.root);
     this.trails.bind(this.root);
     this.conditions.bind(this.root);
+    this.levels.bind(this.root);
     this.bindSettingsControls();
     bindInstall(this.root);
   }
@@ -883,6 +892,7 @@ ${musicSettingRowHtml(s)}
       });
     }
     bindMusicSetting(this.root, this.engine);
+    bindLevelSetting(this.root, this.engine);
     if (units) {
       units.addEventListener('change', () => {
         s.units = units.value as typeof s.units;
@@ -1178,11 +1188,11 @@ ${musicSettingRowHtml(s)}
           .map((c) => `<i class="h2-tick" style="left:${((c.s / finishS) * 100).toFixed(1)}%"></i>`)
           .join('')
       : '';
-    const best = this.engine.profile.bestTimes[this.engine.currentZoneId];
-    const medal = this.engine.getMedalFor(this.engine.currentZoneId, best);
+    const { best, medal } = bestAt(this.engine.profile, this.engine.currentZoneId, this.engine.difficulty); // the run's rider level
     const next = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
+    const lvMedals = medalTimesAt(this.engine.currentZoneId, this.engine.difficulty);
     const targetHtml = !this.engine.conditionHome ? this.conditions.hudTargetHtml() :
-      (next ? `<span class="h2-medal ${next}"></span>${next.toUpperCase()} ${formatTime(meta.medals[next])}` : `<span class="h2-medal gold"></span>GOLD`) +
+      (next ? `<span class="h2-medal ${next}"></span>${next.toUpperCase()} ${formatTime(lvMedals[next])}` : `<span class="h2-medal gold"></span>GOLD`) +
       (best !== undefined ? `<span class="h2-sep">·</span>BEST ${formatTime(best)}` : '');
     const camLabel = (): string => (settings.cameraMode === 'first_person' ? 'HELMET' : settings.cameraMode === 'chase' ? 'CHASE' : 'LOW');
 
@@ -1191,7 +1201,7 @@ ${musicSettingRowHtml(s)}
         <div class="h2-top">
           <div class="h2-left pointer-auto" id="h2-tasks-toggle">
             <div class="h2-zone" style="--zone:${meta.accent}">
-              <span>${meta.name}</span>
+              <span>${meta.name}</span>${this.levels.hudTagHtml()}
               <span class="h2-count" id="h2-taskcount"></span>
             </div>
             ${meta.cargoTagCount > 0 ? `<div class="h2-bells">COWBELLS <strong id="h2-bells"></strong></div>` : ''}
@@ -1446,7 +1456,7 @@ ${musicSettingRowHtml(s)}
         <div class="panel-window pause-window">
           <div class="panel-header">
             <div>
-              <div class="panel-eyebrow">${meta.name.toUpperCase()}</div>
+              <div class="panel-eyebrow">${meta.name.toUpperCase()}${this.levels.pauseSuffix()}</div>
               <h2>Paused</h2>
             </div>
             <button class="btn lime" data-pause-act="resume">Resume →</button>
@@ -1498,10 +1508,12 @@ ${musicSettingRowHtml(s)}
     const curIdx = ZONES.findIndex((z) => z.id === st.zoneId);
     const nextZone = this.trails.nextZoneAfter(st.zoneId) ?? ZONES[(curIdx + 1) % ZONES.length];
     const offCond = this.conditions.offHome(st.zoneId); // another condition: its own record, no medal
-    const medal = offCond ? null : this.engine.getMedalFor(st.zoneId, st.finishTime);
+    const finLevel = st.zoneId === this.engine.currentZoneId ? this.engine.difficulty : 'easy'; // medals at the rider level ridden
+    const medal = offCond ? null : this.engine.getMedalFor(st.zoneId, st.finishTime, finLevel);
     const medalName = medal ? `${medal.charAt(0).toUpperCase() + medal.slice(1)} Medal` : 'Run Complete';
+    const finMedals = medalTimesAt(st.zoneId, finLevel);
     const row = (m: MedalName): string =>
-      `<div class="fin-target ${st.finishTime <= meta.medals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span><span>${m}</span><strong>${formatTime(meta.medals[m])}</strong></div>`;
+      `<div class="fin-target ${st.finishTime <= finMedals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span><span>${m}</span><strong>${formatTime(finMedals[m])}</strong></div>`;
 
     const trickCounts: [number, string, string][] = [
       [st.backflips, 'backflip', 'backflips'],
@@ -1519,7 +1531,7 @@ ${musicSettingRowHtml(s)}
 
     const chase: MedalName | null = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
     const chaseHtml = chase
-      ? `<span class="h2-medal ${chase}"></span><b>${Math.max(0.01, st.finishTime - meta.medals[chase]).toFixed(2)}s</b> faster for ${chase}`
+      ? `<span class="h2-medal ${chase}"></span><b>${Math.max(0.01, st.finishTime - finMedals[chase]).toFixed(2)}s</b> faster for ${chase}`
       : `<span class="h2-medal gold"></span>Gold time beaten — chase your personal ghost`;
 
     return `
@@ -1530,7 +1542,7 @@ ${musicSettingRowHtml(s)}
             <div>
               <div class="fin-zone">${meta.name}</div>
               <div class="fin-time">${formatTime(st.finishTime)}</div>
-              <div class="fin-sub">${medalName}${data.newRecord ? ' · New Personal Best' : ''}</div>
+              <div class="fin-sub">${medalName}${data.newRecord ? ' · New Personal Best' : ''}${this.levels.finishTagHtml(st)}</div>
             </div>
             <div class="coin-pill" style="margin-left:auto">
               <svg class="cr-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5L14 8L8 14.5L2 8L8 1.5Z" stroke="currentColor" stroke-width="1.5"/></svg>
@@ -1542,6 +1554,7 @@ ${musicSettingRowHtml(s)}
             ${offCond ? '' : `<div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
             <div class="fin-chase${chase ? '' : ' done'}">${chaseHtml}</div>`}
             ${this.conditions.finishHtml(st)}
+            ${this.levels.nudgeHtml(st)}
             <div class="fin-grid">
               <div><span>Score</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
               <div><span>Top speed</span><strong>${this.engine.profile.settings.units === 'mph' ? `${Math.round(st.maxSpeedKmh * 0.621371)} mph` : `${Math.round(st.maxSpeedKmh)} km/h`}</strong></div>

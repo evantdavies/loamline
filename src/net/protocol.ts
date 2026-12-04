@@ -24,6 +24,7 @@ import { isZoneId as isKnownZoneId } from '../data/zones';
 import { BikeUpgrades, LiveryConfig, LiveryPattern, ZoneId } from '../types';
 import { MAX_GEN_ID_LENGTH } from '../world/TrailGen';
 import { isConditionCode } from '../world/Conditions';
+import { cleanDifficulty } from '../physics/Difficulty';
 import { GameMode, MAX_RIDERS, NET_PROTOCOL, PeerId, ReactionKind, RiderIdentity } from './types';
 
 export const MAX_NAME_LENGTH = 16;
@@ -124,6 +125,8 @@ export interface RoomMsg {
   sd?: 0 | 1;
   /** riding condition code (default standard, see src/world/Conditions.ts) */
   cd?: string;
+  /** rider level, 'normal' or 'expert' (absent or unreadable = easy, see src/physics/Difficulty.ts). Not checked: older pages ignore it. */
+  dl?: string;
 }
 
 export interface MeMsg extends WireIdentity {
@@ -398,6 +401,7 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
     nx: nx as number | null,
     sd: o.sd === 1 ? 1 : 0,
     cd: (o.cd ?? '100000') as string,
+    dl: cleanDifficulty(o.dl),
   };
 }
 

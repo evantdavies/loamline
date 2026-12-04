@@ -445,5 +445,47 @@ test('riding conditions: a wet run carries its condition (v3), standard runs sta
   assert.ok(!res.ok && res.reason === 'condition');
   // The condition costs a few bytes only.
   assert.ok(packRun(runFrom(s, { cond: '122200' }), 3).length - packRun(runFrom(s), 2).length <= 8);
-  assert.equal(SHARE_FORMAT_VERSION, 3);
+  assert.equal(SHARE_FORMAT_VERSION, 4, 'rider levels added format 4');
+});
+
+test('rider levels: a Normal or Expert run carries its level (v4) with its condition; Easy runs are written as before', async () => {
+  const s = sim('red_mesa');
+  for (const level of ['normal', 'expert'] as const) {
+    for (const cond of [undefined, '122200']) {
+      const code = await encodeRun(runFrom(s, { level, cond }), { compress: false });
+      assert.equal(fromBase64Url(code)![0] >> 1, 4);
+      const r = await decodeRun(code, NOW);
+      assert.ok(r.ok, r.ok ? '' : r.reason);
+      if (r.ok) {
+        assert.equal(r.run.level, level);
+        assert.equal(r.run.cond, cond ?? '100000');
+        assertClose({ ...runFrom(s), cond: cond ?? '100000' }, r.run);
+      }
+    }
+  }
+  // Easy (explicit or absent) is byte for byte what it was: version 2, or 3 with a condition.
+  for (const level of [undefined, 'easy'] as const) {
+    assert.equal(await encodeRun(runFrom(s, { level }), { compress: false }), await encodeRun(runFrom(s), { compress: false, version: 2 }));
+    assert.equal(await encodeRun(runFrom(s, { level, cond: '122200' }), { compress: false }), await encodeRun(runFrom(s, { cond: '122200' }), { compress: false, version: 3 }));
+    const d = await decodeRun(await encodeRun(runFrom(s, { level }), { compress: false }), NOW);
+    assert.ok(d.ok && d.run.level === undefined, 'decodes as Easy');
+  }
+  // An unknown level byte is refused with a plain message, not trusted.
+  const body = packRun(runFrom(s, { level: 'expert' }), 4);
+  const v3 = packRun(runFrom(s), 3);
+  // The level byte sits right after the condition string: find where the two bodies first differ.
+  let i = 0;
+  while (i < v3.length && body[i] === v3[i]) i++;
+  assert.equal(body[i], 2, 'expert byte');
+  const evil = body.slice();
+  evil[i] = 7;
+  const len = evil.length - 4;
+  const crc = crc32(evil.subarray(0, len));
+  evil[len] = crc & 255;
+  evil[len + 1] = (crc >>> 8) & 255;
+  evil[len + 2] = (crc >>> 16) & 255;
+  evil[len + 3] = (crc >>> 24) & 255;
+  const res = unpackRun(evil, NOW, 4);
+  assert.ok(!res.ok && res.reason === 'level' && /Reload/.test(res.error));
+  assert.equal(body.length - v3.length, 1, 'the level costs one byte');
 });

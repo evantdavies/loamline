@@ -16,6 +16,8 @@ export interface TerrainSample {
   trailS: number;
   trailLat: number;
   trailDist: number;
+  /** Metres beyond the trail edge and its first 0.6 m of verge (0 on the trail, 99 with no trail in reach). */
+  trailOff: number;
 }
 
 export interface Terrain {
@@ -232,7 +234,7 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
   const sampleLoc = (x: number, z: number, loc: TrailLocation | null): TerrainSample => {
     const nat = naturalHeight(x, z);
     if (!loc) {
-      return { height: nat, surface: theme.offTrailSurface, onTrail: false, trailS: -1, trailLat: 0, trailDist: 99 };
+      return { height: nat, surface: theme.offTrailSurface, onTrail: false, trailS: -1, trailLat: 0, trailDist: 99, trailOff: 99 };
     }
     const hw = trail.halfWidthAt(loc);
     if (loc.dist >= hw + SHOULDER) {
@@ -243,6 +245,7 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
         trailS: loc.s,
         trailLat: loc.lat,
         trailDist: loc.dist,
+        trailOff: loc.dist - hw - 0.6,
       };
     }
     const th = trail.heightAt(loc, x, z);
@@ -255,6 +258,7 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
       trailS: loc.s,
       trailLat: loc.lat,
       trailDist: loc.dist,
+      trailOff: Math.max(0, loc.dist - hw - 0.6),
     };
   };
 

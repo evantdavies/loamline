@@ -42,7 +42,9 @@ import { LineTracker } from '../world/LineTracker';
 import { laneHint } from '../world/LineHints';
 import type { LanePref } from '../world/Trail';
 import { Tutorial } from '../tutorial/Tutorial';
-import { Ghost, loadOwnGhost, saveGhost } from './Ghost';
+import { Ghost } from './Ghost';
+import { cleanDifficulty, type Difficulty } from '../physics/Difficulty';
+import { medalAt, recordLevelFinish, rideLevel, splitsAt } from '../ui/levelsStore';
 import { PostFx } from './PostFx';
 import { Sky } from './Sky';
 import { Weather } from '../effects/Weather';
@@ -262,7 +264,7 @@ export class GameEngine {
 
     this.physics = new BikePhysics(spec, {
       onHop: (charge) => this.handleHop(charge),
-      onLanding: (q, imp, h, t, isDrop) => this.handleLanding(q, imp, h, t, isDrop),
+      onLanding: (q, imp, h, t, isDrop, heavy) => this.handleLanding(q, imp, h, t, isDrop, heavy ?? 0),
       onPumpBoost: (gain) => this.handlePumpBoost(gain),
       onTrick: (name, pts, col) => this.handleTrick(name, pts, col),
       onManualComplete: (timeSec, dist) => this.handleManualComplete(timeSec, dist),
@@ -378,7 +380,9 @@ export class GameEngine {
   /** Other racers' bikes. Created in the constructor (after the scene). */
   private remotes!: RemoteRiders;
   /** The multiplayer race the engine is riding, or null (solo play, menus, spectating). */
-  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean; loadedSent: boolean; cond?: string } | null = null;
+  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean; loadedSent: boolean; cond?: string; level?: Difficulty } | null = null;
+  /** Rider level of the current run (src/physics/Difficulty.ts), fixed when it begins. See src/ui/levelsStore.ts. */
+  public difficulty: Difficulty = 'easy';
   /** Riding condition of the current run (src/world/Conditions.ts) and whether it is the trail's home condition (ordinary records). */
   public condition = STANDARD_CODE;
   public conditionHome = true;
@@ -423,7 +427,7 @@ export class GameEngine {
     try {
       switch (e.type) {
         case 'countdown':
-          this.beginNetRace(e.zoneId, e.raceId, e.slot, e.cond);
+          this.beginNetRace(e.zoneId, e.raceId, e.slot, e.cond, e.level);
           break;
         case 'results':
           if (this.mpRace) this.mpRace.closed = true;
@@ -482,7 +486,7 @@ export class GameEngine {
   }
 
   /** Line up for race `raceId` on `zoneId`, grid slot `slot`. Also used for a rematch mid-ride. */
-  private beginNetRace(zoneId: ZoneId, raceId: number, slot: number, cond?: string): void {
+  private beginNetRace(zoneId: ZoneId, raceId: number, slot: number, cond?: string, level?: Difficulty): void {
     if (!isZoneId(zoneId)) return;
     // Called away from the garage: tell the room about the bike / paint picked there (openMenu would).
     if (this.mode === 'garage') {
@@ -494,7 +498,7 @@ export class GameEngine {
     }
     const sl = Number.isFinite(slot) ? Math.max(0, Math.min(MAX_RIDERS - 1, Math.floor(slot))) : 0;
     if (this.specOn) this.stopSpectating(false);
-    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false, loadedSent: false, cond };
+    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false, loadedSent: false, cond, level: cleanDifficulty(level) };
     const rc = this.net.raceClock();
     // No GO yet while the host waits for everyone to load: run the pose clock from well before it.
     this.mpClock = Number.isFinite(rc) ? Math.min(0, rc) : -60;
@@ -899,6 +903,9 @@ export class GameEngine {
     this.condition = this.mpRace ? fitCondition(zoneId, this.mpRace.cond ?? STANDARD_CODE) : rideCondition(this.profile, zoneId);
     this.conditionHome = !!this.mpRace || isHome(zoneId, this.condition);
     this.weather.begin(this.world, this.condition);
+    // Rider level: a race rides the room's, a solo run the picked one (the skills park always Easy).
+    this.difficulty = this.mpRace ? cleanDifficulty(this.mpRace.level) : rideLevel(this.profile, zoneId);
+    this.physics.setDifficulty(this.difficulty);
     this.refreshBikeAppearance();
     this.mode = 'riding';
     this.paused = false;
@@ -914,7 +921,7 @@ export class GameEngine {
     else this.mpGrid = null;
     this.soloPoseClock = 0;
     this.runStats = this.createEmptyRunStats(zoneId);
-    this.ghost.load(zoneId);
+    this.ghost.load(zoneId, this.difficulty);
     if (!this.conditionHome) this.ghost.setData(null); // your ghost is a standard run
     this.runStarted = false;
     this.splitTimes = [];
@@ -1067,6 +1074,7 @@ export class GameEngine {
     );
     if (this.world && this.world.zoneId === this.currentZoneId) saved.sig = this.world.trail.signature();
     if (this.condition !== STANDARD_CODE) saved.cond = this.condition;
+    if (this.difficulty !== 'easy') saved.level = this.difficulty;
     this.replays = saveReplay(saved);
     this.callbacks.onReplaysChange(this.replays);
     this.pushToast('REPLAY SAVED', `${meta.name} · ${saved.duration.toFixed(1)}s`, '#38bdf8');
@@ -1103,13 +1111,9 @@ export class GameEngine {
     this.pushPopup(names[next], 0, '#e2e8f0');
   }
 
-  public getMedalFor(zoneId: ZoneId, time: number | undefined): Medal {
-    if (time === undefined) return null;
-    const m = getZoneMeta(zoneId).medals;
-    if (time <= m.gold) return 'gold';
-    if (time <= m.silver) return 'silver';
-    if (time <= m.bronze) return 'bronze';
-    return null;
+  /** Medal for a time on a trail at a rider level (default Easy: the trail's own medal times). */
+  public getMedalFor(zoneId: ZoneId, time: number | undefined, level: Difficulty = 'easy'): Medal {
+    return medalAt(zoneId, time, level);
   }
 
   // ============== PHYSICS EVENT HANDLERS ==============
@@ -1170,7 +1174,8 @@ export class GameEngine {
     impactSpeed: number,
     airHeight: number,
     airTime: number,
-    isDrop: boolean
+    isDrop: boolean,
+    heavy = 0
   ): void {
     const s = this.physics.state;
     this.sound.playLanding(impactSpeed / 12, s.surface);
@@ -1208,7 +1213,7 @@ export class GameEngine {
     } else {
       const banked = Math.round(this.runStats.comboScore * 0.4);
       this.runStats.score += banked;
-      this.pushPopup('SKETCHY', banked, '#f59e0b');
+      this.pushPopup(heavy > 0.3 ? 'HEAVY LANDING' : 'SKETCHY', banked, heavy > 0.3 ? '#f97316' : '#f59e0b');
     }
     this.runStats.comboScore = 0;
     this.runStats.comboCount = 0;
@@ -1797,12 +1802,14 @@ export class GameEngine {
 
     this.runStats.currentCheckpoint += 1;
     this.splitTimes.push(this.runStats.elapsedTime);
-    const best = this.mpRace || !this.conditionHome ? undefined : this.profile.bestSplits?.[this.currentZoneId];
+    const best = this.mpRace || !this.conditionHome ? undefined : splitsAt(this.profile, this.currentZoneId, this.difficulty);
     const delta = best && best[cpIdx] !== undefined ? this.runStats.elapsedTime - best[cpIdx] : null;
     this.splitDelta = { value: delta, label: cp.label ?? '', timeLeft: 3.2 };
 
     if (cp.isFinish) {
       this.runStats.finished = true;
+      // Rolling out past the line is never judged: the rider level applies to the timed run only.
+      this.physics.setDifficulty('easy');
       this.runStats.finishTime = this.runStats.elapsedTime;
       this.sound.playFinish();
       this.sound.playCheer(1);
@@ -1818,7 +1825,7 @@ export class GameEngine {
       }
       if (!this.conditionHome) {
         // Another condition: its own best only (src/ui/conditionsStore.ts); standard records untouched.
-        const coins = 40 + Math.round(this.runStats.score * 0.02) + recordConditionFinish(this.profile, this.currentZoneId, this.condition, this.runStats.finishTime, this.runStats.score).bonus;
+        const coins = 40 + Math.round(this.runStats.score * 0.02) + recordConditionFinish(this.profile, this.currentZoneId, this.condition, this.runStats.finishTime, this.runStats.score, Date.now(), this.difficulty).bonus;
         this.lastMedal = null;
         this.awardMudCoins(coins);
         this.runCoinsEarned += coins;
@@ -1830,28 +1837,10 @@ export class GameEngine {
         return;
       }
 
-      let newRecord = false;
-      const prevBest = this.profile.bestTimes[this.currentZoneId];
-      if (prevBest === undefined || this.runStats.finishTime < prevBest) {
-        this.profile.bestTimes[this.currentZoneId] = Math.round(this.runStats.finishTime * 100) / 100;
-        if (!this.profile.bestSplits) this.profile.bestSplits = {};
-        this.profile.bestSplits[this.currentZoneId] = this.splitTimes.slice();
-        saveGhost(this.currentZoneId, this.runStats.finishTime, this.recorder.getFrames());
-        newRecord = true;
-      } else {
-        // No ghost to chase (a ghost recorded on an older layout of the trail is dropped), or this run
-        // beat the one stored: this run becomes the ghost, with its splits, until a faster one replaces it.
-        const stored = loadOwnGhost(this.currentZoneId);
-        if (!stored || this.runStats.finishTime < stored.time) {
-          saveGhost(this.currentZoneId, this.runStats.finishTime, this.recorder.getFrames());
-          if (!this.profile.bestSplits) this.profile.bestSplits = {};
-          if (!this.profile.bestSplits[this.currentZoneId]) this.profile.bestSplits[this.currentZoneId] = this.splitTimes.slice();
-        }
-      }
-      const prevScore = this.profile.bestScores[this.currentZoneId] ?? 0;
-      if (this.runStats.score > prevScore) this.profile.bestScores[this.currentZoneId] = Math.round(this.runStats.score);
+      // Best time, splits, score and ghost at the level ridden and every easier one (src/ui/levelsStore.ts).
+      const newRecord = recordLevelFinish(this.profile, this.currentZoneId, this.difficulty, this.runStats.finishTime, this.splitTimes, this.runStats.score, this.recorder.getFrames()).newRecord;
 
-      this.lastMedal = this.getMedalFor(this.currentZoneId, this.runStats.finishTime);
+      this.lastMedal = this.getMedalFor(this.currentZoneId, this.runStats.finishTime, this.difficulty);
       const medalBonus = this.lastMedal === 'gold' ? 150 : this.lastMedal === 'silver' ? 90 : this.lastMedal === 'bronze' ? 50 : 0;
       const finishCoins = 40 + medalBonus + Math.round(this.runStats.score * 0.02);
       this.awardMudCoins(finishCoins);

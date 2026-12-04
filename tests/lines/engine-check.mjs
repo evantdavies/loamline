@@ -5,7 +5,7 @@
 // report time, crashes, medal, score and the 'line' events; then rewind from inside a split and
 // check the bike lands on the trail before the split, not on the island.
 import { createRequire } from 'module';
-const require = createRequire('/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(`${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const url = process.env.URL || 'http://127.0.0.1:5210/';
 const zones = (process.env.ZONES || 'red_mesa').split(',');

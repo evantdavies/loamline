@@ -18,6 +18,8 @@ import {
 import { RunStats, ZoneId, ZoneMeta } from '../types';
 import { dailyZoneId, randomZoneId } from '../world/TrailGen';
 import { lobbyConditionHtml, roomConditionForZone } from './ConditionsUI';
+import { lobbyLevelHtml } from './LevelsUI';
+import { selectedLevel } from './levelsStore';
 import './mp-modes.css';
 import { OFFLINE_ROOM_MESSAGE, roomNeedsNetwork } from '../pwa/offline';
 
@@ -761,6 +763,7 @@ export class MultiplayerUI {
           <div class="mp-sec-title mp-sec-gap">Trail</div>
           ${trailHtml}
           ${lobbyConditionHtml(this.engine)}
+          ${lobbyLevelHtml(this.engine)}
         </section>
       </div>`;
     const foot = `
@@ -1561,6 +1564,7 @@ export class MultiplayerUI {
       const cur = this.engine.currentZoneId;
       const zone = ZONES.some((z) => z.id === cur) || (isGenerated(cur) && isZoneId(cur)) ? cur : 'honey_run';
       const code = net.createRoom(this.engine.getRiderIdentity(), zone);
+      net.setDifficulty?.(selectedLevel(this.engine.profile)); // the room starts at the host's own rider level
       if (code) this.setUrlRoom(code);
     } else {
       net.joinRoom(a.code, this.engine.getRiderIdentity());

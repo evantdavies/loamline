@@ -8,6 +8,7 @@
  */
 import { BikeUpgrades, LiveryConfig, ZoneId } from '../types';
 import { STANDARD_CODE } from '../world/Conditions';
+import type { Difficulty } from '../physics/Difficulty';
 
 /**
  * Wire protocol version. Peers on different versions refuse each other politely ("everyone needs to
@@ -136,6 +137,11 @@ export interface SessionState {
   zoneId: ZoneId;
   /** Riding condition code the host picked with the trail (src/world/Conditions.ts); standard by default. */
   cond: string;
+  /**
+   * Rider level the host picked (src/physics/Difficulty.ts); Easy by default. Carried as an optional
+   * field (`dl`) that pages from before levels ignore; a missing or unreadable level is Easy.
+   */
+  level: Difficulty;
   /** Increments for every race called in this room. */
   raceId: number;
   /** In join order. Includes self. */
@@ -163,7 +169,7 @@ export type SessionEvent =
   | { type: 'player_left'; player: RoomPlayer }
   | { type: 'host_changed'; player: RoomPlayer }
   /** A race was called and the local player is in it: load `zoneId`, line up on `slot`, hold until GO. */
-  | { type: 'countdown'; zoneId: ZoneId; raceId: number; slot: number; cond?: string }
+  | { type: 'countdown'; zoneId: ZoneId; raceId: number; slot: number; cond?: string; level?: Difficulty }
   /** `raceClock()` just crossed zero. */
   | { type: 'go'; raceId: number }
   | { type: 'player_finished'; player: RoomPlayer; place: number }
@@ -203,6 +209,8 @@ export interface NetSessionApi {
   setZone(zoneId: ZoneId): void;
   /** Riding condition for the next race (lobby or results). Invalid codes are ignored. */
   setCondition?(code: string): void;
+  /** Rider level for the next race (lobby or results). Anything but a known level is ignored. */
+  setDifficulty?(level: Difficulty): void;
   /** Lobby (or results) only. */
   setMode(mode: GameMode): void;
   /**
@@ -261,6 +269,7 @@ export function createInitialSessionState(): SessionState {
     phase: 'lobby',
     zoneId: 'honey_run',
     cond: STANDARD_CODE,
+    level: 'easy',
     raceId: 0,
     players: [],
     spectating: false,

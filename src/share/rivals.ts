@@ -28,6 +28,8 @@ export interface RivalEntry {
   code: string;
   /** Riding condition the run was set in (absent = standard). Only raced in that condition. */
   cond?: string;
+  /** Rider level the run was set at (absent = Easy). Only raced at that level. */
+  level?: 'normal' | 'expert';
 }
 
 interface Store {
@@ -68,6 +70,7 @@ function validEntry(v: unknown): RivalEntry | null {
     added: num(e.added) ?? 0,
     code: e.code,
     ...(typeof e.cond === 'string' && /^1[0-2][0-2][0-7][0-2][0-2]$/.test(e.cond) && e.cond !== '100000' ? { cond: e.cond } : {}),
+    ...(e.level === 'normal' || e.level === 'expert' ? { level: e.level } : {}),
   };
 }
 

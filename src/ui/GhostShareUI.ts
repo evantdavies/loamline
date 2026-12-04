@@ -25,6 +25,10 @@ import { STANDARD_CODE, shortCondition } from '../world/Conditions';
 import { clearSessionCondition, homeCondition, setSessionCondition } from './conditionsStore';
 import { conditionNoteHtml } from './ConditionsUI';
 import { RivalRace, staleRivalText } from '../share/RivalRace';
+import { DIFFICULTY_LABEL, levelsCoveredBy, type Difficulty } from '../physics/Difficulty';
+import { levelTables } from '../data/levelRecords';
+import { clearSessionLevel, dropLevelSplits, selectedLevel, setSessionLevel } from './levelsStore';
+import { levelNoteHtml, levelTagHtml } from './LevelsUI';
 import type { ReplayFrame, RunStats, ZoneId } from '../types';
 
 const SHARE_LINE = 'Race my ghost in Loamline.';
@@ -65,7 +69,7 @@ export class GhostShareUI {
   private hudEl: HTMLElement | null = null;
   private encodeSeq = 0;
   private pendingCode: string | null = null;
-  private cache: { at: number; rivals: RivalEntry[]; own: Map<string, number> } | null = null;
+  private cache: { at: number; rivals: RivalEntry[]; own: Map<string, number>; level?: Difficulty } | null = null;
 
   constructor(
     private engine: GameEngine,
@@ -96,14 +100,10 @@ export class GhostShareUI {
         return w && w.zoneId === z ? trailSignature(w) || null : null;
       },
       keepGen: () => genState(engine.profile).recent,
-      onStale: (z) => {
+      onStale: (z, level) => {
         // The best time stays (still a time to beat); split times from the old layout would
-        // compare against gates that moved, so they go with the ghost.
-        const splits = engine.profile.bestSplits;
-        if (splits && splits[z]) {
-          delete splits[z];
-          saveProfile(engine.profile);
-        }
+        // compare against gates that moved, so they go with the ghost (of that rider level).
+        if (dropLevelSplits(engine.profile, z, level)) saveProfile(engine.profile);
         this.cache = null;
       },
     });
@@ -176,8 +176,9 @@ export class GhostShareUI {
       this.showMessage('Ghost challenge', staleRivalText(run.name, getZoneMeta(run.zoneId).name));
       return;
     }
-    const { stored } = addRival({ zoneId: run.zoneId, name: run.name, time: run.time, bikeId: run.bikeId, date: run.date, code, ...(run.cond && run.cond !== STANDARD_CODE ? { cond: run.cond } : {}) }, true);
+    const { stored } = addRival({ zoneId: run.zoneId, name: run.name, time: run.time, bikeId: run.bikeId, date: run.date, code, ...(run.cond && run.cond !== STANDARD_CODE ? { cond: run.cond } : {}), ...(run.level && run.level !== 'easy' ? { level: run.level } : {}) }, true);
     setSessionCondition(run.zoneId, run.cond ?? STANDARD_CODE); // opening the link sets its condition
+    setSessionLevel(run.zoneId, run.level ?? 'easy'); // and its rider level
     this.cache = null;
     stripGhostFromUrl(true);
     this.overlay = { kind: 'challenge', run, code, stored };
@@ -213,18 +214,22 @@ export class GhostShareUI {
           hz: 10,
           f,
           cond: this.engine.condition,
+          ...(this.engine.difficulty !== 'easy' ? { level: this.engine.difficulty } : {}),
         }
       : null;
     // Also when this run became the stored ghost without being a record (annotate checks the time matches).
+    // A run counts for its rider level and every easier one, so it may be the ghost at several.
     if ((newRecord || ok) && this.engine.conditionHome) {
-      annotateOwnGhost(stats.zoneId, stats.finishTime, {
-        name: id.name,
-        bikeId: id.bikeId,
-        upgrades: { ...id.upgrades },
-        livery: { ...id.livery },
-        score: Math.round(stats.score),
-        date: Date.now(),
-      }, sig || undefined);
+      for (const lv of levelsCoveredBy(this.engine.difficulty)) {
+        annotateOwnGhost(stats.zoneId, stats.finishTime, {
+          name: id.name,
+          bikeId: id.bikeId,
+          upgrades: { ...id.upgrades },
+          livery: { ...id.livery },
+          score: Math.round(stats.score),
+          date: Date.now(),
+        }, sig || undefined, lv);
+      }
       this.cache = null;
     }
   }
@@ -294,18 +299,20 @@ export class GhostShareUI {
 
   // ==================== trail cards ====================
 
-  private data(): { rivals: RivalEntry[]; own: Map<string, number> } {
+  private data(): { rivals: RivalEntry[]; own: Map<string, number>; level?: Difficulty } {
     const now = performance.now();
-    if (!this.cache || now - this.cache.at > 1000) {
+    const level = selectedLevel(this.engine.profile);
+    if (!this.cache || now - this.cache.at > 1000 || this.cache.level !== level) {
       if (this.engine.world) trailSignature(this.engine.world); // remember the built trail's layout
       const own = new Map<string, number>();
-      for (const zid of Object.keys(this.engine.profile.bestTimes)) {
-        const g = loadOwnGhost(zid as ZoneId);
+      // "Share my best" shares the selected rider level's ghost.
+      for (const zid of Object.keys(levelTables(this.engine.profile, level)?.bestTimes ?? {})) {
+        const g = loadOwnGhost(zid as ZoneId, level);
         // Only a ghost known to match the trail's layout can be shared.
         const known = knownSignature(zid);
         if (g && g.sig && (known === undefined || known === g.sig)) own.set(zid, g.time);
       }
-      this.cache = { at: now, rivals: listRivals(), own };
+      this.cache = { at: now, rivals: listRivals(), own, level };
     }
     return this.cache;
   }
@@ -322,7 +329,7 @@ export class GhostShareUI {
     const chips = rivals
       .map((r) => {
         const on = sel?.id === r.id;
-        return `<span class="gs-chip${on ? ' on' : ''}"><button class="gs-chip-main" data-gs="sel" data-zone="${z}" data-id="${esc(r.id)}" aria-pressed="${on}" title="Race ${esc(r.name)}'s ghost (not verified)"><i class="gs-dot"></i>${esc(r.name)} <b>${fmtTime(r.time)}</b>${r.cond ? ` <em class="cond-chip-tag">${esc(shortCondition(r.cond))}</em>` : ''}</button><button class="gs-chip-x" data-gs="del" data-id="${esc(r.id)}" aria-label="Remove ${esc(r.name)}'s ghost" title="Remove">×</button></span>`;
+        return `<span class="gs-chip${on ? ' on' : ''}"><button class="gs-chip-main" data-gs="sel" data-zone="${z}" data-id="${esc(r.id)}" aria-pressed="${on}" title="Race ${esc(r.name)}'s ghost (not verified)"><i class="gs-dot"></i>${esc(r.name)} <b>${fmtTime(r.time)}</b>${r.cond ? ` <em class="cond-chip-tag">${esc(shortCondition(r.cond))}</em>` : ''}${levelTagHtml(r.level)}</button><button class="gs-chip-x" data-gs="del" data-id="${esc(r.id)}" aria-label="Remove ${esc(r.name)}'s ghost" title="Remove">×</button></span>`;
       })
       .join('');
     const none = rivals.length
@@ -331,7 +338,7 @@ export class GhostShareUI {
     return `
       <div class="gs-card">
         ${rivals.length ? `<div class="gs-card-row"><span class="gs-card-lbl">Rivals</span>${none}${chips}</div>` : ''}
-        ${own ? `<div class="gs-card-row"><button class="gs-share-best" data-gs="share-best" data-zone="${z}">Share my best (${fmtTime(d.own.get(zoneId)!)}) →</button></div>` : ''}
+        ${own ? `<div class="gs-card-row"><button class="gs-share-best" data-gs="share-best" data-zone="${z}">Share my best (${fmtTime(d.own.get(zoneId)!)}${d.level && d.level !== 'easy' ? `, ${DIFFICULTY_LABEL[d.level]}` : ''}) →</button></div>` : ''}
       </div>`;
   }
 
@@ -351,15 +358,23 @@ export class GhostShareUI {
     if (kind === 'sel' && ds.zone) {
       selectRival(ds.zone, ds.id || null);
       const picked = ds.id ? getRival(ds.id) : null;
-      if (picked) setSessionCondition(ds.zone as ZoneId, picked.cond ?? STANDARD_CODE); // race it in its own condition
-      else clearSessionCondition(ds.zone as ZoneId); // no rival: back to the condition picked for this trail
+      if (picked) {
+        setSessionCondition(ds.zone as ZoneId, picked.cond ?? STANDARD_CODE); // race it in its own condition
+        setSessionLevel(ds.zone as ZoneId, picked.level ?? 'easy'); // and at its own rider level
+      } else {
+        clearSessionCondition(ds.zone as ZoneId); // no rival: back to the condition picked for this trail
+        clearSessionLevel(ds.zone as ZoneId);
+      }
       this.cache = null;
       this.host.render();
     } else if (kind === 'del' && ds.id) {
       const gone = getRival(ds.id);
       removeRival(ds.id);
       // A rival's condition must not outlive the rival.
-      if (gone && !selectedRival(gone.zoneId)) clearSessionCondition(gone.zoneId as ZoneId);
+      if (gone && !selectedRival(gone.zoneId)) {
+        clearSessionCondition(gone.zoneId as ZoneId);
+        clearSessionLevel(gone.zoneId as ZoneId);
+      }
       this.cache = null;
       this.host.render();
     } else if (kind === 'share-best' && ds.zone) {
@@ -373,7 +388,8 @@ export class GhostShareUI {
   }
 
   private bestRun(zoneId: ZoneId): SharedRun | null {
-    const g = loadOwnGhost(zoneId);
+    const level = selectedLevel(this.engine.profile);
+    const g = loadOwnGhost(zoneId, level);
     if (!g || !g.sig) return null;
     const known = knownSignature(zoneId);
     if (known !== undefined && known !== g.sig) return null;
@@ -384,7 +400,7 @@ export class GhostShareUI {
       zoneId,
       sig: g.sig,
       time: Math.round(g.time * 100) / 100,
-      score: Math.round(Number(m?.score) || this.engine.profile.bestScores[zoneId] || 0),
+      score: Math.round(Number(m?.score) || levelTables(this.engine.profile, level)?.bestScores[zoneId] || 0),
       name: id.name,
       bikeId: bikeOk ? m!.bikeId : id.bikeId,
       upgrades: bikeOk ? { ...m!.upgrades } : { ...id.upgrades },
@@ -393,6 +409,7 @@ export class GhostShareUI {
       hz: g.hz ?? 10,
       f: g.f,
       cond: homeCondition(zoneId),
+      ...(level !== 'easy' ? { level } : {}),
     };
   }
 
@@ -523,7 +540,7 @@ export class GhostShareUI {
       const r = ov.run;
       const meta = getZoneMeta(r.zoneId);
       const bike = getBikeById(r.bikeId);
-      const best = this.engine.profile.bestTimes[r.zoneId];
+      const best = levelTables(this.engine.profile, r.level ?? 'easy')?.bestTimes[r.zoneId];
       const when = new Date(r.date).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
       inner = `
         <div class="gs-chal-head" style="--zone:${esc(meta.accent)}">
@@ -538,6 +555,7 @@ export class GhostShareUI {
             <div><span>Your best</span><strong>${best !== undefined ? fmtTime(best) : '—'}</strong></div>
           </div>
           ${conditionNoteHtml(r.cond)}
+          ${levelNoteHtml(r.level)}
           <p class="gs-note">Their ghost rides beside yours, with a live gap. ${ov.stored ? `Saved to your rivals on ${esc(meta.name)}.` : 'Storage is full, so this ghost is kept for this visit only.'}</p>
           <p class="gs-note dim">${esc(HONEST)}</p>
           <div class="gs-actions">
@@ -555,7 +573,7 @@ export class GhostShareUI {
           <button class="btn ghost-close" data-gso="close">Close</button>
         </div>
         <div class="panel-body gs-body">
-          <p class="gs-lead"><b>${esc(meta.name)}</b> · <span class="gs-time">${fmtTime(ov.run.time)}</span> · ${esc(bike.name)}</p>
+          <p class="gs-lead"><b>${esc(meta.name)}</b> · <span class="gs-time">${fmtTime(ov.run.time)}</span> · ${esc(bike.name)}${levelTagHtml(ov.run.level)}</p>
           <label class="gs-field"><span>Name on the ghost</span><input id="gs-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" value="${esc(ov.run.name)}" /></label>
           <div class="gs-actions left"><button class="btn lime" data-gso="share" disabled>${native ? 'Share link' : 'Copy link'}</button></div>
           <div class="gs-status" id="gs-status" aria-live="polite"></div>
@@ -607,6 +625,7 @@ export class GhostShareUI {
     // Make sure this rival is the one raced (the list may have changed since the card opened).
     selectRival(run.zoneId, rivalId(code));
     setSessionCondition(run.zoneId, run.cond ?? STANDARD_CODE);
+    setSessionLevel(run.zoneId, run.level ?? 'easy');
     this.host.startZone(run.zoneId);
   }
 }

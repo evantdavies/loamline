@@ -11,6 +11,7 @@
 import type { GenTrailsProfile, PlayerProfile } from '../types';
 import { DEFAULT_OPTIONS, GenOptions, LENGTH_CHOICES, STYLE_CHOICES } from '../world/gen/codec';
 import { isGenZoneId } from '../world/TrailGen';
+import { hardLevelTables } from '../data/levelRecords';
 
 export const KEEP_GEN_RECORDS = 30;
 export const DAILY_REWARD = 150;
@@ -77,6 +78,7 @@ export function pruneGenRecords(profile: PlayerProfile): number {
   sweep(profile.bestTimes as Record<string, unknown>);
   sweep(profile.bestScores as Record<string, unknown>);
   sweep(profile.bestSplits as Record<string, unknown> | undefined);
+  for (const t of hardLevelTables(profile)) sweep(t); // Normal / Expert records (src/data/levelRecords.ts)
   sweep(profile.completedChallenges);
   sweep(profile.collectedTags);
   return removed;

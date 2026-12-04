@@ -42,6 +42,9 @@ import {
   themeOfZone,
   type RandomCondMode,
 } from './conditionsStore';
+import { levelBest } from '../data/levelRecords';
+import { DIFFICULTY_LABEL } from '../physics/Difficulty';
+import { rideLevel } from './levelsStore';
 
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
@@ -115,7 +118,7 @@ export function endlessOptionHtml(engine: GameEngine): string {
 export function pickerHtml(engine: GameEngine, zoneId: ZoneId): string {
   if (zoneId === 'skills_park' || engine.net.state.status !== 'idle') return '';
   const current = rideCondition(engine.profile, zoneId);
-  const recs = condRecordsFor(engine.profile, zoneId).slice(0, 3);
+  const recs = condRecordsFor(engine.profile, zoneId, rideLevel(engine.profile, zoneId)).slice(0, 3); // at the rider level it will be ridden
   const recHtml = recs.length
     ? `<div class="cond-recs" aria-label="Best times in other conditions">${recs
         .map((r) => `<span class="cond-rec" title="${esc(describeCondition(r.code))}"><em>${esc(shortCondition(r.code))}</em> ${fmt(r.rec.t)}</span>`)
@@ -331,15 +334,16 @@ export class ConditionsUI {
       return `<div class="cond-fin home"><i class="cond-ico" aria-hidden="true"></i><span>Ridden in <b>${desc}</b> · the trail of the day's own conditions</span></div>`;
     }
     const f = lastConditionFinish && lastConditionFinish.zoneId === stats.zoneId && lastConditionFinish.code === code ? lastConditionFinish : null;
-    const rec = condRecord(e.profile, stats.zoneId, code);
-    const std = e.profile.bestTimes[stats.zoneId];
+    const rec = condRecord(e.profile, stats.zoneId, code, e.difficulty);
+    const std = levelBest(e.profile, stats.zoneId, e.difficulty);
     const homeName = isHome(stats.zoneId, STANDARD_CODE) ? 'Standard' : "Today's";
+    const lvName = e.difficulty === 'easy' ? '' : ` (${DIFFICULTY_LABEL[e.difficulty]})`;
     return `
       <div class="cond-fin">
         <div class="cond-fin-head"><i class="cond-ico" aria-hidden="true"></i><span>Time set in <b>${desc}</b></span></div>
         <div class="cond-fin-grid">
-          <div><span>Best in these conditions</span><strong>${rec ? fmt(rec.t) : '—'}${f?.newBest ? ' <em class="cond-new">New</em>' : ''}</strong></div>
-          <div><span>${homeName} best (not affected)</span><strong>${std !== undefined ? fmt(std) : '—'}</strong></div>
+          <div><span>Best in these conditions${lvName}</span><strong>${rec ? fmt(rec.t) : '—'}${f?.newBest ? ' <em class="cond-new">New</em>' : ''}</strong></div>
+          <div><span>${homeName} best${lvName} (not affected)</span><strong>${std !== undefined ? fmt(std) : '—'}</strong></div>
           <div><span>Weather bonus</span><strong>+${f ? f.bonus : 0} CR</strong></div>
         </div>
         <p class="cond-fin-note">Medals, tasks, splits and your ghost count in ${homeName.toLowerCase()} conditions only.</p>
@@ -349,7 +353,7 @@ export class ConditionsUI {
   /** HUD target line in another condition: its own best instead of the medal chase. */
   public hudTargetHtml(): string {
     const e = this.engine;
-    const rec = condRecord(e.profile, e.currentZoneId, e.condition);
+    const rec = condRecord(e.profile, e.currentZoneId, e.condition, e.difficulty);
     return `<span class="cond-hud-tag">${esc(shortCondition(e.condition).toUpperCase())}</span>${rec ? `<span class="h2-sep">·</span>BEST ${fmt(rec.t)}` : '<span class="h2-sep">·</span>FIRST RUN'}`;
   }
 

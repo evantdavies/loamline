@@ -3,7 +3,7 @@
 // at 1120x630 and at 390x844 (touch), checks every finish row is present, the primary actions are
 // on screen, and the daily card shows "Share my best". URL=... SHOTS=dir node tests/trailgen/finish-fit.mjs
 import { createRequire } from 'node:module';
-const require = createRequire('/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(`${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const url = process.env.URL || 'http://127.0.0.1:5210/';
 const shots = process.env.SHOTS || '';

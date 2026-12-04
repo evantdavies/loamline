@@ -1,5 +1,7 @@
 import { BIKES, getBikeById } from './bikes';
 import { BikeUpgrades, GameSettings, LiveryConfig, PlayerProfile, SavedReplay } from '../types';
+import { cleanDifficulty } from '../physics/Difficulty';
+import { cleanLevelRecords } from './levelRecords';
 
 const PROFILE_KEY = 'loamline_profile_v3';
 const LEGACY_PROFILE_KEY = 'loamline_profile_v2';
@@ -80,6 +82,11 @@ export function loadProfile(): PlayerProfile {
       collectedTags: parsed.collectedTags ?? {},
       unlockedBikes: parsed.unlockedBikes?.length ? parsed.unlockedBikes : ['camber_ht'],
     };
+    // Rider levels: an unreadable level is Easy; records at the harder levels are validated.
+    if (merged.settings.difficulty !== undefined) merged.settings.difficulty = cleanDifficulty(merged.settings.difficulty);
+    const levelRecords = cleanLevelRecords(parsed.levelRecords);
+    if (levelRecords) merged.levelRecords = levelRecords;
+    else delete merged.levelRecords;
     if (!merged.unlockedBikes.includes(merged.selectedBikeId)) {
       merged.selectedBikeId = merged.unlockedBikes[0];
     }

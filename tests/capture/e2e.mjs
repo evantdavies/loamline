@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { join } from 'node:path';
 
-const require = createRequire(process.env.PW_FROM || '/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(process.env.PW_FROM || `${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const url = process.env.URL || 'http://127.0.0.1:5210/';
 const out = process.env.OUT || '/tmp/loamline-capture-e2e';

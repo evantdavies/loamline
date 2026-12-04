@@ -85,6 +85,8 @@ export interface GameSettings {
   soundtrack?: 'auto' | 'generated' | 'recorded';
   units: 'kmh' | 'mph';
   showKeyHints: boolean;
+  /** Rider level for solo runs (src/physics/Difficulty.ts); absent = Easy. Applies from the next start. */
+  difficulty?: import('./physics/Difficulty').Difficulty;
 }
 
 export interface ChallengeDef {
@@ -180,6 +182,8 @@ export interface GroundInfo {
   onTrail: boolean;
   trailS: number;   // distance along the trail centreline (-1 when far from it)
   trailLat: number; // signed sideways offset from the centreline
+  /** Metres beyond the edge of the trail (0 on it and on its soft shoulder, 99 with no trail in reach). */
+  trailOff?: number;
   onStructure: boolean;
 }
 
@@ -353,6 +357,8 @@ export interface SavedReplay {
   zoneName: string;
   /** Riding condition code (src/world/Conditions.ts); absent = standard. */
   cond?: string;
+  /** Rider level it was ridden at (src/physics/Difficulty.ts); absent = Easy. */
+  level?: import('./physics/Difficulty').Difficulty;
   bikeId: string;
   livery: LiveryConfig;
   dateStr: string;
@@ -383,6 +389,10 @@ export interface PlayerProfile {
   conditions?: { picks: Record<string, string>; random: 'standard' | 'random' | 'pick'; randomPick: string };
   /** Best runs in non-standard conditions, key `<zone id>|<condition code>` (see src/ui/conditionsStore.ts). */
   condRecords?: Record<string, { t: number; s: number; d: number }>;
+  /** Records at the Normal and Expert rider levels (the fields above are Easy's). Read them through src/data/levelRecords.ts. */
+  levelRecords?: import('./data/levelRecords').LevelRecords;
+  /** The "Too easy? Try Normal" line has been offered on a results screen. */
+  levelNudged?: boolean;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

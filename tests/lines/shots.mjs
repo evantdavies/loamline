@@ -2,7 +2,7 @@
 //   URL=http://127.0.0.1:5210/ OUT=<dir> SHOTS=red_mesa:0:-30,honey_run:0:-20 node tests/lines/shots.mjs
 // Each shot: zone:splitIndex:offset metres from the split start (negative = before it).
 import { createRequire } from 'module';
-const require = createRequire('/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(`${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const url = process.env.URL || 'http://127.0.0.1:5210/';
 const outDir = process.env.OUT || '.';

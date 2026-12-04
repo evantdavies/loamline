@@ -4,7 +4,7 @@
 // ride it -> "Next" -> trail builder (three pieces) -> test ride -> copy link -> open the link in
 // a fresh page. Usage: URL=http://127.0.0.1:5210/ SHOTS=dir node tests/trailgen/e2e-trails.mjs
 import { createRequire } from 'node:module';
-const require = createRequire('/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(`${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const url = process.env.URL || 'http://127.0.0.1:5210/';
 const shots = process.env.SHOTS || '';

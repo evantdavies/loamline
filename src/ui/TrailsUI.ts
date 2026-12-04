@@ -16,6 +16,7 @@ import { compileGen, dailyZoneId, formatYmd, genOptionsOf, genSeedCode, genToCus
 import { drawTrailMap } from './trailMap';
 import { DAILY_REWARD, DAILY_STREAK_BONUS, DAILY_STREAK_BONUS_MAX, genState, liveStreak, recordDailyFinish, touchGenTrail } from './trailsStore';
 import { dailyConditionHtml, endlessOptionHtml, pickerHtml } from './ConditionsUI';
+import { bestAt, medalTimesAt, selectedLevel } from './levelsStore';
 
 export interface TrailsHost {
   /** Redraw the whole UI. */
@@ -241,13 +242,9 @@ export class TrailsUI {
     }
   }
 
-  private medalOf(id: ZoneId, meta: ZoneMeta): MedalName | null {
-    const best = this.engine.profile.bestTimes[id];
-    if (best === undefined) return null;
-    if (best <= meta.medals.gold) return 'gold';
-    if (best <= meta.medals.silver) return 'silver';
-    if (best <= meta.medals.bronze) return 'bronze';
-    return null;
+  /** Medal at the picked rider level (src/ui/levelsStore.ts). */
+  private medalOf(id: ZoneId, _meta: ZoneMeta): MedalName | null {
+    return bestAt(this.engine.profile, id, selectedLevel(this.engine.profile)).medal;
   }
 
   private pips(d: number): string {
@@ -258,6 +255,7 @@ export class TrailsUI {
   /** Name, subtitle, map and medal times: shared by every generated-trail card. */
   private cardBodyHtml(id: string, meta: ZoneMeta): string {
     const medal = this.medalOf(id as ZoneId, meta);
+    const mt = medalTimesAt(id as ZoneId, selectedLevel(this.engine.profile));
     return `
       <div class="tg-head">
         <div class="tg-title">
@@ -272,9 +270,9 @@ export class TrailsUI {
       <canvas class="tg-map" data-tg-map="${esc(id)}" aria-label="Map of ${esc(meta.name)}"></canvas>
       <p class="tg-desc">${esc(meta.description)}</p>
       <div class="tg-medals">
-        <span><i class="h2-medal gold"></i>${formatTime(meta.medals.gold)}</span>
-        <span><i class="h2-medal silver"></i>${formatTime(meta.medals.silver)}</span>
-        <span><i class="h2-medal bronze"></i>${formatTime(meta.medals.bronze)}</span>
+        <span><i class="h2-medal gold"></i>${formatTime(mt.gold)}</span>
+        <span><i class="h2-medal silver"></i>${formatTime(mt.silver)}</span>
+        <span><i class="h2-medal bronze"></i>${formatTime(mt.bronze)}</span>
       </div>
       ${this.rivals(id as ZoneId)}`;
   }
@@ -302,7 +300,7 @@ export class TrailsUI {
     const id = dailyZoneId();
     const meta = getZoneMeta(id);
     const today = utcYmd();
-    const best = this.engine.profile.bestTimes[id];
+    const best = bestAt(this.engine.profile, id, selectedLevel(this.engine.profile)).best;
     const g = genState(this.engine.profile);
     const streak = liveStreak(this.engine.profile, today);
     const paid = g.rewardedDaily >= today;

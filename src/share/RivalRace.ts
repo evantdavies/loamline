@@ -103,8 +103,8 @@ export class RivalRace {
       this.decoded.set(entry.code, run);
     }
     if (token !== this.token || this.engine.currentZoneId !== zoneId || run.zoneId !== zoneId) return;
-    // A rival is only raced in the condition it was set in (the trail card says so).
-    if ((run.cond ?? '100000') !== this.engine.condition) {
+    // A rival is only raced in the condition and at the rider level it was set in (the trail card says so).
+    if ((run.cond ?? '100000') !== this.engine.condition || (run.level ?? 'easy') !== this.engine.difficulty) {
       this.clear();
       this.hooks.changed();
       return;

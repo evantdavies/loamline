@@ -8,7 +8,7 @@ import { join, dirname } from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
-const require = createRequire(process.env.PW_FROM || '/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(process.env.PW_FROM || `${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const outDir = process.env.OUT || '.';
 mkdirSync(outDir, { recursive: true });

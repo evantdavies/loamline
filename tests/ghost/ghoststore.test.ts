@@ -161,3 +161,47 @@ test('layout signature: saved with the ghost; a different or missing one drops t
   G.annotateOwnGhost('tinderbox', 66, meta, 'q1');
   assert.equal(G.loadOwnGhost('tinderbox')!.sig, 'q1');
 });
+
+test('rider levels: one ghost per trail and level; old ghosts are Easy; pruning, staleness and storage-full keep working', () => {
+  // A store written before levels existed: its ghosts are the Easy ghosts.
+  store.setItem(KEY, JSON.stringify({ honey_run: { time: 70, hz: 10, f: Array(14).fill(1), sig: 'aa1' } }));
+  assert.equal(G.loadOwnGhost('honey_run')!.time, 70);
+  assert.equal(G.loadOwnGhost('honey_run', 'easy')!.time, 70);
+  assert.equal(G.loadOwnGhost('honey_run', 'normal'), null);
+  sig = 'aa1';
+  G.saveGhost('honey_run', 66, frames(66, 1), 'normal');
+  G.saveGhost('honey_run', 68, frames(68, 2), 'expert');
+  assert.deepEqual(keys(), ['honey_run', 'honey_run@expert', 'honey_run@normal']);
+  assert.equal(G.loadOwnGhost('honey_run')!.time, 70, 'Easy ghost untouched');
+  assert.equal(G.loadOwnGhost('honey_run', 'normal')!.time, 66);
+  assert.equal(G.ghostKey('honey_run', 'easy'), 'honey_run');
+  // Annotation attaches to the right level only.
+  const meta = { bikeId: 'camber_ht', upgrades: { fork: 1, shock: 1, tires: 1, brakes: 1 }, livery: { primaryColor: '#000000', accentColor: '#ffffff', forkColor: '#111111', rimColor: '#222222', pattern: 'solid' as const }, score: 9, date: 0 };
+  G.annotateOwnGhost('honey_run', 66, meta, undefined, 'normal');
+  assert.equal(G.loadOwnGhost('honey_run', 'normal')!.meta!.score, 9);
+  assert.equal(G.loadOwnGhost('honey_run')!.meta, undefined);
+  // A layout change drops each level's ghost as it is loaded, and says which level.
+  const staleLv: string[] = [];
+  G.configureGhostStore({ onStale: (z, lv) => staleLv.push(`${z}/${lv}`) });
+  assert.equal(G.loadMatchingGhost('honey_run', 'zz9', 'normal'), null);
+  assert.deepEqual(staleLv, ['honey_run/normal']);
+  assert.ok(G.loadOwnGhost('honey_run'), 'the Easy ghost is only dropped when it is loaded');
+  G.configureGhostStore({ onStale: (z) => stale.push(z) });
+  // Generated trails: level ghosts are pruned with the trail.
+  recent = ['gen:1.keep'];
+  G.saveGhost('gen:1.keep' as never, 60, frames(60, 3), 'expert');
+  G.saveGhost('gen:1.gone' as never, 60, frames(60, 4), 'normal');
+  G.saveGhost('gen:1.keep' as never, 61, frames(60, 5));
+  const k = keys();
+  assert.ok(k.includes('gen:1.keep@expert') && k.includes('gen:1.keep') && !k.includes('gen:1.gone@normal'));
+  // Storage full: a harder level's ghost gives way before a built-in trail's Easy ghost is lost.
+  store.setItem(PROFILE, '{"mudCoins":1}');
+  recent = [];
+  G.pruneGenGhosts([]);
+  store.quota = store.used + 500;
+  G.saveGhost('mossback', 40, frames(40, 6));
+  assert.equal(G.loadOwnGhost('honey_run', 'expert'), null, 'the Expert ghost made room');
+  assert.ok(G.loadOwnGhost('mossback'), 'Easy ghost saved');
+  assert.ok(G.loadOwnGhost('honey_run'), 'other Easy ghosts never dropped');
+  assert.equal(store.getItem(PROFILE), '{"mudCoins":1}');
+});

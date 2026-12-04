@@ -31,6 +31,8 @@ import {
 } from '../world/Conditions';
 import { parseGenId } from '../world/gen/codec';
 import { getZoneDesign } from '../world/Zones';
+import { levelsCoveredBy, type Difficulty } from '../physics/Difficulty';
+import { levelTables } from '../data/levelRecords';
 
 export const MAX_COND_RECORDS = 60;
 export const MAX_PICKS = 40;
@@ -197,8 +199,25 @@ export function rideCondition(profile: PlayerProfile, zoneId: ZoneId): string {
 
 // ------------------------------------------------------------------ records
 
-function cleanRecords(profile: PlayerProfile): Record<string, CondRecord> {
-  const raw = (profile as { condRecords?: unknown }).condRecords;
+/**
+ * Rider levels: Easy's records are `profile.condRecords` (every record kept before levels existed);
+ * Normal's and Expert's are `profile.levelRecords[level].cond`, same keys, same cap each. A run at a
+ * level counts for that level and every easier one.
+ */
+function cleanRecords(profile: PlayerProfile, level: Difficulty = 'easy'): Record<string, CondRecord> {
+  if (level !== 'easy') {
+    const set = levelTables(profile, level) as { cond?: unknown } | null;
+    if (!set) return {};
+    const out = cleanMap(set.cond);
+    set.cond = out;
+    return out;
+  }
+  const out = cleanMap((profile as { condRecords?: unknown }).condRecords);
+  profile.condRecords = out;
+  return out;
+}
+
+function cleanMap(raw: unknown): Record<string, CondRecord> {
   const out: Record<string, CondRecord> = {};
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -213,7 +232,6 @@ function cleanRecords(profile: PlayerProfile): Record<string, CondRecord> {
       out[k] = { t, s: Number.isFinite(s) && s >= 0 ? Math.round(s) : 0, d: Number.isFinite(d) ? d : 0 };
     }
   }
-  profile.condRecords = out;
   return out;
 }
 
@@ -221,13 +239,13 @@ export function recordKey(zoneId: ZoneId, code: string): string {
   return `${zoneId}|${code}`;
 }
 
-export function condRecord(profile: PlayerProfile, zoneId: ZoneId, code: string): CondRecord | null {
-  return cleanRecords(profile)[recordKey(zoneId, code)] ?? null;
+export function condRecord(profile: PlayerProfile, zoneId: ZoneId, code: string, level: Difficulty = 'easy'): CondRecord | null {
+  return cleanRecords(profile, level)[recordKey(zoneId, code)] ?? null;
 }
 
-/** Every condition record kept for one trail, best time first. */
-export function condRecordsFor(profile: PlayerProfile, zoneId: ZoneId): { code: string; rec: CondRecord }[] {
-  const recs = cleanRecords(profile);
+/** Every condition record kept for one trail (at a rider level, default Easy), best time first. */
+export function condRecordsFor(profile: PlayerProfile, zoneId: ZoneId, level: Difficulty = 'easy'): { code: string; rec: CondRecord }[] {
+  const recs = cleanRecords(profile, level);
   const pre = `${zoneId}|`;
   return Object.keys(recs)
     .filter((k) => k.startsWith(pre))
@@ -249,9 +267,23 @@ export function weatherBonus(code: string): number {
 /** The last non-home finish recorded this session (for the finish card). */
 export let lastConditionFinish: (CondFinish & { zoneId: string; code: string; time: number }) | null = null;
 
-/** A run finished in a non-home condition: keep its own best (bounded). Never touches the ordinary records. */
-export function recordConditionFinish(profile: PlayerProfile, zoneId: ZoneId, code: string, time: number, score: number, now = Date.now()): CondFinish {
-  const recs = cleanRecords(profile);
+/**
+ * A run finished in a non-home condition: keep its own best (bounded). Never touches the ordinary records.
+ * At a rider level it counts for that level and every easier one; the result is the ridden level's.
+ */
+export function recordConditionFinish(profile: PlayerProfile, zoneId: ZoneId, code: string, time: number, score: number, now = Date.now(), level: Difficulty = 'easy'): CondFinish {
+  let res: CondFinish | null = null;
+  for (const lv of levelsCoveredBy(level)) {
+    if (lv !== 'easy') levelTables(profile, lv, true);
+    const r = recordOne(cleanRecords(profile, lv), zoneId, code, time, score, now);
+    if (lv === level) res = r;
+  }
+  const out = res ?? { newBest: false, prevBest: null, bonus: weatherBonus(code) };
+  lastConditionFinish = { ...out, zoneId, code, time: Math.round(time * 100) / 100 };
+  return out;
+}
+
+function recordOne(recs: Record<string, CondRecord>, zoneId: ZoneId, code: string, time: number, score: number, now: number): CondFinish {
   const key = recordKey(zoneId, code);
   const prev = recs[key] ?? null;
   const t = Math.round(time * 100) / 100;
@@ -266,7 +298,5 @@ export function recordConditionFinish(profile: PlayerProfile, zoneId: ZoneId, co
       .slice(0, keys.length - MAX_COND_RECORDS)
       .forEach((k) => delete recs[k]);
   }
-  const res = { newBest, prevBest: prev ? prev.t : null, bonus: weatherBonus(code) };
-  lastConditionFinish = { ...res, zoneId, code, time: t };
-  return res;
+  return { newBest, prevBest: prev ? prev.t : null, bonus: weatherBonus(code) };
 }

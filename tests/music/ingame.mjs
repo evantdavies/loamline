@@ -2,7 +2,7 @@
 // air, crash/rewind, pause, finish, music volume 0 = nothing loaded or running, the settings slider.
 //   URL=http://127.0.0.1:5210/ node tests/music/ingame.mjs
 import { createRequire } from 'module';
-const require = createRequire(process.env.PW_FROM || '/home/rosie/.t3/projects/operating-system/node_modules/');
+const require = createRequire(process.env.PW_FROM || `${process.env.HOME}/.t3/projects/operating-system/node_modules/`);
 const { chromium } = require('playwright-core');
 const url = process.env.URL || 'http://127.0.0.1:5210/';
 const browser = await chromium.launch({

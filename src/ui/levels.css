@@ -1,0 +1,185 @@
+/* Rider levels: trail-select picker, lobby picker, tags and the results-screen nudge (src/ui/LevelsUI.ts). */
+
+.lvl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.015);
+  font-family: var(--m-sans);
+}
+
+.lvl-lbl {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.lvl-segs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.lvl-seg {
+  min-width: 70px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(245, 244, 240, 0.78);
+  font-family: var(--m-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.lvl-seg:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.lvl-seg.on {
+  background: #f4f3ef;
+  color: #111215;
+}
+
+.lvl-seg.lvl-normal.on {
+  background: #fbbf24;
+  color: #1a1305;
+}
+
+.lvl-seg.lvl-expert.on {
+  background: #f87171;
+  color: #1c0707;
+}
+
+.lvl-blurb {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--text-dim);
+}
+
+/* Small tags: rivals, replays, share screen, HUD, results. */
+.lvl-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-style: normal;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.55;
+  vertical-align: 0.08em;
+  border: 1px solid currentColor;
+}
+
+.lvl-tag.lvl-normal {
+  color: #fbbf24;
+}
+
+.lvl-tag.lvl-expert {
+  color: #f87171;
+}
+
+.lvl-tag.lvl-hud {
+  margin-left: 6px;
+  font-size: 0.6rem;
+}
+
+.lvl-tag.lvl-fin {
+  margin-left: 4px;
+}
+
+.lvl-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+  font-size: 0.82rem;
+  color: #fde7b0;
+}
+
+.lvl-ico {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 3px;
+  background: #fbbf24;
+  transform: rotate(45deg);
+}
+
+.lvl-ico.lvl-expert {
+  background: #f87171;
+}
+
+.lvl-lobby {
+  margin-top: 12px;
+}
+
+.lvl-lobby .lvl-segs {
+  margin-top: 2px;
+}
+
+.lvl-lobby-title {
+  margin: 0 0 6px;
+}
+
+.lvl-lobby .mp-note {
+  margin-top: 6px;
+}
+
+.lvl-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0 2px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.08);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: rgba(245, 244, 240, 0.82);
+}
+
+.lvl-nudge b {
+  color: #fbbf24;
+}
+
+.lvl-nudge .btn {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .lvl-bar {
+    padding: 7px 14px;
+  }
+  .lvl-segs {
+    flex: 1 1 100%;
+  }
+  .lvl-seg {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .lvl-blurb {
+    flex-basis: 100%;
+    font-size: 0.74rem;
+  }
+  .lvl-nudge {
+    flex-wrap: wrap;
+  }
+}

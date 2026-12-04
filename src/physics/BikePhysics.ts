@@ -1,6 +1,7 @@
 import { BikePhysicsState, BikeSpec, InputState } from '../types';
 import { WorldData } from '../world/ZoneStructures';
 import { AIR_WIND_ALONG, AIR_WIND_K, GROUND_WIND_K } from '../world/Conditions';
+import { Difficulty, RIDE_TUNING, RideTuning } from './Difficulty';
 
 export interface PhysicsCallbacks {
   onHop: (charge: number) => void;
@@ -9,7 +10,9 @@ export interface PhysicsCallbacks {
     impactSpeed: number,
     airHeight: number,
     airTime: number,
-    isDrop: boolean
+    isDrop: boolean,
+    /** 0..1: how close to a crash the landing was on the harder rider levels (0 on Easy, and for a landing that cost nothing). */
+    heavy?: number
   ) => void;
   onPumpBoost: (speedGain: number) => void;
   onTrick: (name: string, points: number, color: string) => void;
@@ -84,6 +87,10 @@ export class BikePhysics {
   private wobblePhase = 0;
   private stoppieGrace = 0;
   private offCourse = 0;
+  private offEdge = 0; // seconds spent well beyond the trail edge (harder rider levels only)
+  private offNow = 0; // metres beyond the trail edge at the last ground step
+  private tune: RideTuning = RIDE_TUNING.easy;
+  private level: Difficulty = 'easy';
   private ext = 0; // height of the wheels' contact line with the suspension fully extended
   private prevSupport = 0;
   private supportValid = false;
@@ -111,6 +118,16 @@ export class BikePhysics {
 
   public setSpec(spec: BikeSpec): void {
     this.spec = spec;
+  }
+
+  /** Rider level (src/physics/Difficulty.ts). Easy is the original handling. */
+  public setDifficulty(level: Difficulty): void {
+    this.level = level;
+    this.tune = RIDE_TUNING[level] ?? RIDE_TUNING.easy;
+  }
+
+  public get difficulty(): Difficulty {
+    return this.level;
   }
 
   private createInitialState(x: number, y: number, z: number, yaw: number): BikePhysicsState {
@@ -203,6 +220,8 @@ export class BikePhysics {
     this.tabletopAwarded = false;
     this.stoppieGrace = 0;
     this.offCourse = 0;
+    this.offEdge = 0;
+    this.offNow = 0;
     this.ext = y - SAG;
     this.supportValid = false;
     this.airMaxY = y;
@@ -272,9 +291,16 @@ export class BikePhysics {
     // Wandered far off the course: send the rider back to their last gate.
     if (s.trailS < 0) {
       this.offCourse += dt;
-      if (this.offCourse > 2.5) this.triggerCrash('Lost the trail');
+      if (this.offCourse > this.tune.lostNoTrail) this.triggerCrash('Lost the trail');
     } else {
       this.offCourse = 0;
+    }
+    // Harder rider levels: riding on well beyond the trail edge ends the run too (never judged in the air).
+    if (s.grounded && this.offNow > this.tune.lostBeyond) {
+      this.offEdge += dt;
+      if (this.offEdge > this.tune.lostAfter) this.triggerCrash('Left the trail');
+    } else if (s.grounded) {
+      this.offEdge = 0;
     }
     const b = world.bounds;
     if (s.x < b.minX + 6 || s.x > b.maxX - 6 || s.z < b.minZ + 6 || s.z > b.maxZ - 6) {
@@ -312,7 +338,11 @@ export class BikePhysics {
     const absV = Math.abs(v);
     const frontUp = this.mode === 'rear';
     const rearUp = this.mode === 'front';
-    const grip = gC.grip * spec.grip;
+    // Harder rider levels: the ground beside the trail is rough (less grip, more drag the further out).
+    const tune = this.tune;
+    const off = tune.roughDrag > 0 || tune.lostBeyond < 90 ? gC.trailOff ?? 0 : 0;
+    this.offNow = off;
+    const grip = gC.grip * spec.grip * (off > 0 ? 1 - (1 - tune.roughGrip) * Math.min(1, off / 2) : 1);
 
     // ---- drive, drag, brakes --------------------------------------------------------------
     // Gravity only drives the bike along the slope while the tyres are actually pressing on it.
@@ -338,6 +368,7 @@ export class BikePhysics {
       acc += GROUND_WIND_K * 0.0052 * (v * absV - rel * Math.abs(rel));
     }
     acc -= gC.drag * (gC.surface === 'mud' ? 3.6 : 1.5) * v * Math.min(1.5, loadNow + 0.2);
+    if (off > 0 && tune.roughDrag > 0) acc -= tune.roughDrag * Math.min(off, tune.roughReach) * v * Math.min(1.5, loadNow + 0.2);
 
     s.skidding = false;
     let brakeDecel = 0;
@@ -1093,16 +1124,19 @@ export class BikePhysics {
     }
 
     // ---- how did that go? ---------------------------------------------------------------------
-    const hardLimit = 12.5 + stab * 2.2;
+    const tune = this.tune;
+    const rise = this.airMaxY - this.airStartY;
+    const braced = tune.landDropEase > 0 && !this.airFromHop ? 1 + tune.landDropEase * (1 - smooth(0.2, 0.6, rise)) : 1;
+    const hardLimit = (tune.landHardBase + stab * tune.landHardStab) * braced;
     if (into > hardLimit) {
       this.triggerCrash(base > 0.5 ? 'Cased it' : 'Landed too flat');
       return;
     }
-    if (pitchErr < -(0.62 + stab * 0.16) && into > 3) {
+    if (pitchErr < -(tune.landNoseDown + stab * 0.16) && into > 3) {
       this.triggerCrash('Over the bars');
       return;
     }
-    if (pitchErr > 0.86 + stab * 0.16 && into > 3) {
+    if (pitchErr > tune.landNoseUp + stab * 0.16 && into > 3) {
       this.triggerCrash('Looped out');
       return;
     }
@@ -1114,7 +1148,7 @@ export class BikePhysics {
     this.spinVel = 0;
     this.whipVel = 0;
     const sideways = Math.abs(s.whipAngle) * 0.86 + spinLeft * 0.4 + Math.abs(this.slip) / Math.max(4, along) + s.tabletopAmount * 0.9;
-    if (sideways > 0.85 && into > 2.5) {
+    if (sideways > tune.landSideways && into > 2.5) {
       this.triggerCrash('Landed sideways');
       return;
     }
@@ -1125,16 +1159,22 @@ export class BikePhysics {
 
     const isDrop = dropH > 1.2 && this.airMaxY - this.airStartY < 0.45 && !this.airFromHop;
     const absErr = Math.abs(pitchErr);
-    if (absErr < 0.24 && sideways < 0.3 && into < hardLimit * 0.72) {
+    // Harder rider levels: a landing close to the limit (flat ground past the downslope) is heavy and costs speed.
+    const heavy = tune.landHeavyFrom < 1 ? clamp((into / hardLimit - tune.landHeavyFrom) / (1 - tune.landHeavyFrom), 0, 1) : 0;
+    if (heavy > 0) s.speed *= 1 - tune.landHeavyLoss * heavy;
+    if (heavy > 0.3) {
+      this.yawRate += (Math.random() - 0.5) * 1.2 * heavy;
+      this.cb.onLanding('sketchy', into, peak, airTime, isDrop, heavy);
+    } else if (absErr < 0.24 && sideways < 0.3 && into < hardLimit * Math.min(0.72, tune.landHeavyFrom)) {
       // Carry speed out of a perfect landing.
       s.speed += 0.9;
-      this.cb.onLanding('stomped', into, peak, airTime, isDrop);
+      this.cb.onLanding('stomped', into, peak, airTime, isDrop, heavy);
     } else if (absErr < 0.5 && sideways < 0.5) {
-      this.cb.onLanding('clean', into, peak, airTime, isDrop);
+      this.cb.onLanding('clean', into, peak, airTime, isDrop, heavy);
     } else {
       s.speed *= 0.8;
       this.yawRate += (Math.random() - 0.5) * 1.2;
-      this.cb.onLanding('sketchy', into, peak, airTime, isDrop);
+      this.cb.onLanding('sketchy', into, peak, airTime, isDrop, heavy);
     }
   }
 
@@ -1156,7 +1196,7 @@ export class BikePhysics {
       const nx = dx / dist;
       const nz = dz / dist;
       const impact = -(s.vx * nx + s.vz * nz);
-      if (impact > 5.5) {
+      if (impact > this.tune.obstacleCrash) {
         this.triggerCrash(`Hit ${ob.label}`);
         return;
       }

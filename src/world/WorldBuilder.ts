@@ -112,6 +112,7 @@ export function buildWorld(zoneId: ZoneId): WorldData {
           onTrail: true,
           trailS: ts.trailS,
           trailLat: ts.trailLat,
+          trailOff: 0,
           onStructure: true,
         };
       }
@@ -133,6 +134,7 @@ export function buildWorld(zoneId: ZoneId): WorldData {
       onTrail: ts.onTrail,
       trailS: ts.trailS,
       trailLat: ts.trailLat,
+      trailOff: ts.trailOff,
       onStructure: false,
     };
   };

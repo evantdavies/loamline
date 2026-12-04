@@ -3,9 +3,27 @@ import { BikeModel } from '../bike/BikeModel';
 import { freeRivalSpace } from '../share/rivals';
 import { isSampleArray, resampleFrames, STRIDE } from '../share/frames';
 import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig, ReplayFrame, ZoneId } from '../types';
+import type { Difficulty } from '../physics/Difficulty';
 
 const KEY = 'loamline_ghosts_v1';
 const GEN_PREFIX = 'gen:';
+/**
+ * Rider levels: the Easy ghost of a trail is stored under the trail id itself (so every ghost saved
+ * before levels existed is the Easy ghost), Normal and Expert under `<trail id>@normal` / `@expert`.
+ * No trail id contains '@'.
+ */
+const LEVEL_SEP = '@';
+
+/** Store key of a trail's ghost at a rider level. */
+export function ghostKey(zoneId: ZoneId, level: Difficulty = 'easy'): string {
+  return level === 'easy' ? zoneId : `${zoneId}${LEVEL_SEP}${level}`;
+}
+
+/** The trail id of a store key (strips the level). */
+function keyZone(key: string): string {
+  const at = key.lastIndexOf(LEVEL_SEP);
+  return at > 0 ? key.slice(0, at) : key;
+}
 
 /** Who rode the stored best run, so it can be shared as a link with the right bike and paint. */
 export interface GhostMeta {
@@ -42,8 +60,8 @@ export interface GhostStoreConfig {
   signature?: (zoneId: ZoneId) => string | null;
   /** Generated-trail ids whose records are kept (the recent list); other `gen:` ghosts are pruned. */
   keepGen?: () => Iterable<string>;
-  /** A stored ghost was recorded on a different layout and has been dropped. */
-  onStale?: (zoneId: ZoneId) => void;
+  /** A stored ghost was recorded on a different layout and has been dropped (`level`: whose ghost). */
+  onStale?: (zoneId: ZoneId, level: Difficulty) => void;
 }
 
 let config: GhostStoreConfig = {};
@@ -92,7 +110,7 @@ function keepSet(): Set<string> | null {
 function pruneStore(store: GhostStore, keep: Set<string>, protect?: string): number {
   let n = 0;
   for (const k of Object.keys(store)) {
-    if (k.startsWith(GEN_PREFIX) && k !== protect && !keep.has(k)) {
+    if (k.startsWith(GEN_PREFIX) && k !== protect && !keep.has(keyZone(k))) {
       delete store[k as ZoneId];
       n++;
     }
@@ -117,18 +135,37 @@ function dropOldestGen(store: GhostStore, protect?: string): boolean {
   return true;
 }
 
+/** Drop the oldest Normal / Expert ghost (never `protect`, never an Easy ghost). */
+function dropOldestLevel(store: GhostStore, protect?: string): boolean {
+  let victim: string | null = null;
+  let oldest = Infinity;
+  for (const [k, g] of Object.entries(store)) {
+    if (keyZone(k) === k || k === protect || !g) continue;
+    const at = g.at ?? 0;
+    if (at < oldest) {
+      oldest = at;
+      victim = k;
+    }
+  }
+  if (victim === null) return false;
+  delete store[victim as ZoneId];
+  return true;
+}
+
 /**
  * Write the store. If storage is full: first old generated-trail ghosts go (oldest first, never the
- * one being saved, never a built-in trail's), then received rival ghosts. The profile is never touched.
+ * one being saved, never a built-in trail's), then received rival ghosts, then the oldest Normal /
+ * Expert ghosts. A built-in trail's Easy ghost and the profile are never touched.
  */
 function writeStore(store: GhostStore, protect?: string): boolean {
-  for (let tries = 0; tries < 80; tries++) {
+  for (let tries = 0; tries < 120; tries++) {
     try {
       localStorage.setItem(KEY, JSON.stringify(store));
       return true;
     } catch {
       if (dropOldestGen(store, protect)) continue;
-      if (!freeRivalSpace()) return false;
+      if (freeRivalSpace()) continue;
+      if (!dropOldestLevel(store, protect)) return false;
     }
   }
   return false;
@@ -144,7 +181,7 @@ export function pruneGenGhosts(keep?: Iterable<string>): number {
   return n;
 }
 
-export function saveGhost(zoneId: ZoneId, time: number, frames: ReplayFrame[]): void {
+export function saveGhost(zoneId: ZoneId, time: number, frames: ReplayFrame[], level: Difficulty = 'easy'): void {
   const r2 = (v: number): number => Math.round(v * 100) / 100;
   // Resample on an exact 0.1 s grid: playback assumes sample i is at i / 10 seconds.
   const f = resampleFrames(frames, 10).map(r2);
@@ -156,23 +193,25 @@ export function saveGhost(zoneId: ZoneId, time: number, frames: ReplayFrame[]): 
   } catch {
     sig = undefined;
   }
-  store[zoneId] = { time, hz: 10, f, sig, at: Date.now() };
+  const key = ghostKey(zoneId, level) as ZoneId;
+  store[key] = { time, hz: 10, f, sig, at: Date.now() };
   const keep = keepSet();
-  if (keep) pruneStore(store, keep, zoneId);
+  if (keep) pruneStore(store, keep, key);
   // Storage full even after making room: a ghost is a nice-to-have, drop it quietly.
-  writeStore(store, zoneId);
+  writeStore(store, key);
 }
 
-/** Your stored best-run ghost on a trail, or null. */
-export function loadOwnGhost(zoneId: ZoneId): GhostData | null {
-  return readStore()[zoneId] ?? null;
+/** Your stored best-run ghost on a trail at a rider level (default Easy), or null. */
+export function loadOwnGhost(zoneId: ZoneId, level: Difficulty = 'easy'): GhostData | null {
+  return readStore()[ghostKey(zoneId, level) as ZoneId] ?? null;
 }
 
 /** Remove a stored own-best ghost (the best time in the profile is not affected). */
-export function dropOwnGhost(zoneId: ZoneId): void {
+export function dropOwnGhost(zoneId: ZoneId, level: Difficulty = 'easy'): void {
   const store = readStore();
-  if (!store[zoneId]) return;
-  delete store[zoneId];
+  const key = ghostKey(zoneId, level) as ZoneId;
+  if (!store[key]) return;
+  delete store[key];
   writeStore(store);
 }
 
@@ -181,13 +220,13 @@ export function dropOwnGhost(zoneId: ZoneId): void {
  * layout (or from before signatures existed) is dropped quietly and `onStale` is told.
  * When the trail is not built (no signature available) the stored ghost is returned unchecked.
  */
-export function loadMatchingGhost(zoneId: ZoneId, currentSig: string | null): GhostData | null {
-  const g = readStore()[zoneId] ?? null;
+export function loadMatchingGhost(zoneId: ZoneId, currentSig: string | null, level: Difficulty = 'easy'): GhostData | null {
+  const g = readStore()[ghostKey(zoneId, level) as ZoneId] ?? null;
   if (!g || currentSig === null) return g;
   if (g.sig === currentSig) return g;
-  dropOwnGhost(zoneId);
+  dropOwnGhost(zoneId, level);
   try {
-    config.onStale?.(zoneId);
+    config.onStale?.(zoneId, level);
   } catch {
     // a failing hook must not stop the ride
   }
@@ -195,13 +234,14 @@ export function loadMatchingGhost(zoneId: ZoneId, currentSig: string | null): Gh
 }
 
 /** Remember who rode the stored best run (called right after saveGhost on a new best). */
-export function annotateOwnGhost(zoneId: ZoneId, time: number, meta: GhostMeta, sig?: string): void {
+export function annotateOwnGhost(zoneId: ZoneId, time: number, meta: GhostMeta, sig?: string, level: Difficulty = 'easy'): void {
   const store = readStore();
-  const g = store[zoneId];
+  const key = ghostKey(zoneId, level) as ZoneId;
+  const g = store[key];
   if (!g || Math.abs(g.time - time) > 0.005) return;
   g.meta = meta;
   if (sig && !g.sig) g.sig = sig;
-  writeStore(store, zoneId);
+  writeStore(store, key);
 }
 
 export interface GhostStyle {
@@ -338,14 +378,14 @@ export class Ghost {
     this.tagTex = tex;
   }
 
-  public load(zoneId: ZoneId): void {
+  public load(zoneId: ZoneId, level: Difficulty = 'easy'): void {
     let sig: string | null = null;
     try {
       sig = config.signature?.(zoneId) ?? null;
     } catch {
       sig = null;
     }
-    this.data = loadMatchingGhost(zoneId, sig);
+    this.data = loadMatchingGhost(zoneId, sig, level);
     this.model.root.visible = false;
   }
 

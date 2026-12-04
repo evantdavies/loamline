@@ -25,6 +25,9 @@
  * Version 3 adds the riding condition (len + ASCII, src/world/Conditions.ts) right after the
  * signature. A run in standard conditions is still written as version 2, so standard links stay
  * readable by older pages; versions 1 and 2 decode as standard.
+ * Version 4 adds the rider level (1 byte: 1 normal, 2 expert; src/physics/Difficulty.ts) right after
+ * the condition. Only a run at Normal or Expert is written as version 4; an Easy run is written
+ * exactly as before (version 2 or 3), and versions 1 to 3 decode as Easy.
  *
  * The layout signature is only carried here, never computed: comparing it with the built trail
  * happens when the trail is built anyway (run start), so decoding a link stays cheap.
@@ -35,11 +38,14 @@ import type { BikeUpgrades, LiveryConfig, LiveryPattern, ZoneId } from '../types
 import { decimate, isSampleArray, STRIDE } from './frames';
 import { MAX_NAME_CHARS, sanitizeName } from './names';
 import { isConditionCode, STANDARD_CODE } from '../world/Conditions';
+import { isDifficulty, type Difficulty } from '../physics/Difficulty';
 
 export { MAX_NAME_CHARS, sanitizeName };
 
-/** Newest format version this build reads and writes (3: carries the riding condition). */
-export const SHARE_FORMAT_VERSION = 3;
+/** Newest format version this build reads and writes (3: carries the riding condition, 4: and the rider level). */
+export const SHARE_FORMAT_VERSION = 4;
+/** Level byte in version 4. Easy is never written (an Easy run is version 2 or 3). */
+const LEVEL_BYTES: Difficulty[] = ['easy', 'normal', 'expert'];
 /** Oldest format version this build still reads. */
 const OLDEST_VERSION = 1;
 /** Longest code accepted from a link. A 15-minute run is well under this. */
@@ -93,10 +99,13 @@ export interface SharedRun {
   f: number[];
   /** Riding condition code the run was ridden in; absent or standard = standard. */
   cond?: string;
+  /** Rider level the run was ridden at; absent = Easy. */
+  level?: Difficulty;
 }
 
-/** The format a run is written in: 3 only when it needs to carry a non-standard condition. */
-export function versionFor(run: Pick<SharedRun, 'cond'>): number {
+/** The format a run is written in: 4 at Normal or Expert, else 3 only when it needs to carry a non-standard condition. */
+export function versionFor(run: Pick<SharedRun, 'cond' | 'level'>): number {
+  if (isDifficulty(run.level) && run.level !== 'easy') return 4;
   return run.cond && run.cond !== STANDARD_CODE && isConditionCode(run.cond) ? 3 : 2;
 }
 
@@ -383,6 +392,7 @@ export function packRun(run: SharedRun, version: number = versionFor(run)): Uint
   const sigNum = sigToNumber(run.sig);
   if (version >= 2) o.bytes([sigNum & 255, (sigNum >>> 8) & 255, (sigNum >>> 16) & 255, (sigNum >>> 24) & 255]);
   if (version >= 3) o.str(run.cond && isConditionCode(run.cond) ? run.cond : STANDARD_CODE);
+  if (version >= 4) o.u8(Math.max(0, LEVEL_BYTES.indexOf(isDifficulty(run.level) ? run.level : 'easy')));
   o.varint(Math.round(run.time * 100));
   o.varint(clamp(Math.round(Number.isFinite(run.score) ? run.score : 0), 0, MAX_SCORE));
   o.str(sanitizeName(run.name) || 'Rider');
@@ -483,6 +493,12 @@ export function unpackRun(body: Uint8Array, now: number = Date.now(), version: n
       cond = ascii(r.str(8));
       if (!isConditionCode(cond)) return fail('condition', 'This ghost was ridden in conditions this version of Loamline does not know. Reload the page to update.');
     }
+    let level: Difficulty = 'easy';
+    if (version >= 4) {
+      const lb = r.u8();
+      if (lb >= LEVEL_BYTES.length) return fail('level', 'This ghost was ridden at a rider level this version of Loamline does not know. Reload the page to update.');
+      level = LEVEL_BYTES[lb];
+    }
 
     const cs = r.varint();
     if (cs < MIN_TIME_CS || cs > MAX_TIME_S * 100) return fail('time');
@@ -573,7 +589,7 @@ export function unpackRun(body: Uint8Array, now: number = Date.now(), version: n
     return {
       ok: true,
       compressed: false,
-      run: { zoneId: zoneId as ZoneId, sig, time, score, name, bikeId, upgrades, livery, date, hz, f, cond },
+      run: { zoneId: zoneId as ZoneId, sig, time, score, name, bikeId, upgrades, livery, date, hz, f, cond, ...(level !== 'easy' ? { level } : {}) },
     };
   } catch (err) {
     return fail(err instanceof Bad ? err.message : 'exception');
