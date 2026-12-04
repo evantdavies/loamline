@@ -81,6 +81,8 @@ export interface GameSettings {
   volume: number;
   /** Generated soundtrack level 0..1 (0 = music off, nothing runs). See src/audio/Music.ts. */
   musicVolume?: number;
+  /** Which soundtrack: 'auto' (recorded where installed, else generated), 'generated' or 'recorded'. */
+  soundtrack?: 'auto' | 'generated' | 'recorded';
   units: 'kmh' | 'mph';
   showKeyHints: boolean;
 }
@@ -349,6 +351,8 @@ export interface SavedReplay {
   sig?: string;
   zoneId: ZoneId;
   zoneName: string;
+  /** Riding condition code (src/world/Conditions.ts); absent = standard. */
+  cond?: string;
   bikeId: string;
   livery: LiveryConfig;
   dateStr: string;
@@ -375,6 +379,10 @@ export interface PlayerProfile {
   skillsPark?: { learned: Record<string, boolean>; rewarded?: boolean };
   /** Generated trails: daily streak and reward, endless options, recently ridden ids. Read it through `genState` (src/ui/trailsStore.ts). */
   genTrails?: GenTrailsProfile;
+  /** Riding conditions: picked condition per trail and the random-trail option. Read it through `condPrefs` (src/ui/conditionsStore.ts). */
+  conditions?: { picks: Record<string, string>; random: 'standard' | 'random' | 'pick'; randomPick: string };
+  /** Best runs in non-standard conditions, key `<zone id>|<condition code>` (see src/ui/conditionsStore.ts). */
+  condRecords?: Record<string, { t: number; s: number; d: number }>;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

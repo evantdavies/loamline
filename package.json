@@ -9,7 +9,10 @@
     "preview": "vite preview",
     "lan": "node relay/lan-host.mjs",
     "test:net": "node tests/net/run.mjs",
-    "test:ghost": "node tests/ghost/run.mjs"
+    "test:ghost": "node tests/ghost/run.mjs",
+    "test:nav": "node tests/nav/run.mjs",
+    "test:pwa": "node tests/pwa/run.mjs",
+    "icons": "node tools/icons/render.mjs"
   },
   "dependencies": {
     "three": "^0.174.0",

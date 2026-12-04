@@ -8,7 +8,9 @@ import { TutorialUI } from './TutorialUI';
 import { CaptureUI } from './CaptureUI';
 import { GhostShareUI } from './GhostShareUI';
 import { TrailsUI } from './TrailsUI';
+import { ConditionsUI, pickerHtml } from './ConditionsUI';
 import { bindMusicSetting, musicSettingRowHtml } from '../audio/MusicSettings';
+import { bindInstall, installNavHtml } from '../pwa/pwa';
 import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
 
 type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings' | 'intro';
@@ -50,6 +52,8 @@ export class UIManager {
   private ghostShare: GhostShareUI;
   /** Generated trails: daily, random, shared trail links, the builder (see TrailsUI). */
   private trails: TrailsUI;
+  /** Riding conditions: trail-card pickers, finish block, HUD chip (see ConditionsUI). */
+  private conditions: ConditionsUI;
   /** A trail is building behind the loading card: nothing may redraw over it. */
   private loading = false;
   // Cached HUD element refs; values are diffed so the DOM is only touched on change.
@@ -93,6 +97,9 @@ export class UIManager {
       },
       rivalsHtml: (z) => this.ghostShare.zoneCardHtml(z),
       bindRivals: (el) => this.ghostShare.bind(el),
+    });
+    this.conditions = new ConditionsUI(engine, () => {
+      if (this.engine.mode === 'menu') this.render();
     });
     this.mp.checkInviteLink();
     // Trail first: it stands down while a ghost is in the address, and the ghost check then clears the address.
@@ -278,6 +285,7 @@ export class UIManager {
             </div>
             <span class="nav-chevron" aria-hidden="true">›</span>
           </button>
+          ${installNavHtml()}
         </nav>
 
         <footer class="menu-footer">
@@ -356,6 +364,7 @@ export class UIManager {
             <span class="btn accent zone-cta">Ride →</span>
           </div>
           ${this.ghostShare.zoneCardHtml(z.id)}
+          ${pickerHtml(this.engine, z.id)}
           <div class="progress-track" title="Tasks ${doneCount}/${z.challenges.length}"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
         </div>
       `;
@@ -794,7 +803,9 @@ ${musicSettingRowHtml(s)}
 
     this.ghostShare.bind(this.root);
     this.trails.bind(this.root);
+    this.conditions.bind(this.root);
     this.bindSettingsControls();
+    bindInstall(this.root);
   }
 
   private bindSettingsControls(): void {
@@ -1170,7 +1181,7 @@ ${musicSettingRowHtml(s)}
     const best = this.engine.profile.bestTimes[this.engine.currentZoneId];
     const medal = this.engine.getMedalFor(this.engine.currentZoneId, best);
     const next = medal === 'gold' ? null : medal === 'silver' ? 'gold' : medal === 'bronze' ? 'silver' : 'bronze';
-    const targetHtml =
+    const targetHtml = !this.engine.conditionHome ? this.conditions.hudTargetHtml() :
       (next ? `<span class="h2-medal ${next}"></span>${next.toUpperCase()} ${formatTime(meta.medals[next])}` : `<span class="h2-medal gold"></span>GOLD`) +
       (best !== undefined ? `<span class="h2-sep">·</span>BEST ${formatTime(best)}` : '');
     const camLabel = (): string => (settings.cameraMode === 'first_person' ? 'HELMET' : settings.cameraMode === 'chase' ? 'CHASE' : 'LOW');
@@ -1443,6 +1454,7 @@ ${musicSettingRowHtml(s)}
           <div class="panel-body pause-body">
             <div class="pause-actions-col">
               <button class="btn accent" data-pause-act="restart">Restart Run</button>
+              ${this.tutorialUi.pauseHtml()}
               <button class="btn" data-pause-act="checkpoint">Rewind a Few Seconds</button>
               <button class="btn" data-pause-act="camera">Switch Camera</button>
               <button class="btn" data-pause-act="save-replay">Save Replay Clip</button>
@@ -1485,7 +1497,8 @@ ${musicSettingRowHtml(s)}
     const doneCount = meta.challenges.filter((c) => this.engine.profile.completedChallenges[c.id]).length;
     const curIdx = ZONES.findIndex((z) => z.id === st.zoneId);
     const nextZone = this.trails.nextZoneAfter(st.zoneId) ?? ZONES[(curIdx + 1) % ZONES.length];
-    const medal = this.engine.getMedalFor(st.zoneId, st.finishTime);
+    const offCond = this.conditions.offHome(st.zoneId); // another condition: its own record, no medal
+    const medal = offCond ? null : this.engine.getMedalFor(st.zoneId, st.finishTime);
     const medalName = medal ? `${medal.charAt(0).toUpperCase() + medal.slice(1)} Medal` : 'Run Complete';
     const row = (m: MedalName): string =>
       `<div class="fin-target ${st.finishTime <= meta.medals[m] ? 'hit' : ''}"><span class="h2-medal ${m}"></span><span>${m}</span><strong>${formatTime(meta.medals[m])}</strong></div>`;
@@ -1526,8 +1539,9 @@ ${musicSettingRowHtml(s)}
             </div>
           </div>
           <div class="panel-body">
-            <div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
-            <div class="fin-chase${chase ? '' : ' done'}">${chaseHtml}</div>
+            ${offCond ? '' : `<div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
+            <div class="fin-chase${chase ? '' : ' done'}">${chaseHtml}</div>`}
+            ${this.conditions.finishHtml(st)}
             <div class="fin-grid">
               <div><span>Score</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
               <div><span>Top speed</span><strong>${this.engine.profile.settings.units === 'mph' ? `${Math.round(st.maxSpeedKmh * 0.621371)} mph` : `${Math.round(st.maxSpeedKmh)} km/h`}</strong></div>
@@ -1588,6 +1602,7 @@ ${musicSettingRowHtml(s)}
 
     this.bindSettingsControls();
     this.trails.bindFinish(this.root);
+    this.tutorialUi.bindPause(this.root);
 
     this.root.querySelectorAll('[data-finish-act]').forEach((el) => {
       el.addEventListener('click', () => {

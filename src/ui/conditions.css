@@ -1,0 +1,267 @@
+/* Riding conditions: pickers, records, daily line, finish block, HUD chip. See ConditionsUI.ts. */
+
+.cond-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: default;
+}
+
+.cond-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cond-lbl {
+  flex: none;
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
+
+.cond-select {
+  flex: 1;
+  min-width: 0;
+  max-width: 260px;
+  font-size: 0.8rem;
+}
+
+.cond-desc {
+  font-size: 0.72rem;
+  color: #9fd3f5;
+}
+
+.cond-recs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.cond-rec em,
+.cond-chip-tag {
+  font-style: normal;
+  color: #9fd3f5;
+}
+
+.cond-chip-tag {
+  font-size: 0.68rem;
+  opacity: 0.9;
+}
+
+.cond-rec {
+  font-variant-numeric: tabular-nums;
+}
+
+.cond-pick {
+  display: flex;
+}
+
+.cond-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.cond-wrap {
+  flex-wrap: wrap;
+}
+
+.cond-daily {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 8px 0 2px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-size: 0.82rem;
+}
+
+.cond-daily b {
+  color: #d6efff;
+}
+
+.cond-daily.std {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.cond-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-size: 0.82rem;
+  color: #cfe9fb;
+}
+
+.cond-ico {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background: linear-gradient(135deg, #7dd3fc, #38bdf8);
+}
+
+.cond-lobby {
+  margin-top: 12px;
+}
+
+.cond-lobby .cond-row {
+  justify-content: space-between;
+}
+
+.cond-lobby-title {
+  margin: 0;
+}
+
+.cond-fin {
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.cond-fin.home {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.cond-fin-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  margin-bottom: 8px;
+}
+
+.cond-fin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cond-fin-grid div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cond-fin-grid span {
+  font-size: 0.66rem;
+  color: var(--text-dim);
+}
+
+.cond-fin-grid strong {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.95rem;
+}
+
+.cond-new {
+  font-style: normal;
+  font-size: 0.62rem;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--accent-lime);
+  color: #111;
+  vertical-align: middle;
+}
+
+.cond-fin-note {
+  margin-top: 6px;
+  font-size: 0.7rem;
+  color: var(--text-dim);
+}
+
+.cond-hud-tag {
+  color: #9fd3f5;
+}
+
+/* HUD chip: below the top bar, right side. */
+.cond-hud {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 92px);
+  right: 14px;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(10, 14, 20, 0.55);
+  border: 1px solid rgba(159, 211, 245, 0.25);
+  color: #d6efff;
+  font: 600 0.72rem var(--font-ui, system-ui);
+  letter-spacing: 0.03em;
+  pointer-events: none;
+}
+
+.cond-hud[hidden],
+.cond-hud-wind[hidden] {
+  display: none;
+}
+
+.cond-hud-wind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.cond-arrow {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  background: no-repeat center / contain
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 L13 8 H9.6 V15 H6.4 V8 H3 Z' fill='%239fd3f5'/%3E%3C/svg%3E");
+  transition: transform 0.25s ease;
+}
+
+.cond-custom .cond-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.cond-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+}
+
+.cond-field .tg-select {
+  width: 100%;
+}
+
+@media (max-width: 560px) {
+  .cond-hud {
+    top: calc(env(safe-area-inset-top, 0px) + 118px);
+    right: 8px;
+    font-size: 0.66rem;
+  }
+  .cond-fin-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .cond-custom .cond-fields {
+    grid-template-columns: 1fr;
+  }
+}

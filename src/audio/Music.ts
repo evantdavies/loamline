@@ -1,5 +1,9 @@
 /**
- * The adaptive soundtrack, wired to the game. This file is small and always loaded; the music
+ * The adaptive soundtrack, wired to the game. Two players share one interface (MusicPlayer): the
+ * generated score (MusicEngine.ts) and the recorded one (RecordedMusic.ts: prepared loops from
+ * public/music/, falling back to the generated score per theme). Settings → Soundtrack picks:
+ * 'auto' (recorded where installed; generated when the browser asks to save data), 'recorded'
+ * (recorded where installed, even on data saver) or 'generated' (never fetches anything). This file is small and always loaded; the music
  * engine and the score (`MusicEngine.ts`, `MusicScore.ts`) are fetched with a dynamic import the
  * first time music is actually needed: after the audio unlock, and only while the music volume is
  * above zero. With the volume at 0 nothing is loaded, scheduled or connected.
@@ -10,7 +14,7 @@
 import type { GameEngine } from '../engine/GameEngine';
 import type { EngineEvent } from '../engine/EngineEvents';
 import type { ZoneId } from '../types';
-import type { MusicEngine, MusicFeed, MusicPhase } from './MusicEngine';
+import type { MusicFeed, MusicPhase, MusicPlayer } from './MusicEngine';
 import { getZoneDesign } from '../world/Zones';
 
 /** Default for `GameSettings.musicVolume` (0..1). Modest: the music sits under the effects. */
@@ -19,7 +23,33 @@ export const DEFAULT_MUSIC_VOLUME = 0.5;
 const MUSIC_TRIM = 0.75;
 const TICK_MS = 25;
 
-type Mods = { engine: typeof import('./MusicEngine'); score: typeof import('./MusicScore') };
+type Mods = { engine: typeof import('./MusicEngine'); score: typeof import('./MusicScore'); recorded?: typeof import('./RecordedMusic') };
+
+export type SoundtrackSetting = 'auto' | 'generated' | 'recorded';
+
+/** `GameSettings.soundtrack`, validated (it comes from localStorage). */
+export function soundtrackSetting(v: unknown): SoundtrackSetting {
+  return v === 'generated' || v === 'recorded' ? v : 'auto';
+}
+
+/** Phones and low-memory devices get the single full-mix file, never four decoded stems. */
+function lowMemoryDevice(): boolean {
+  try {
+    const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+    return (typeof mem === 'number' && mem <= 4) || window.matchMedia('(pointer: coarse)').matches;
+  } catch {
+    return true;
+  }
+}
+
+/** The data-saver flag: 'auto' then keeps to the generated score (no downloads). */
+function saveData(): boolean {
+  try {
+    return !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+  } catch {
+    return false;
+  }
+}
 
 export function musicVolumeSetting(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : DEFAULT_MUSIC_VOLUME;
@@ -27,7 +57,9 @@ export function musicVolumeSetting(v: unknown): number {
 
 export class GameMusic {
   private readonly game: GameEngine;
-  private me: MusicEngine | null = null;
+  private me: MusicPlayer | null = null;
+  /** The soundtrack choice the running player was built for. */
+  private builtFor: 'generated' | 'recorded' | null = null;
   private mods: Mods | null = null;
   private loading = false;
   private failed = false;
@@ -57,12 +89,19 @@ export class GameMusic {
   }
 
   /** The running music engine, if any (tests and debugging). */
-  public get engine(): MusicEngine | null {
+  public get engine(): MusicPlayer | null {
     return this.me;
   }
 
   private volumeSetting(): number {
     return musicVolumeSetting(this.game.profile.settings.musicVolume);
+  }
+
+  /** What to build: the generated engine, or the recorded soundtrack (which falls back per theme). */
+  private wanted(): 'generated' | 'recorded' {
+    const s = soundtrackSetting(this.game.profile.settings.soundtrack);
+    if (s === 'generated' || (s === 'auto' && saveData())) return 'generated';
+    return 'recorded';
   }
 
   private now(): number {
@@ -72,11 +111,16 @@ export class GameMusic {
   /** Load and start the engine if music is wanted and allowed. */
   private ensure(): void {
     if (this.me || this.loading || this.failed || !this.unlocked || this.volumeSetting() <= 0) return;
+    const rec = this.wanted() === 'recorded';
+    if (this.mods && (!rec || this.mods.recorded)) {
+      this.start();
+      return;
+    }
     this.loading = true;
-    Promise.all([import('./MusicEngine'), import('./MusicScore')])
-      .then(([engine, score]) => {
+    Promise.all([import('./MusicEngine'), import('./MusicScore'), rec ? import('./RecordedMusic') : Promise.resolve(undefined)])
+      .then(([engine, score, recorded]) => {
         this.loading = false;
-        this.mods = { engine, score };
+        this.mods = { engine, score, recorded: recorded ?? this.mods?.recorded };
         this.start();
       })
       .catch((err) => {
@@ -90,7 +134,18 @@ export class GameMusic {
     const port = this.game.sound.getMusicPort();
     if (!port || !this.mods || this.me || this.volumeSetting() <= 0) return;
     try {
-      this.me = new this.mods.engine.MusicEngine(port.ctx, port.input);
+      const kind = this.wanted();
+      if (kind === 'recorded' && this.mods.recorded) {
+        this.me = new this.mods.recorded.RecordedSoundtrack(port.ctx, port.input, {
+          base: new URL('music/', document.baseURI).href,
+          lowMemory: lowMemoryDevice(),
+          onKey: (pc, minor, overlays) => this.game.sound.setMusicKey(pc, minor, overlays),
+        });
+        this.builtFor = 'recorded';
+      } else {
+        this.me = new this.mods.engine.MusicEngine(port.ctx, port.input);
+        this.builtFor = 'generated';
+      }
     } catch (err) {
       this.failed = true;
       console.error('music start', err);
@@ -173,8 +228,9 @@ export class GameMusic {
       variation = mode === 'replay' ? 0 : this.runCount;
       phase = mode === 'replay' ? 'play' : this.runPhase;
     }
-    me.setPiece(style, seed, variation, phase === 'cadence' ? 'post' : phase, now);
+    // The key first: a recorded track then sets its measured key from inside setPiece.
     this.game.sound.setMusicKey(style.root % 12, style.mode === 'dorian' || style.mode === 'aeolian');
+    me.setPiece(style, seed, variation, phase === 'cadence' ? 'post' : phase, now);
   }
 
   private themeOf(zone: ZoneId): string {
@@ -259,6 +315,11 @@ export class GameMusic {
     }
     if (!this.me) {
       this.ensure();
+      return;
+    }
+    // The soundtrack setting changed: rebuild (next frame) with the other player.
+    if (this.builtFor !== this.wanted()) {
+      this.stop();
       return;
     }
     this.applyVolume();

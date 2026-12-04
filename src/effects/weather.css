@@ -1,0 +1,32 @@
+/* Riding conditions: rain on the visor (first-person camera, wet conditions). See Weather.ts. */
+.cond-visor {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(220, 232, 245, 0.35) 0 0.45vmin, transparent 0.6vmin),
+    radial-gradient(circle at 78% 12%, rgba(220, 232, 245, 0.3) 0 0.6vmin, transparent 0.8vmin),
+    radial-gradient(circle at 64% 72%, rgba(220, 232, 245, 0.28) 0 0.5vmin, transparent 0.7vmin),
+    radial-gradient(circle at 28% 64%, rgba(220, 232, 245, 0.3) 0 0.7vmin, transparent 0.95vmin),
+    radial-gradient(circle at 90% 48%, rgba(220, 232, 245, 0.26) 0 0.4vmin, transparent 0.55vmin),
+    radial-gradient(circle at 44% 30%, rgba(220, 232, 245, 0.22) 0 0.35vmin, transparent 0.5vmin),
+    linear-gradient(176deg, transparent 0 46%, rgba(200, 214, 230, 0.12) 47%, transparent 48.5%),
+    linear-gradient(183deg, transparent 0 62%, rgba(200, 214, 230, 0.1) 63%, transparent 64%);
+  background-size: 23vmin 31vmin, 37vmin 29vmin, 29vmin 41vmin, 43vmin 37vmin, 19vmin 27vmin, 31vmin 23vmin, 100% 100%, 100% 100%;
+  /* Only the edges of the visor collect drops; the middle stays readable. */
+  -webkit-mask-image: radial-gradient(ellipse 70% 62% at 50% 46%, transparent 52%, #000 100%);
+  mask-image: radial-gradient(ellipse 70% 62% at 50% 46%, transparent 52%, #000 100%);
+}
+.cond-visor.on {
+  animation: cond-drops 2.6s linear infinite;
+}
+@keyframes cond-drops {
+  from { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0; }
+  to { background-position: 0 31vmin, 0 29vmin, 0 41vmin, 0 37vmin, 0 27vmin, 0 23vmin, 0 0, 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cond-visor.on { animation: none; }
+}

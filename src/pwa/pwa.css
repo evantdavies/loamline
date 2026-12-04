@@ -1,0 +1,70 @@
+/* Install entry, update notice, build label (pwa.ts). */
+
+.nav-btn.pwa-ios {
+  cursor: default;
+}
+.nav-btn.pwa-ios:hover {
+  transform: none;
+}
+
+.pwa-build {
+  position: fixed;
+  left: max(10px, env(safe-area-inset-left));
+  bottom: max(6px, env(safe-area-inset-bottom));
+  z-index: 30;
+  pointer-events: none;
+  font: 500 10px var(--m-mono, ui-monospace, monospace);
+  letter-spacing: 0.02em;
+  color: rgba(245, 244, 240, 0.32);
+  display: none;
+}
+body.pwa-menu .pwa-build {
+  display: block;
+}
+
+.pwa-update {
+  position: fixed;
+  left: 50%;
+  top: max(12px, env(safe-area-inset-top));
+  z-index: 2147482000;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 14px;
+  border-radius: 999px;
+  background: rgba(18, 19, 22, 0.94);
+  border: 1px solid rgba(163, 230, 53, 0.4);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: var(--text, #f5f4f0);
+  font: 500 0.8rem var(--m-sans, system-ui, sans-serif);
+  transform: translateX(-50%);
+  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+}
+.pwa-update.on {
+  display: flex;
+  animation: pwa-in 0.2s ease-out;
+}
+.pwa-update b {
+  color: var(--accent-lime, #a3e635);
+}
+.pwa-x {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(245, 244, 240, 0.7);
+  cursor: pointer;
+}
+@keyframes pwa-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+}
+@media (max-width: 420px) {
+  .pwa-update span {
+    font-size: 0.74rem;
+  }
+}

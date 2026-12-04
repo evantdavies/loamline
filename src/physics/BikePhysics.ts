@@ -1,5 +1,6 @@
 import { BikePhysicsState, BikeSpec, InputState } from '../types';
 import { WorldData } from '../world/ZoneStructures';
+import { AIR_WIND_ALONG, AIR_WIND_K, GROUND_WIND_K } from '../world/Conditions';
 
 export interface PhysicsCallbacks {
   onHop: (charge: number) => void;
@@ -328,6 +329,14 @@ export class BikePhysics {
     s.pedalCadence += (cadTarget - s.pedalCadence) * Math.min(1, dt * 8);
 
     acc -= 0.0052 * v * absV;
+    // Riding conditions: wind along the bike changes the air drag (absent in calm air). Sideways the
+    // tyres hold the line; a crosswind only moves the bike in the air.
+    const wind = world.wind;
+    if (wind && contact) {
+      wind.sample(s.x, s.z, gC.trailS);
+      const rel = v - (wind.wx * fwdX + wind.wz * fwdZ);
+      acc += GROUND_WIND_K * 0.0052 * (v * absV - rel * Math.abs(rel));
+    }
     acc -= gC.drag * (gC.surface === 'mud' ? 3.6 : 1.5) * v * Math.min(1.5, loadNow + 0.2);
 
     s.skidding = false;
@@ -787,6 +796,18 @@ export class BikePhysics {
     const dragK = Math.exp(-0.035 * dt);
     s.vx *= dragK;
     s.vz *= dragK;
+    // Riding conditions: the wind pushes bike and rider in the air (absent in calm air).
+    const wind = world.wind;
+    if (wind) {
+      wind.sample(s.x, s.z, s.trailS);
+      // Full push across the flight line, a gentler one along it (a headwind shortens a jump, never ruins it).
+      const vl = Math.hypot(s.vx, s.vz);
+      const ax = vl > 0.5 ? s.vx / vl : 0;
+      const az = vl > 0.5 ? s.vz / vl : 0;
+      const along = (wind.wx * ax + wind.wz * az) * (1 - AIR_WIND_ALONG);
+      s.vx += (wind.wx - along * ax) * AIR_WIND_K * dt;
+      s.vz += (wind.wz - along * az) * AIR_WIND_K * dt;
+    }
     s.x += s.vx * dt;
     s.y += s.vy * dt;
     s.z += s.vz * dt;

@@ -13,6 +13,9 @@ export interface TouchInputState {
   noHandHeld: boolean;
 }
 
+/** Held riding keys that stay live when a menu hands input back to the ride. */
+const CARRY_OVER_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
+
 export class InputManager {
   private keys = new Set<string>();
   private justPressed = new Set<string>();
@@ -44,6 +47,14 @@ export class InputManager {
   };
 
   private lastState: InputState;
+
+  // Menu hand-over (src/ui/FocusNav.ts): while the owner says a menu is up, the pad and the keys
+  // belong to the menus and riding input reads idle. Whatever is still held when the ride takes
+  // them back (the press that resumed) is ignored until released, so it never also hops.
+  private uiOwner: (() => boolean) | null = null;
+  private uiHadInput = true;
+  private keysHeldOver = new Set<string>();
+  private padHeldOver = new Set<number>();
 
   constructor() {
     this.lastState = this.createEmptyState();
@@ -96,6 +107,7 @@ export class InputManager {
         e.preventDefault();
       }
     }
+    if (this.keysHeldOver.has(code)) return;
     if (!this.keys.has(code)) {
       this.justPressed.add(code);
     }
@@ -104,6 +116,7 @@ export class InputManager {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    this.keysHeldOver.delete(e.code);
   };
 
   /** Forget key presses made before a run began (in the menus), so they don't fire on its first frame. */
@@ -156,6 +169,13 @@ export class InputManager {
 
   public poll(dt: number, settings: GameSettings): InputState {
     const s = this.createEmptyState();
+    if (this.uiOwner?.()) {
+      this.uiHadInput = true;
+      this.justPressed.clear();
+      this.lastState = s;
+      return s;
+    }
+    if (this.uiHadInput) this.takeBackFromUi();
     const sens = settings.steeringSensitivity;
 
     // =========================================================================
@@ -254,7 +274,8 @@ export class InputManager {
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
 
-      const btnDown = (idx: number) => Boolean(pad.buttons[idx]?.pressed);
+      for (const i of Array.from(this.padHeldOver)) if (!pad.buttons[i]?.pressed) this.padHeldOver.delete(i);
+      const btnDown = (idx: number) => Boolean(pad.buttons[idx]?.pressed) && !this.padHeldOver.has(idx);
       const btnJust = (idx: number) =>
         btnDown(idx) && !(this.prevGamepadButtons[idx] ?? false);
 
@@ -326,6 +347,42 @@ export class InputManager {
     this.justPressed.clear();
     this.lastState = s;
     return s;
+  }
+
+  /** FocusNav: report whether a menu owns the pad and keys right now. */
+  public setUiOwner(owner: (() => boolean) | null): void {
+    this.uiOwner = owner;
+  }
+
+  /** FocusNav: a menu just acted on a press; the ride must not see it when it takes input back. */
+  public noteUiInput(): void {
+    this.uiHadInput = true;
+  }
+
+  private takeBackFromUi(): void {
+    this.uiHadInput = false;
+    // Keys that act once per press, or that also drive the menus (arrows, Space, Enter…), must be released
+    // before the ride sees them. Held riding keys (pedal, brake, steer, pump) carry straight over: a rider
+    // holding W through the loading screen or a pause should not have to let go and press again.
+    const carry = new Set<string>();
+    for (const k of this.keys) {
+      if (CARRY_OVER_KEYS.has(k)) carry.add(k);
+      else this.keysHeldOver.add(k);
+    }
+    this.keys.clear();
+    for (const k of carry) this.keys.add(k);
+    this.justPressed.clear();
+    this.padHeldOver.clear();
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = Array.from(pads ?? []).find((p) => p && p.connected && p.mapping === 'standard');
+    pad?.buttons.forEach((b, i) => {
+      if (b?.pressed) this.padHeldOver.add(i);
+    });
+    this.prevGamepadButtons = pad ? pad.buttons.map((b) => Boolean(b?.pressed)) : [];
+    this.prevHopHeld = false;
+    this.hopCharge = 0;
+    this.prevRightStickDown = false;
+    this.rightStickDownCharge = 0;
   }
 
   public dispose(): void {

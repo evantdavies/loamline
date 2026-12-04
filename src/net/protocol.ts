@@ -23,6 +23,7 @@ import { BIKES } from '../data/bikes';
 import { isZoneId as isKnownZoneId } from '../data/zones';
 import { BikeUpgrades, LiveryConfig, LiveryPattern, ZoneId } from '../types';
 import { MAX_GEN_ID_LENGTH } from '../world/TrailGen';
+import { isConditionCode } from '../world/Conditions';
 import { GameMode, MAX_RIDERS, NET_PROTOCOL, PeerId, ReactionKind, RiderIdentity } from './types';
 
 export const MAX_NAME_LENGTH = 16;
@@ -121,6 +122,8 @@ export interface RoomMsg {
   nx?: number | null;
   /** elimination: the series is over */
   sd?: 0 | 1;
+  /** riding condition code (default standard, see src/world/Conditions.ts) */
+  cd?: string;
 }
 
 export interface MeMsg extends WireIdentity {
@@ -341,7 +344,7 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
   if (!isInt(o.v, 0, 1e6) || !isInt(o.e, 1, MAX_EPOCH)) return null;
   if (o.v !== NET_PROTOCOL) {
     // Only the version and epoch matter for a foreign snapshot; skip the rest of the checks.
-    return { t: 'room', v: o.v, e: o.e, z: 'honey_run', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: [], pv: 0, md: 'r', lw: null, sr: 0, nx: null, sd: 0 };
+    return { t: 'room', v: o.v, e: o.e, z: 'honey_run', ph: 'l', ri: 0, rk: null, go: null, ce: null, ps: [], pv: 0, md: 'r', lw: null, sr: 0, nx: null, sd: 0, cd: '100000' };
   }
   if (!isZoneId(o.z)) return null;
   if (o.ph !== 'l' && o.ph !== 'r' && o.ph !== 'x') return null;
@@ -359,6 +362,7 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
   const nx = o.nx ?? null;
   if (nx !== null && !isFiniteNum(nx)) return null;
   if (o.sd !== undefined && !isFlag(o.sd)) return null;
+  if (o.cd !== undefined && !isConditionCode(o.cd)) return null;
   if (!Array.isArray(o.ps) || o.ps.length < 1 || o.ps.length > MAX_RIDERS * 2) return null;
   const ps: ParsedPlayer[] = [];
   const ids = new Set<string>();
@@ -393,6 +397,7 @@ export function parseRoom(o: Record<string, unknown>): ParsedRoom | null {
     sr: sr as number,
     nx: nx as number | null,
     sd: o.sd === 1 ? 1 : 0,
+    cd: (o.cd ?? '100000') as string,
   };
 }
 

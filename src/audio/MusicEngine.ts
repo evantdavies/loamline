@@ -54,6 +54,34 @@ export interface MusicFeed {
   fixedIntensity: number | null;
 }
 
+/** What `Music.ts` drives: the generated engine here, or the recorded soundtrack (RecordedMusic.ts). */
+export interface MusicPlayer {
+  lookahead: number;
+  readonly stats: MusicStats;
+  readonly currentPhase: MusicPhase;
+  readonly currentStyle: MusicStyle | null;
+  readonly currentIntensity: number;
+  readonly layers: string[];
+  /** 'generated', 'recorded-stems' or 'recorded-full'. */
+  readonly source: string;
+  setVolume(v: number, now: number): void;
+  setPiece(style: MusicStyle, seed: number, variation: number, phase: MusicPhase, now: number): void;
+  go(now: number): void;
+  setPaused(p: boolean, now: number): void;
+  crash(now: number): void;
+  recover(now: number): void;
+  landing(quality: 'stomped' | 'clean' | 'sketchy', banked: number, airTime: number, now: number): void;
+  trick(name: string, now: number): void;
+  lineFlourish(points: number, now: number): void;
+  checkpoint(ahead: boolean | null, now: number): void;
+  finish(medal: boolean, now: number): void;
+  update(now: number, dt: number, feed: MusicFeed): void;
+  tick(now: number): void;
+  suspend(now: number): void;
+  resume(now: number): void;
+  dispose(now: number): void;
+}
+
 export interface MusicStats {
   notes: number;
   dropped: number;
@@ -83,7 +111,20 @@ function register(base: number, lo: number): number {
   return m;
 }
 
-export class MusicEngine {
+export class MusicEngine implements MusicPlayer {
+  public readonly source: string = 'generated';
+  /**
+   * Over a recording: the scheduler plays no layers of its own (no pad, bass, arps, drums or lead
+   * before the finish); event ornaments, hits, stingers, the riser and the finish cadence still
+   * sound, in the current style's key and on its grid, and chords are taken as the tonic.
+   */
+  public ornamentsOnly = false;
+  /**
+   * Over a recording whose key is uncertain: 'fifths' snaps every pitched overlay to the root or the
+   * fifth (no thirds or other scale notes); 'none' plays no pitched overlays at all (hits, cymbals and
+   * the riser remain). Ignored unless `ornamentsOnly`.
+   */
+  public overlayMode: 'full' | 'fifths' | 'none' = 'full';
   public readonly stats: MusicStats = { notes: 0, dropped: 0, peakVoices: 0, stalls: 0, oscillators: 0 };
   /** Seconds scheduled ahead of the clock. Raised while the tab is hidden (timers slow to ~1 Hz). */
   public lookahead = 0.2;
@@ -345,6 +386,26 @@ export class MusicEngine {
     return this.intensity;
   }
 
+  /** 0..1: how far the mix is opened by time in the air. */
+  public get currentAir(): number {
+    return this.air;
+  }
+
+  /** Audio time of step 0 of the current grid (bar 1 of the piece after GO). */
+  public get gridOrigin(): number {
+    return this.t0;
+  }
+
+  /** Seconds per bar of the current piece. */
+  public get barSeconds(): number {
+    return this.stepDur * 16;
+  }
+
+  /** Test hook (placeholder stems): silence every layer except these, for good. */
+  public debugSolo(layers: string[]): void {
+    for (const id of LAYERS) if (!layers.includes(id)) this.layerAir[id].disconnect();
+  }
+
   public get layers(): string[] {
     return [...this.activeLayers];
   }
@@ -354,7 +415,8 @@ export class MusicEngine {
    * 'play'. The old piece fades out over ~0.35 s and the new one starts on its first bar.
    */
   public setPiece(style: MusicStyle, seed: number, variation: number, phase: MusicPhase, now: number): void {
-    const same = this.piece && this.piece.style.id === style.id && this.seed === seed && this.variation === variation;
+    // Same style object (a retuned copy for a recording is a different piece), seed and run.
+    const same = this.piece && this.piece.style === style && this.seed === seed && this.variation === variation;
     if (!same) {
       this.piece = composePiece(style, seed, variation);
       this.seed = seed;
@@ -450,7 +512,8 @@ export class MusicEngine {
     // The low end comes back with the hit, and holds to the next bar when the bass line is sparse.
     const toBar = this.phase === 'play' ? this.quant(now, 16) - t : 0;
     const hold = this.piece.style.bass.pattern === 'long' || this.piece.style.bass.pattern === 'roots' ? Math.max(0.5, toBar) : 0.5;
-    this.note('bass', 'triangle', midiToHz(root - 12 >= 28 ? root - 12 : root), t, hold, 0.5 * size, 0.004, 0.25, 0.55, 0.15, true);
+    // Over a recording the bass under the hit is the recording's own (its chord is unknown here).
+    if (!this.ornamentsOnly) this.note('bass', 'triangle', midiToHz(root - 12 >= 28 ? root - 12 : root), t, hold, 0.5 * size, 0.004, 0.25, 0.55, 0.15, true);
     if (big) {
       // Lift: the chord's fifth then its root, an octave up, on the lead voice.
       const q = this.quant(now, 1);
@@ -550,7 +613,7 @@ export class MusicEngine {
 
     const lead = register(style.root, 60);
     const leadNote = (semi: number, at: number, dur: number, lvl = 0.1): void => {
-      this.note('lead', style.lead.wave, midiToHz(lead + semi), at, dur, lvl, 0.02, 0, 1, 0.25, true, true);
+      this.note('lead', style.lead.wave, midiToHz(lead + this.snap(semi)), at, dur, lvl, 0.02, 0, 1, 0.25, true, true);
     };
     // Dominant, briefly
     this.padChord(4, T, tonicAt - T + 0.04, 0.8);
@@ -559,7 +622,7 @@ export class MusicEngine {
 
     // Home: the tonic, with a major third even in the minor modes (it sits under the major fanfare).
     const hold = medal ? 4.5 : 3;
-    const chordSemis = medal ? [0, 4, 7, 12, 14] : [0, 4, 7, 12];
+    const chordSemis = [...new Set((medal ? [0, 4, 7, 12, 14] : [0, 4, 7, 12]).map((v) => this.snap(v)))];
     const padBase = register(style.root, 52);
     for (const s of chordSemis) this.note('pad', style.pad.wave, midiToHz(padBase + s), tonicAt, hold, style.pad.level * 0.32, 0.03, 0, 1, 1.4, true);
     this.note('bass', style.bass.wave, midiToHz(register(style.root, 33)), tonicAt, hold, 0.36, 0.008, 0, 1, 1.2, true);
@@ -569,7 +632,7 @@ export class MusicEngine {
       leadNote(2, tonicAt + beat, beat * 0.45);
       leadNote(0, tonicAt + beat * 1.5, hold - beat * 1.5, 0.11);
       const base = register(style.root, 72);
-      [0, 4, 7, 12, 16, 19].forEach((s, i) => this.pluckNote('orn', base + s, tonicAt + 0.2 + i * this.stepDur * 0.75, 0.7, 0.075, 'bell'));
+      [0, 4, 7, 12, 16, 19].forEach((s, i) => this.pluckNote('orn', base + this.snap(s), tonicAt + 0.2 + i * this.stepDur * 0.75, 0.7, 0.075, 'bell'));
     } else {
       leadNote(0, tonicAt, hold * 0.8, 0.1);
     }
@@ -784,7 +847,7 @@ export class MusicEngine {
   /** The chord (root degree) sounding at time t. */
   private chordAt(t: number): number {
     const p = this.piece;
-    if (!p || this.phase !== 'play') return 0;
+    if (!p || this.phase !== 'play' || this.ornamentsOnly) return 0;
     const k = Math.max(0, Math.floor((t - this.t0) / this.stepDur));
     return this.chordAtBar(Math.floor(k / 16));
   }
@@ -806,6 +869,7 @@ export class MusicEngine {
   private padAhead(until: number): void {
     const p = this.piece;
     if (!p || this.phase === 'cadence' || this.phase === 'idle') return;
+    if (this.ornamentsOnly && this.phase !== 'post') return;
     if (this.padStep < this.k) this.padStep = this.k;
     const st = p.style;
     let guard = 0;
@@ -835,7 +899,23 @@ export class MusicEngine {
   private semis(deg: number): number {
     const sc = SCALES[this.piece!.style.mode];
     const o = Math.floor(deg / 7);
-    return 12 * o + sc[((deg % 7) + 7) % 7];
+    return this.snap(12 * o + sc[((deg % 7) + 7) % 7]);
+  }
+
+  /** In 'fifths' overlay mode, the nearest root or fifth (by semitones from the tonic); else unchanged. */
+  private snap(semi: number): number {
+    if (!this.ornamentsOnly || this.overlayMode !== 'fifths') return semi;
+    const o = Math.floor(semi / 12);
+    const r = semi - 12 * o;
+    const opts = [0, 7, 12];
+    let best = 0;
+    for (const v of opts) if (Math.abs(v - r) < Math.abs(best - r)) best = v;
+    return 12 * o + best;
+  }
+
+  /** No pitched notes at all over a recording whose key is too uncertain. */
+  private silentPitch(): boolean {
+    return this.ornamentsOnly && this.overlayMode === 'none';
   }
 
   private bassMidi(chordRoot: number): number {
@@ -880,6 +960,10 @@ export class MusicEngine {
 
     if (this.phase === 'cadence') return;
     if (this.phase === 'post') return;
+    if (this.ornamentsOnly) {
+      if (this.stepLog) this.stepLog.push([t, k, this.t0]);
+      return;
+    }
     if (this.phase === 'intro' || this.phase === 'countdown') {
       if (this.phase === 'countdown') {
         // Tension under the count: a dominant pedal in eighths and ticking hats.
@@ -1091,7 +1175,7 @@ export class MusicEngine {
     core = false,
     vib = false,
   ): void {
-    if (!(peak > 0) || !(hz > 0)) return;
+    if (!(peak > 0) || !(hz > 0) || this.silentPitch()) return;
     t = Math.max(t, this.lastNow);
     const atk = Math.max(0.003, Math.min(attack, dur * 0.6));
     const rel = Math.max(0.02, release);
@@ -1113,7 +1197,7 @@ export class MusicEngine {
 
   /** Pluck family: a fast-decaying tone with a little colour per kind. Two oscillators at most. */
   private pluckNote(layer: LayerId, midi: number, t: number, decay: number, peak: number, kind: string): void {
-    if (!(peak > 0)) return;
+    if (!(peak > 0) || this.silentPitch()) return;
     t = Math.max(t, this.lastNow);
     const hz = midiToHz(midi);
     const len = kind === 'bell' ? decay * 1.6 : decay;
@@ -1168,6 +1252,7 @@ export class MusicEngine {
   }
 
   private padVoice(midi: number, t: number, dur: number, level: number): void {
+    if (this.silentPitch()) return;
     const st = this.piece!.style;
     t = Math.max(t, this.lastNow);
     const atk = this.padFast ? 0.03 : Math.min(st.pad.attack, dur * 0.4);

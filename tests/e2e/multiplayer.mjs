@@ -195,6 +195,13 @@ try {
   await A.click('[data-mp="zone"][data-zone="red_mesa"]');
   await wait(B, () => window.loamline.net.state.zoneId === 'red_mesa');
   check('B sees the trail the host picked', /red mesa/i.test((await text(B, '.mp-trail.on b')) || ''), await text(B, '.mp-trail.on b'));
+  // Riding conditions: the host picks one with the trail (COND=100000 for a standard race).
+  const COND = process.env.COND || '122200';
+  if (COND !== '100000') {
+    await A.selectOption('select[data-cond-sel="room"]', COND);
+    await wait(B, (c) => window.loamline.net.state.cond === c, COND);
+    check(`B sees the conditions the host picked (${COND})`, /wet/i.test((await text(B, '.cond-lobby')) || ''), await text(B, '.cond-lobby'));
+  }
   await shot(A, 'e2e-lobby-A');
   await shot(B, 'e2e-lobby-B');
 
@@ -226,6 +233,11 @@ try {
   if (H0 !== A) log('NOTE host moved from A to B in the lobby');
   await H0.click('[data-mp="start"]');
   for (const p of [A, B]) await wait(p, () => window.loamline.mode === 'riding' && window.loamline.world?.zoneId === 'red_mesa' && window.loamline.inNetRace, null, 120000);
+  {
+    const ca = await A.evaluate(() => [window.loamline.condition, !!window.loamline.world.wind]);
+    const cb = await B.evaluate(() => [window.loamline.condition, !!window.loamline.world.wind]);
+    check(`both race in the room's conditions (${COND})`, ca[0] === COND && cb[0] === COND && ca[1] === cb[1], { A: ca, B: cb });
+  }
   // throttle against the hold: must not move (only if there's still time before GO)
   const held = await B.evaluate(() => { const e = window.loamline; if (e.net.raceClock() >= -0.5) return null; const a = { ...e.physics.state }; e.debugSim(0.25, { throttle: 1 }); const s = e.physics.state; return Math.hypot(s.x - a.x, s.z - a.z); });
   await shot(A, 'e2e-grid-A');

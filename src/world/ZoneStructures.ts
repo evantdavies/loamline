@@ -5,6 +5,7 @@ import { merge, part } from './Scenery';
 import { Terrain } from './Terrain';
 import { ZoneTheme } from './Themes';
 import { Trail } from './Trail';
+import type { WindField } from './Conditions';
 
 export type StructureKind = 'bridge' | 'kicker' | 'drop' | 'deck';
 
@@ -51,6 +52,8 @@ export interface WorldData {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   waterY?: number;
   sampleGround: (x: number, z: number, currentY?: number) => GroundInfo;
+  /** Riding conditions (src/world/Conditions.ts): the wind over the trail; absent in calm air. */
+  wind?: WindField;
   updateVisuals: (time: number, dt: number, focus: THREE.Vector3) => void;
   dispose: () => void;
 }

@@ -45,6 +45,9 @@ import { Tutorial } from '../tutorial/Tutorial';
 import { Ghost, loadOwnGhost, saveGhost } from './Ghost';
 import { PostFx } from './PostFx';
 import { Sky } from './Sky';
+import { Weather } from '../effects/Weather';
+import { STANDARD_CODE } from '../world/Conditions';
+import { fitCondition, isHome, recordConditionFinish, rideCondition } from '../ui/conditionsStore';
 
 export type EngineMode = 'menu' | 'garage' | 'riding' | 'replay';
 export type ReplayCamMode = 'chase' | 'orbit' | 'helmet' | 'trackside';
@@ -265,6 +268,7 @@ export class GameEngine {
 
     this.particles = new ParticleSystem();
     this.scene.add(this.particles.object);
+    this.weather = new Weather(this, { scene: this.scene, camera: this.camera, renderer: this.renderer, sky: this.sky, sun: this.sunLight, sunDir: this.sunDir, hemi: this.hemi, lamp: this.headLamp, sound: this.sound, particles: this.particles, quality: () => this.qualityLevel });
 
     this.remotes = new RemoteRiders(this.scene, this.physics.state);
     this.setNetSession(this.net);
@@ -364,7 +368,11 @@ export class GameEngine {
   /** Other racers' bikes. Created in the constructor (after the scene). */
   private remotes!: RemoteRiders;
   /** The multiplayer race the engine is riding, or null (solo play, menus, spectating). */
-  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean; loadedSent: boolean } | null = null;
+  private mpRace: { raceId: number; slot: number; zoneId: ZoneId; finished: boolean; closed: boolean; loadedSent: boolean; cond?: string } | null = null;
+  /** Riding condition of the current run (src/world/Conditions.ts) and whether it is the trail's home condition (ordinary records). */
+  public condition = STANDARD_CODE;
+  public conditionHome = true;
+  public weather!: Weather;
   /** Shared race clock as this rider sees it: max(own sim time, session clock). Drives the timer. */
   private mpClock = 0;
   private mpProgress = 0;
@@ -405,7 +413,7 @@ export class GameEngine {
     try {
       switch (e.type) {
         case 'countdown':
-          this.beginNetRace(e.zoneId, e.raceId, e.slot);
+          this.beginNetRace(e.zoneId, e.raceId, e.slot, e.cond);
           break;
         case 'results':
           if (this.mpRace) this.mpRace.closed = true;
@@ -464,7 +472,7 @@ export class GameEngine {
   }
 
   /** Line up for race `raceId` on `zoneId`, grid slot `slot`. Also used for a rematch mid-ride. */
-  private beginNetRace(zoneId: ZoneId, raceId: number, slot: number): void {
+  private beginNetRace(zoneId: ZoneId, raceId: number, slot: number, cond?: string): void {
     if (!isZoneId(zoneId)) return;
     // Called away from the garage: tell the room about the bike / paint picked there (openMenu would).
     if (this.mode === 'garage') {
@@ -476,7 +484,7 @@ export class GameEngine {
     }
     const sl = Number.isFinite(slot) ? Math.max(0, Math.min(MAX_RIDERS - 1, Math.floor(slot))) : 0;
     if (this.specOn) this.stopSpectating(false);
-    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false, loadedSent: false };
+    this.mpRace = { raceId, slot: sl, zoneId, finished: false, closed: false, loadedSent: false, cond };
     const rc = this.net.raceClock();
     // No GO yet while the host waits for everyone to load: run the pose clock from well before it.
     this.mpClock = Number.isFinite(rc) ? Math.min(0, rc) : -60;
@@ -877,6 +885,10 @@ export class GameEngine {
     this.camera.clearViewOffset();
     this.qualityHold = 2.5;
     this.loadZoneWorld(zoneId);
+    // Riding conditions: a race rides the room's, a solo run the one picked for this trail.
+    this.condition = this.mpRace ? fitCondition(zoneId, this.mpRace.cond ?? STANDARD_CODE) : rideCondition(this.profile, zoneId);
+    this.conditionHome = !!this.mpRace || isHome(zoneId, this.condition);
+    this.weather.begin(this.world, this.condition);
     this.refreshBikeAppearance();
     this.mode = 'riding';
     this.paused = false;
@@ -893,6 +905,7 @@ export class GameEngine {
     this.soloPoseClock = 0;
     this.runStats = this.createEmptyRunStats(zoneId);
     this.ghost.load(zoneId);
+    if (!this.conditionHome) this.ghost.setData(null); // your ghost is a standard run
     this.runStarted = false;
     this.splitTimes = [];
     this.splitDelta = null;
@@ -995,6 +1008,7 @@ export class GameEngine {
     this.camera.clearViewOffset();
     this.sound.unlock();
     this.loadZoneWorld(replay.zoneId);
+    this.weather.begin(this.world, replay.cond ?? STANDARD_CODE);
     if (this.world && replay.sig !== this.world.trail.signature()) {
       this.pushToast('OLDER LAYOUT', 'Recorded before this trail changed', '#fbbf24');
     }
@@ -1042,6 +1056,7 @@ export class GameEngine {
       this.runStats.finished
     );
     if (this.world && this.world.zoneId === this.currentZoneId) saved.sig = this.world.trail.signature();
+    if (this.condition !== STANDARD_CODE) saved.cond = this.condition;
     this.replays = saveReplay(saved);
     this.callbacks.onReplaysChange(this.replays);
     this.pushToast('REPLAY SAVED', `${meta.name} · ${saved.duration.toFixed(1)}s`, '#38bdf8');
@@ -1499,6 +1514,7 @@ export class GameEngine {
         this.pendHopCharge = input.hopCharge;
       }
       if (input.barspinPressed) this.pendBarspin = true;
+      if (this.world.wind) this.world.wind.t = this.runStats.elapsedTime; // gusts follow the run clock
       while (this.physicsAccum >= fixedDt) {
         input.hopJustReleased = first && this.pendHop;
         input.barspinPressed = first && this.pendBarspin;
@@ -1766,7 +1782,7 @@ export class GameEngine {
 
     this.runStats.currentCheckpoint += 1;
     this.splitTimes.push(this.runStats.elapsedTime);
-    const best = this.mpRace ? undefined : this.profile.bestSplits?.[this.currentZoneId];
+    const best = this.mpRace || !this.conditionHome ? undefined : this.profile.bestSplits?.[this.currentZoneId];
     const delta = best && best[cpIdx] !== undefined ? this.runStats.elapsedTime - best[cpIdx] : null;
     this.splitDelta = { value: delta, label: cp.label ?? '', timeLeft: 3.2 };
 
@@ -1782,6 +1798,19 @@ export class GameEngine {
       }
       if (this.currentZoneId === 'skills_park') {
         // The skills park keeps no records (best time, ghost, medal, replay): the tutorial shows its own card.
+        this.events.emit({ type: 'finish', stats: { ...this.runStats }, newRecord: false, race: false });
+        return;
+      }
+      if (!this.conditionHome) {
+        // Another condition: its own best only (src/ui/conditionsStore.ts); standard records untouched.
+        const coins = 40 + Math.round(this.runStats.score * 0.02) + recordConditionFinish(this.profile, this.currentZoneId, this.condition, this.runStats.finishTime, this.runStats.score).bonus;
+        this.lastMedal = null;
+        this.awardMudCoins(coins);
+        this.runCoinsEarned += coins;
+        this.saveCurrentRunReplay();
+        saveProfile(this.profile);
+        this.callbacks.onProfileChange(this.profile);
+        this.callbacks.onRunFinished({ ...this.runStats }, false, this.runCoinsEarned);
         this.events.emit({ type: 'finish', stats: { ...this.runStats }, newRecord: false, race: false });
         return;
       }
@@ -1852,6 +1881,7 @@ export class GameEngine {
   }
 
   private checkComboChallenge(bankedScore: number): void {
+    if (!this.conditionHome) return; // tasks count in the trail's home condition only
     const meta = getZoneMeta(this.currentZoneId);
     for (const ch of meta.challenges) {
       if (ch.type === 'combo_score' && !this.profile.completedChallenges[ch.id] && bankedScore >= ch.target) {
@@ -1861,6 +1891,7 @@ export class GameEngine {
   }
 
   private evaluateZoneChallenges(): void {
+    if (!this.conditionHome) return; // tasks count in the trail's home condition only
     const meta = getZoneMeta(this.currentZoneId);
     const rs = this.runStats;
     const tags = this.world ? this.world.cargoTags.filter((t) => this.profile.collectedTags[t.id]).length : 0;

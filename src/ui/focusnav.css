@@ -1,0 +1,261 @@
+/* Pad / keyboard navigation (FocusNav.ts): focus ring, button legend, on-screen keyboard, palette. */
+
+.fnav-ring {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  border-radius: 12px;
+  border: 2px solid var(--accent-lime, #a3e635);
+  box-shadow:
+    0 0 0 1px rgba(13, 14, 17, 0.85),
+    0 0 0 5px rgba(163, 230, 53, 0.16),
+    0 0 22px rgba(163, 230, 53, 0.35);
+  opacity: 0;
+  transition:
+    left 0.09s ease-out,
+    top 0.09s ease-out,
+    width 0.09s ease-out,
+    height 0.09s ease-out,
+    opacity 0.12s linear;
+}
+.fnav-ring.on {
+  opacity: 1;
+}
+/* Corner ticks, like trail tape on a marker post. */
+.fnav-ring::before,
+.fnav-ring::after {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 3px solid var(--accent-lime, #a3e635);
+}
+.fnav-ring::before {
+  left: -6px;
+  top: -6px;
+  border-right: 0;
+  border-bottom: 0;
+  border-top-left-radius: 4px;
+}
+.fnav-ring::after {
+  right: -6px;
+  bottom: -6px;
+  border-left: 0;
+  border-top: 0;
+  border-bottom-right-radius: 4px;
+}
+.fnav-ring.press {
+  box-shadow:
+    0 0 0 1px rgba(13, 14, 17, 0.85),
+    0 0 0 8px rgba(163, 230, 53, 0.28),
+    0 0 30px rgba(163, 230, 53, 0.55);
+}
+.fnav-ring.bump-left { animation: fnav-bump-x 0.18s ease-out; --b: -5px; }
+.fnav-ring.bump-right { animation: fnav-bump-x 0.18s ease-out; --b: 5px; }
+.fnav-ring.bump-up { animation: fnav-bump-y 0.18s ease-out; --b: -5px; }
+.fnav-ring.bump-down { animation: fnav-bump-y 0.18s ease-out; --b: 5px; }
+@keyframes fnav-bump-x { 50% { transform: translateX(var(--b)); } }
+@keyframes fnav-bump-y { 50% { transform: translateY(var(--b)); } }
+@media (prefers-reduced-motion: reduce) {
+  .fnav-ring { transition: opacity 0.12s linear; }
+  .fnav-ring.bump-left, .fnav-ring.bump-right, .fnav-ring.bump-up, .fnav-ring.bump-down { animation: none; }
+}
+
+/* Our ring replaces the browser's outline while the pad or keys are driving. */
+body.fnav-mode-key [data-fnav-cur]:focus,
+body.fnav-mode-pad [data-fnav-cur]:focus,
+body.fnav-mode-key [data-fnav-cur]:focus-visible,
+body.fnav-mode-pad [data-fnav-cur]:focus-visible {
+  outline: none;
+}
+body.fnav-mode-key [data-fnav-cur],
+body.fnav-mode-pad [data-fnav-cur] {
+  scroll-margin: 18px;
+}
+
+/* ---------- button legend ---------- */
+.fnav-legend {
+  position: fixed;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 2147482990;
+  pointer-events: none;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(13, 14, 17, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font: 600 0.72rem var(--m-sans, system-ui, sans-serif);
+  color: rgba(245, 244, 240, 0.8);
+  letter-spacing: 0.01em;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.15s linear, transform 0.15s ease-out;
+}
+.fnav-legend.on {
+  opacity: 1;
+  transform: none;
+}
+/* Other spots, chosen so the legend never covers a control (FocusNav.legendSpots). */
+.fnav-legend.at1 {
+  right: 50%;
+  transform: translateX(50%);
+}
+.fnav-legend.at2 {
+  right: auto;
+  left: max(14px, env(safe-area-inset-left));
+}
+.fnav-li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.fnav-k {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text, #f5f4f0);
+  font: 700 0.66rem var(--m-mono, ui-monospace, monospace);
+}
+.fnav-k + .fnav-k { margin-left: -2px; }
+body.fnav-mode-pad .fnav-k.a, body.fnav-mode-pad .fnav-k.b, body.fnav-mode-pad .fnav-k.x, body.fnav-mode-pad .fnav-k.y {
+  width: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border-width: 2px;
+}
+.fnav-k.a { border-color: #a3e635; color: #a3e635; }
+.fnav-k.b { border-color: #ef6a4a; color: #ef6a4a; }
+.fnav-k.x { border-color: #38bdf8; color: #38bdf8; }
+.fnav-k.y { border-color: #e6b94c; color: #e6b94c; }
+.fnav-k.sh { border-radius: 6px 6px 4px 4px; min-width: 26px; }
+.fnav-k.wide { padding: 0 7px; }
+@media (max-width: 640px) {
+  .fnav-legend {
+    right: 50%;
+    transform: translate(50%, 6px);
+    gap: 9px;
+    padding: 5px 10px;
+    font-size: 0.66rem;
+    max-width: calc(100vw - 24px);
+  }
+  .fnav-legend.on { transform: translate(50%, 0); }
+  .fnav-legend.at1 { left: auto; right: 50%; bottom: auto; top: max(10px, env(safe-area-inset-top)); transform: translate(50%, 0); }
+}
+
+/* ---------- on-screen keyboard and palette ---------- */
+.fnav-osk,
+.fnav-pal {
+  position: fixed;
+  inset: 0;
+  z-index: 2147482900;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px max(16px, env(safe-area-inset-right)) max(52px, calc(env(safe-area-inset-bottom) + 44px)) max(16px, env(safe-area-inset-left));
+  background: rgba(6, 7, 9, 0.5);
+  pointer-events: auto;
+  animation: fnav-in 0.14s ease-out;
+}
+.fnav-pal { align-items: center; }
+@keyframes fnav-in { from { opacity: 0; } }
+.fnav-osk-card,
+.fnav-pal-card {
+  width: min(620px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--bg-panel-solid, #121316);
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.16));
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+.fnav-pal-card { width: min(380px, 100%); }
+.fnav-osk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font: 700 0.7rem var(--font-display, system-ui, sans-serif);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim, rgba(245, 244, 240, 0.58));
+}
+.fnav-osk-count { font-family: var(--m-mono, monospace); letter-spacing: 0; }
+.fnav-osk-field {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(163, 230, 53, 0.45);
+  font: 600 1.15rem var(--m-mono, ui-monospace, monospace);
+  color: var(--text, #f5f4f0);
+  overflow: hidden;
+  white-space: pre;
+}
+.fnav-osk-caret {
+  width: 2px;
+  height: 1.2em;
+  margin-left: 2px;
+  background: var(--accent-lime, #a3e635);
+  animation: fnav-blink 1s steps(1) infinite;
+}
+@keyframes fnav-blink { 50% { opacity: 0; } }
+.fnav-osk-rows { display: flex; flex-direction: column; gap: 6px; }
+.fnav-osk-row { display: flex; gap: 6px; justify-content: center; }
+.fnav-key {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 54px;
+  height: 40px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text, #f5f4f0);
+  font: 600 0.95rem var(--m-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+.fnav-key:hover { background: rgba(255, 255, 255, 0.13); }
+.fnav-key.wide { max-width: 130px; flex: 1.6 1 0; font: 600 0.8rem var(--m-sans, system-ui, sans-serif); }
+.fnav-osk-head .fnav-key.wide { flex: 0 0 auto; height: 30px; padding: 0 12px; }
+.fnav-key.space { max-width: 220px; flex: 3 1 0; font: 600 0.8rem var(--m-sans, system-ui, sans-serif); }
+.fnav-key.done { background: var(--accent-lime, #a3e635); color: #13160d; border-color: transparent; }
+.fnav-key.on { background: rgba(163, 230, 53, 0.22); border-color: rgba(163, 230, 53, 0.6); }
+.fnav-osk-fn { margin-top: 2px; }
+.fnav-pal-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+}
+.fnav-sw {
+  aspect-ratio: 1;
+  border-radius: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  background: var(--c);
+  cursor: pointer;
+}
+.fnav-sw.on { border-color: #fff; box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.5); }
+@media (max-width: 480px) {
+  .fnav-key { height: 36px; font-size: 0.85rem; }
+  .fnav-osk-row { gap: 4px; }
+  .fnav-osk-card { padding: 10px; }
+}

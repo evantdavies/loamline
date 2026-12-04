@@ -162,24 +162,39 @@ export class SoundEngine {
   private musicDuck: GainNode | null = null;
   private musicKey: number | null = null;
   private musicMinor = false;
+  /** The music's third is uncertain: the chimes use root, fifth and octave only. */
+  private noThirds = false;
   private limiterOut: AudioNode | null = null;
+  private comp: AudioNode | null = null;
+  private weather: { bus: GainNode; srcs: AudioScheduledSourceNode[] } | null = null;
+  private rain: { hiss: GainNode; patter: GainNode; hp: BiquadFilterNode; lp: BiquadFilterNode; patBp: BiquadFilterNode } | null = null;
+  private gust: { gain: GainNode; lp: BiquadFilterNode; whistle: GainNode; whistleBp: BiquadFilterNode } | null = null;
+  private wetHissGain: GainNode | null = null;
+  private wetHissBp: BiquadFilterNode | null = null;
+  private wetGround = 0;
+  private rainLevel = 0;
+  private windLevel = 0;
   private mixTap: MediaStreamAudioDestinationNode | null = null;
   private mixTapUsers = 0;
   private voices = 0;
   private airWhooshed = false;
   private lastWhoosh = -10;
 
-  public unlock(): void {
+  /** Start audio (call from a user gesture). Tests pass an OfflineAudioContext to render the real chain. */
+  public unlock(testContext?: BaseAudioContext): void {
+    if (testContext !== undefined && !(typeof BaseAudioContext !== 'undefined' && testContext instanceof BaseAudioContext)) testContext = undefined;
     if (!this.initialized) {
       try {
         const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
+        if (!AudioCtx && !testContext) return;
+        const ctx = (testContext as AudioContext | undefined) ?? new AudioCtx();
         this.ctx = ctx;
+        if (!testContext && typeof document !== 'undefined') document.addEventListener('visibilitychange', () => this.applyWeatherGate());
 
         // ---- Master chain -------------------------------------------------
         const limiter = createLimiter(ctx);
         const comp = limiter.input;
+        this.comp = comp;
         this.limiterOut = limiter.output;
         this.masterGain = ctx.createGain();
         this.masterGain.gain.value = this.volume;
@@ -436,9 +451,10 @@ export class SoundEngine {
    * The music's key, so the tonal stingers (trick, split, task, finish) are played in it instead of
    * their written A / C. `null` (no music) restores the written pitches.
    */
-  public setMusicKey(tonicPitchClass: number | null, minor = false): void {
+  public setMusicKey(tonicPitchClass: number | null, minor = false, overlays: 'full' | 'fifths' | 'none' = 'full'): void {
     this.musicKey = tonicPitchClass === null || !Number.isFinite(tonicPitchClass) ? null : ((Math.round(tonicPitchClass) % 12) + 12) % 12;
     this.musicMinor = !!minor;
+    this.noThirds = overlays !== 'full' && this.musicKey !== null;
   }
 
   /** Frequency ratio moving a stinger written with tonic `written` into the music's key (within ±6 semitones). */
@@ -727,6 +743,224 @@ export class SoundEngine {
     this.skidGain?.gain.setTargetAtTime(0, now, 0.05);
     this.brakeGain?.gain.setTargetAtTime(0, now, 0.05);
     this.chainGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.wetHissGain?.gain.setTargetAtTime(0, now, 0.05);
+  }
+
+  // ======================================================================
+  // Weather (riding conditions): rain, gusting wind, wet tyres
+  // ======================================================================
+  //
+  // Nothing here exists until a level above zero arrives, so standard conditions cost nothing.
+  // Everything goes through one weather bus into the master limiter (so it follows the volume
+  // setting, goes into exported clips and stays under the music's ducking), and every change is a
+  // smoothed ramp, so levels can be set as often as wanted without clicks.
+
+  /**
+   * Rain (or snow) bed, `level` 0..1 (damp about 0.4, wet 1). Under trees it is softer patter on
+   * leaves; in the open a brighter hiss. Night tones it down; snow is a faint hush. The hiss sits
+   * above the tyres' band (high-passed at 1.2-1.8 kHz) so it never masks them.
+   */
+  public setRain(level: number, opts: { night?: boolean; trees?: boolean; snow?: boolean } = {}): void {
+    const lv = clamp01(level);
+    if (!this.ctx || !this.initialized || (lv <= 0 && !this.rain)) return;
+    const w = this.weatherNodes();
+    if (!w) return;
+    const now = this.ctx.currentTime;
+    const trees = !!opts.trees;
+    const k = (opts.night ? 0.6 : 1) * (opts.snow ? 0.15 : 1);
+    const r = this.rain ?? this.buildRain(w.bus);
+    if (!r) return;
+    // Under trees: drops on leaves, darker and softer; in the open, a brighter hiss.
+    r.hp.frequency.setTargetAtTime(trees ? 900 : 1800, now, 0.3);
+    r.lp.frequency.setTargetAtTime(opts.snow ? 2600 : (trees ? 3200 : 9000) * (opts.night ? 0.75 : 1), now, 0.3);
+    r.patBp.frequency.setTargetAtTime(trees ? 850 : 2600, now, 0.3);
+    r.hiss.gain.setTargetAtTime(lv * k * (trees ? 0.022 : 0.04), now, 0.6);
+    r.patter.gain.setTargetAtTime(lv * k * (trees ? 0.07 : 0.035), now, 0.6);
+    this.rainLevel = lv;
+  }
+
+  /**
+   * Gusting wind, `level` 0..1 (from the local wind speed the physics uses). Meant to be set a few
+   * times a second: the 0.35 s ramp turns the steps into a smooth gust. Strong gusts add a faint
+   * whistle. Leaves the trail's ambience, birds and crickets alone.
+   */
+  public setWind(level: number): void {
+    const lv = clamp01(level);
+    if (!this.ctx || !this.initialized || (lv <= 0 && !this.gust)) return;
+    const w = this.weatherNodes();
+    if (!w) return;
+    const now = this.ctx.currentTime;
+    const g = this.gust ?? this.buildGust(w.bus);
+    if (!g) return;
+    g.lp.frequency.setTargetAtTime(220 + 950 * lv, now, 0.35);
+    g.gain.gain.setTargetAtTime(0.11 * Math.pow(lv, 1.3), now, 0.35);
+    g.whistleBp.frequency.setTargetAtTime(900 + 1100 * lv, now, 0.35);
+    g.whistle.gain.setTargetAtTime(lv > 0.55 ? (lv - 0.55) * 0.05 : 0, now, 0.35);
+    this.windLevel = lv;
+  }
+
+  /** How wet the ground is (0 dry .. 1 soaked): a hiss under the tyres, by speed, silent in the air. */
+  public setWetGround(wet: number): void {
+    this.wetGround = clamp01(wet);
+    if (this.wetGround > 0 && this.ctx && this.initialized && !this.wetHissGain) {
+      const w = this.weatherNodes();
+      if (!w || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      this.wetHissBp = this.ctx.createBiquadFilter();
+      this.wetHissBp.type = 'bandpass';
+      this.wetHissBp.frequency.value = 2400;
+      this.wetHissBp.Q.value = 0.6;
+      this.wetHissGain = this.ctx.createGain();
+      this.wetHissGain.gain.value = 0;
+      src.connect(this.wetHissBp);
+      this.wetHissBp.connect(this.wetHissGain);
+      this.wetHissGain.connect(w.bus);
+      src.start();
+      w.srcs.push(src);
+    }
+  }
+
+  /** Fade every weather sound out and free it (standard conditions, leaving a run, the menu). */
+  public weatherOff(): void {
+    this.rainLevel = 0;
+    this.windLevel = 0;
+    this.wetGround = 0;
+    const w = this.weather;
+    if (!w || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    w.bus.gain.cancelScheduledValues(now);
+    w.bus.gain.setTargetAtTime(0, now, 0.12);
+    for (const src of w.srcs) {
+      try {
+        src.stop(now + 1);
+      } catch {
+        // already stopped
+      }
+    }
+    if (w.srcs.length) w.srcs[0].addEventListener('ended', () => w.bus.disconnect());
+    this.weather = null;
+    this.rain = null;
+    this.gust = null;
+    this.wetHissGain = null;
+    this.wetHissBp = null;
+  }
+
+  /** Test and debug view of the weather levels. */
+  public get weatherState(): { built: boolean; rain: number; wind: number; wet: number } {
+    return { built: !!this.weather, rain: this.rainLevel, wind: this.windLevel, wet: this.wetGround };
+  }
+
+  private weatherNodes(): { bus: GainNode; srcs: AudioScheduledSourceNode[] } | null {
+    if (this.weather) return this.weather;
+    if (!this.ctx || !this.comp) return null;
+    const bus = this.ctx.createGain();
+    bus.gain.value = typeof document !== 'undefined' && document.hidden ? 0 : 1;
+    bus.connect(this.comp);
+    this.weather = { bus, srcs: [] };
+    return this.weather;
+  }
+
+  /** A hidden tab gets no frames, so nothing would update the weather: silence it until it is back. */
+  private applyWeatherGate(): void {
+    const w = this.weather;
+    if (!w || !this.ctx) return;
+    w.bus.gain.setTargetAtTime(document.hidden ? 0 : 1, this.ctx.currentTime, 0.1);
+  }
+
+  private buildRain(bus: GainNode): NonNullable<SoundEngine['rain']> | null {
+    const ctx = this.ctx;
+    if (!ctx || !this.noiseBuffer) return null;
+    // Hiss: white noise, band-limited above the tyres.
+    const white = ctx.createBufferSource();
+    white.buffer = this.noiseBuffer;
+    white.loop = true;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1800;
+    hp.Q.value = 0.5;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 9000;
+    lp.Q.value = 0.5;
+    const hiss = ctx.createGain();
+    hiss.gain.value = 0;
+    white.connect(hp);
+    hp.connect(lp);
+    lp.connect(hiss);
+    hiss.connect(bus);
+    // Patter: a generated 3.1 s loop of random drops (short decaying noise bursts), band-passed.
+    const sr = ctx.sampleRate;
+    const len = Math.floor(sr * 3.1);
+    const drops = ctx.createBuffer(2, len, sr);
+    let seed = 0x2b9a7;
+    const rnd = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let ch = 0; ch < 2; ch++) {
+      const d = drops.getChannelData(ch);
+      const count = Math.floor(3.1 * 90);
+      for (let n = 0; n < count; n++) {
+        const at = Math.floor(rnd() * (len - sr * 0.03));
+        const amp = 0.15 + rnd() * rnd() * 0.85;
+        const tau = sr * (0.0015 + rnd() * 0.006);
+        for (let i = 0; i < sr * 0.025; i++) d[at + i] += (rnd() * 2 - 1) * amp * Math.exp(-i / tau);
+      }
+    }
+    const pat = ctx.createBufferSource();
+    pat.buffer = drops;
+    pat.loop = true;
+    const patBp = ctx.createBiquadFilter();
+    patBp.type = 'bandpass';
+    patBp.frequency.value = 2600;
+    patBp.Q.value = 0.7;
+    const patter = ctx.createGain();
+    patter.gain.value = 0;
+    pat.connect(patBp);
+    patBp.connect(patter);
+    patter.connect(bus);
+    white.start();
+    pat.start();
+    this.weather!.srcs.push(white, pat);
+    this.rain = { hiss, patter, hp, lp, patBp };
+    return this.rain;
+  }
+
+  private buildGust(bus: GainNode): NonNullable<SoundEngine['gust']> | null {
+    const ctx = this.ctx;
+    if (!ctx || !this.pinkBuffer || !this.noiseBuffer) return null;
+    const pink = ctx.createBufferSource();
+    pink.buffer = this.pinkBuffer;
+    pink.loop = true;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 300;
+    lp.Q.value = 0.7;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    pink.connect(lp);
+    lp.connect(gain);
+    gain.connect(bus);
+    const white = ctx.createBufferSource();
+    white.buffer = this.noiseBuffer;
+    white.loop = true;
+    const whistleBp = ctx.createBiquadFilter();
+    whistleBp.type = 'bandpass';
+    whistleBp.frequency.value = 1200;
+    whistleBp.Q.value = 7;
+    const whistle = ctx.createGain();
+    whistle.gain.value = 0;
+    white.connect(whistleBp);
+    whistleBp.connect(whistle);
+    whistle.connect(bus);
+    // Start the two noises at different points so they never line up.
+    pink.start(0, 0.7);
+    white.start(0, 1.3);
+    this.weather!.srcs.push(pink, white);
+    this.gust = { gain, lp, whistle, whistleBp };
+    return this.gust;
   }
 
   public updateContinuous(state: BikePhysicsState, pedaling: boolean): void {
@@ -791,6 +1025,13 @@ export class SoundEngine {
     const brake = clamp01(state.brakeInput);
     const brakeVol = rolling && brake > 0.05 && spd > 1 ? 0.07 * brake * Math.min(1, spd / 9) * (1 - 0.6 * slide) : 0;
     this.brakeGain?.gain.setTargetAtTime(brakeVol, now, 0.05);
+
+    // Wet tyres: a spray hiss on wet ground, rising in pitch and level with speed; silent in the air
+    if (this.wetHissGain && this.wetHissBp) {
+      const hiss = rolling && this.wetGround > 0 ? 0.1 * this.wetGround * Math.pow(normSpd, 0.8) : 0;
+      this.wetHissBp.frequency.setTargetAtTime(1800 + 2600 * normSpd, now, 0.08);
+      this.wetHissGain.gain.setTargetAtTime(hiss, now, 0.06);
+    }
 
     // Take-off whoosh once per flight, after the wheels have clearly left the ground
     if (state.grounded || !alive) {
@@ -970,7 +1211,8 @@ export class SoundEngine {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
     const k = this.keyRatio(STINGER_A);
-    const notes = [659.25 * k, 880 * k, (this.musicMinor ? 1046.5 : 1108.73) * k]; // E5 A5 C#6 (C6 in a minor key)
+    // E5 A5 C#6 (C6 in a minor key; A6 when the key's third is uncertain)
+    const notes = [659.25 * k, 880 * k, (this.noThirds ? 1760 : this.musicMinor ? 1046.5 : 1108.73) * k];
     notes.forEach((f, i) => {
       const tt = t + i * 0.042;
       this.tone({ t: tt, dur: 0.18 + i * 0.05, f, peak: 0.085, type: 'triangle' });
@@ -1013,7 +1255,7 @@ export class SoundEngine {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
     const k = this.keyRatio(STINGER_C);
-    const notes = [523.25, this.musicMinor ? 622.25 : 659.25, 783.99, 1046.5].map((f) => f * k);
+    const notes = (this.noThirds ? [523.25, 783.99, 1046.5, 1567.98] : [523.25, this.musicMinor ? 622.25 : 659.25, 783.99, 1046.5]).map((f) => f * k);
     this.duck(0.25, 0.5);
     notes.forEach((f, i) => {
       const tt = t + i * 0.075;

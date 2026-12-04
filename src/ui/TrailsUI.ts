@@ -15,6 +15,7 @@ import { THEME_LABELS } from '../world/gen/pieces';
 import { compileGen, dailyZoneId, formatYmd, genOptionsOf, genSeedCode, genToCustomId, isGenZoneId, randomZoneId, utcYmd } from '../world/TrailGen';
 import { drawTrailMap } from './trailMap';
 import { DAILY_REWARD, DAILY_STREAK_BONUS, DAILY_STREAK_BONUS_MAX, genState, liveStreak, recordDailyFinish, touchGenTrail } from './trailsStore';
+import { dailyConditionHtml, endlessOptionHtml, pickerHtml } from './ConditionsUI';
 
 export interface TrailsHost {
   /** Redraw the whole UI. */
@@ -292,6 +293,7 @@ export class TrailsUI {
       <div class="tg-card tg-shared" style="--zone:${meta.accent}">
         <div class="tg-eyebrow">SHARED WITH YOU</div>
         ${this.cardBodyHtml(id, meta)}
+        ${pickerHtml(this.engine, id)}
         <div class="tg-actions"><button class="btn accent" data-tg-ride="${esc(id)}">Ride →</button></div>
       </div>`;
   }
@@ -309,6 +311,7 @@ export class TrailsUI {
       <div class="tg-card tg-daily" style="--zone:${meta.accent}">
         <div class="tg-eyebrow">TRAIL OF THE DAY · ${esc(formatYmd(today).toUpperCase())}</div>
         ${this.cardBodyHtml(id, meta)}
+        ${dailyConditionHtml(id)}
         <div class="zone-stats tg-stats">
           <div><span>Best today</span><strong>${best !== undefined ? formatTime(best) : '—'}</strong></div>
           <div><span>Streak</span><strong>${streak} day${streak === 1 ? '' : 's'}</strong></div>
@@ -348,6 +351,7 @@ export class TrailsUI {
               ${THEME_LABELS.map((t, i) => `<option value="${i + 1}"${o.theme === i + 1 ? ' selected' : ''}>${esc(t)}</option>`).join('')}
             </select>
           </div>
+          ${endlessOptionHtml(this.engine)}
         </div>
         <div class="tg-preview">
           ${this.cardBodyHtml(id, meta)}
@@ -510,6 +514,8 @@ export class TrailsUI {
     if (!isGenZoneId(zoneId)) return;
     const p = parseGenId(zoneId);
     if (p?.kind !== 'daily') return;
+    // The reward and streak are for the day's trail as set: a ride in another condition does not count.
+    if (!this.engine.conditionHome) return;
     const res = recordDailyFinish(this.engine.profile, p.ymd, utcYmd());
     this.lastDaily = { ymd: p.ymd, reward: res.reward, streak: res.streak };
     this.lastDailyZone = zoneId;

@@ -10,6 +10,7 @@ import {
   fromBase64Url,
   packRun,
   sanitizeName,
+  SHARE_FORMAT_VERSION,
   SharedRun,
   toBase64Url,
   unpackRun,
@@ -242,7 +243,7 @@ test('validation: names, colours, dates, unknown versions', async () => {
   // A newer format version says so.
   const code = await encodeRun(runFrom(s), { compress: false });
   const bytes = fromBase64Url(code)!;
-  bytes[0] = (3 << 1) | 0;
+  bytes[0] = ((SHARE_FORMAT_VERSION + 1) << 1) | 0;
   const newer = await decodeRun(toBase64Url(bytes), NOW);
   assert.ok(!newer.ok && newer.reason === 'newer version' && /newer version/.test(newer.error));
   // Not a string, empty, a whole URL pasted in.
@@ -405,4 +406,44 @@ test('fuzz: truncated, bit-flipped, spliced and random input never throws and ne
   assert.ok(!bombRes.ok && bombRes.reason === 'inflate');
   total++;
   console.log(`# fuzz: ${total} inputs, ${accepted} accepted (all sane), none threw`);
+});
+
+test('riding conditions: a wet run carries its condition (v3), standard runs stay v2, old links ride standard', async () => {
+  const s = sim('red_mesa');
+  const wet = await encodeRun(runFrom(s, { cond: '122200' }), { compress: false });
+  assert.equal(fromBase64Url(wet)![0] >> 1, 3);
+  const r = await decodeRun(wet, NOW);
+  assert.ok(r.ok, r.ok ? '' : r.reason);
+  if (r.ok) {
+    assert.equal(r.run.cond, '122200');
+    assertClose({ ...runFrom(s), cond: '122200' }, r.run);
+  }
+  // Standard (explicit or absent) is written as version 2, which older pages can read.
+  for (const cond of [undefined, '100000']) {
+    const code = await encodeRun(runFrom(s, { cond }), { compress: false });
+    assert.equal(fromBase64Url(code)![0] >> 1, 2);
+    const d = await decodeRun(code, NOW);
+    assert.ok(d.ok && d.run.cond === '100000');
+  }
+  // Version 1 and 2 links decode as standard.
+  const v1 = await decodeRun(await encodeRun(runFrom(s), { version: 1 }), NOW);
+  assert.ok(v1.ok && v1.run.cond === '100000');
+  // A condition this build does not know is refused with a plain message, not trusted.
+  const bad = packRun(runFrom(s, { cond: '122200' }), 3);
+  const text = new TextDecoder().decode(bad);
+  const at = text.indexOf('122200');
+  assert.ok(at > 0);
+  const evil = bad.slice();
+  evil[at + 1] = '9'.charCodeAt(0);
+  const len = evil.length - 4;
+  const crc = crc32(evil.subarray(0, len));
+  evil[len] = crc & 255;
+  evil[len + 1] = (crc >>> 8) & 255;
+  evil[len + 2] = (crc >>> 16) & 255;
+  evil[len + 3] = (crc >>> 24) & 255;
+  const res = unpackRun(evil, NOW, 3);
+  assert.ok(!res.ok && res.reason === 'condition');
+  // The condition costs a few bytes only.
+  assert.ok(packRun(runFrom(s, { cond: '122200' }), 3).length - packRun(runFrom(s), 2).length <= 8);
+  assert.equal(SHARE_FORMAT_VERSION, 3);
 });

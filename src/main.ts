@@ -1,6 +1,8 @@
 import './style.css';
 import { GameEngine } from './engine/GameEngine';
 import { UIManager } from './ui/UIManager';
+import { FocusNav } from './ui/FocusNav';
+import { initPwa } from './pwa/pwa';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const visorMudEl = document.getElementById('visor-mud-layer');
@@ -21,6 +23,10 @@ const engine = new GameEngine(canvas, visorMudEl, {
 });
 
 ui = new UIManager(uiRoot, engine);
+// Pad and keyboard navigation for every screen (src/ui/FocusNav.ts).
+new FocusNav(engine);
+// Install, offline (service worker) and the update notice (src/pwa/pwa.ts).
+initPwa(engine, () => ui?.onDataChanged());
 
 // Cleanly expose for debugging if needed
 (window as unknown as { loamline?: GameEngine }).loamline = engine;

@@ -103,6 +103,12 @@ export class RivalRace {
       this.decoded.set(entry.code, run);
     }
     if (token !== this.token || this.engine.currentZoneId !== zoneId || run.zoneId !== zoneId) return;
+    // A rival is only raced in the condition it was set in (the trail card says so).
+    if ((run.cond ?? '100000') !== this.engine.condition) {
+      this.clear();
+      this.hooks.changed();
+      return;
+    }
     // First line of defence: the run must come from this exact trail layout.
     const world = this.engine.world;
     if (!world || world.zoneId !== zoneId) return;

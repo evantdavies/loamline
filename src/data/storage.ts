@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   shadows: true,
   volume: 0.7,
   musicVolume: 0.5,
+  soundtrack: 'auto',
   units: 'kmh',
   showKeyHints: true,
 };

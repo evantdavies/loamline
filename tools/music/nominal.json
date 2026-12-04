@@ -1,0 +1,13 @@
+{
+  "meadow": { "bpm": 90, "key": "D major" },
+  "mesa": { "bpm": 84, "key": "E dorian" },
+  "forest": { "bpm": 96, "key": "A minor" },
+  "quarry": { "bpm": 108, "key": "C minor" },
+  "autumn": { "bpm": 116, "key": "F major" },
+  "night": { "bpm": 100, "key": "F# dorian" },
+  "alpine": { "bpm": 120, "key": "E lydian" },
+  "coast": { "bpm": 96, "key": "G mixolydian" },
+  "winter": { "bpm": 76, "key": "Bb lydian" },
+  "menu": { "bpm": 72, "key": "G major" },
+  "garage": { "bpm": 88, "key": "F dorian" }
+}

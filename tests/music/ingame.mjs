@@ -27,7 +27,8 @@ async function open(musicVolume) {
       const k = 'loamline_profile_v3';
       const p = JSON.parse(localStorage.getItem(k) || 'null');
       if (p && mv !== null) {
-        p.settings = { ...(p.settings || {}), musicVolume: mv, postFx: false, shadows: false };
+        // Sections 1-3 test the generated score; section 4 switches to 'auto' itself.
+        p.settings = { ...(p.settings || {}), musicVolume: mv, postFx: false, shadows: false, soundtrack: 'generated' };
         localStorage.setItem(k, JSON.stringify(p));
       }
       window.__mv = mv;
@@ -41,6 +42,7 @@ async function open(musicVolume) {
     await page.evaluate((mv) => {
       const e = window.loamline;
       e.profile.settings.musicVolume = mv;
+      e.profile.settings.soundtrack = 'generated';
       e.profile.settings.postFx = false;
       e.profile.settings.shadows = false;
       e.applySettings();
@@ -53,7 +55,7 @@ const musicLoaded = (page) =>
   page.evaluate(() => performance.getEntriesByType('resource').some((r) => /MusicEngine/.test(r.name)));
 
 // ---- 1. Music off: nothing loads, nothing runs ----------------------------------------------
-{
+if (!process.env.SKIP_BASIC) {
   const page = await open(0);
   await page.evaluate(() => window.loamline.sound.unlock());
   await page.waitForTimeout(1500);
@@ -84,7 +86,7 @@ const musicLoaded = (page) =>
 }
 
 // ---- 2. A run ---------------------------------------------------------------------------
-{
+if (!process.env.SKIP_BASIC) {
   const page = await open(0.5);
   check('before unlock: module not loaded', !(await musicLoaded(page)));
   await page.evaluate(() => window.loamline.sound.unlock());
@@ -199,7 +201,7 @@ const musicLoaded = (page) =>
 }
 
 // ---- 3. Bell, mix stream, spectating, split lines (follow-up round) -----------------------
-{
+if (!process.env.SKIP_BASIC) {
   const page = await open(0.5);
   await page.evaluate(() => window.loamline.sound.unlock());
   await page.waitForFunction(() => !!window.loamline.music.engine, null, { timeout: 30000 });
@@ -318,6 +320,190 @@ const musicLoaded = (page) =>
     return { flourish: n1 - n0, easy: m.stats.notes - n1 };
   });
   check('clean hard line → flourish, easy line → none', ln.flourish >= 4 && ln.easy === 0, JSON.stringify(ln));
+  await page.close();
+}
+
+// ---- 4. Recorded soundtrack (needs prepared assets in public/music of the build under test) ----
+if (process.env.RECORDED) {
+  const fetchedMusic = (page) => page.evaluate(() => performance.getEntriesByType('resource').map((r) => r.name).filter((n) => /\/music\//.test(n)).map((n) => n.replace(location.origin, '')));
+  // Volume 0: no music work, no fetches.
+  {
+    const page = await open(0);
+    await page.evaluate(() => window.loamline.sound.unlock());
+    await page.evaluate(() => window.loamline.startZone('honey_run'));
+    await page.waitForFunction(() => window.loamline.mode === 'riding', null, { timeout: 90000 });
+    await page.waitForTimeout(2500);
+    const f = await fetchedMusic(page);
+    check('recorded, volume 0: nothing fetched', f.length === 0, JSON.stringify(f));
+    await page.close();
+  }
+  // 'generated': no manifest fetch.
+  {
+    const page = await open(0.5);
+    await page.evaluate(() => {
+      const e = window.loamline;
+      e.profile.settings.soundtrack = 'generated';
+      e.applySettings();
+      e.sound.unlock();
+    });
+    await page.waitForFunction(() => !!window.loamline.music.engine, null, { timeout: 30000 });
+    await page.evaluate(() => window.loamline.startZone('honey_run'));
+    await page.waitForFunction(() => window.loamline.mode === 'riding', null, { timeout: 90000 });
+    await page.waitForTimeout(2500);
+    const f = await fetchedMusic(page);
+    const src = await page.evaluate(() => window.loamline.music.engine.source);
+    check("setting 'generated': generated score, nothing fetched", src === 'generated' && f.length === 0, `${src} ${JSON.stringify(f)}`);
+    await page.close();
+  }
+  // 'auto': recorded where installed.
+  {
+    const page = await open(0.5);
+    await page.evaluate(() => {
+      const e = window.loamline;
+      e.profile.settings.soundtrack = 'auto';
+      e.applySettings();
+      e.sound.unlock();
+    });
+    await page.waitForFunction(() => !!window.loamline.music.engine, null, { timeout: 30000 });
+    await page.waitForTimeout(1500);
+    const man0 = await page.evaluate(() => fetch('music/manifest.json').then((r) => r.json()));
+    await page.waitForFunction(() => !['loading'].includes(window.loamline.music.engine.source), null, { timeout: 15000 }).catch(() => {});
+    const menu = await page.evaluate(() => ({ src: window.loamline.music.engine.source, style: window.loamline.music.engine.currentStyle?.id }));
+    const menuInstalled = !!man0.themes.menu;
+    check(`auto: menu plays ${menuInstalled ? 'its recording' : 'the generated piece (not installed)'}`, (menuInstalled ? menu.src.startsWith('recorded') : menu.src === 'generated') && menu.style === 'menu', JSON.stringify(menu));
+    await page.evaluate(() => window.loamline.startZone('honey_run'));
+    await page.waitForFunction(() => window.loamline.mode === 'riding', null, { timeout: 90000 });
+    await page.waitForFunction(() => !['generated', 'loading'].includes(window.loamline.music.engine.source), null, { timeout: 20000 }).catch(() => {});
+    const hr = await page.evaluate(() => {
+      const m = window.loamline.music.engine;
+      return { src: m.source, phase: m.currentPhase, layers: m.layers.join('+'), bpm: m.currentStyle?.bpm, mb: Math.round(m.decodedBytes / 1048576) };
+    });
+    check('auto: Honey Run plays recorded stems, intro = harmony', hr.src === 'recorded-stems' && hr.phase === 'intro' && hr.layers === 'harmony', JSON.stringify(hr));
+    const ridden = await page.evaluate(async () => {
+      const e = window.loamline;
+      for (let i = 0; i < 6; i++) {
+        e.debugSim(1, {}, 14);
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      const m = e.music.engine;
+      return { go: e.runStarted, phase: m.currentPhase, layers: m.layers.join('+'), i: +m.currentIntensity.toFixed(2) };
+    });
+    check('auto: GO starts the recording, layers follow', ridden.go && ridden.phase === 'play' && ridden.layers.includes('bass'), JSON.stringify(ridden));
+    const man = await page.evaluate(() => fetch('music/manifest.json').then((r) => r.json()));
+    const want = (t) => [man.themes[t].key.root, man.themes[t].key.mode === 'minor', man.themes[t].key.overlays !== 'full'];
+    const key = await page.evaluate(() => [window.loamline.sound.musicKey, window.loamline.sound.musicMinor, window.loamline.sound.noThirds]);
+    check('auto: chimes take Honey Run\'s key and overlay rule from the manifest', JSON.stringify(key) === JSON.stringify(want('meadow')), `${JSON.stringify(key)} vs ${JSON.stringify(want('meadow'))}`);
+    await page.evaluate(() => window.loamline.openMenu());
+    await page.evaluate(() => window.loamline.startZone('night_shift'));
+    await page.waitForFunction(() => window.loamline.mode === 'riding' && window.loamline.world.zoneId === 'night_shift', null, { timeout: 90000 });
+    await page.waitForFunction(() => !['generated', 'loading'].includes(window.loamline.music.engine.source), null, { timeout: 20000 }).catch(() => {});
+    const ns = await page.evaluate(() => ({ src: window.loamline.music.engine.source, mb: Math.round(window.loamline.music.engine.decodedBytes / 1048576), peak: Math.round(window.loamline.music.engine.peakDecodedBytes / 1048576), key: [window.loamline.sound.musicKey, window.loamline.sound.musicMinor, window.loamline.sound.noThirds] }));
+    check('auto: Night Shift plays its stems, chimes in its key', ns.src === 'recorded-stems' && JSON.stringify(ns.key) === JSON.stringify(want('night')), JSON.stringify(ns));
+    check('auto: decoded audio kept within two tracks', ns.peak <= 2 * 96, `${ns.mb} MB now, peak ${ns.peak} MB`);
+    // Switch to generated from settings: rebuilds the player.
+    await page.evaluate(() => {
+      const e = window.loamline;
+      e.profile.settings.soundtrack = 'generated';
+      e.applySettings();
+    });
+    await page.waitForFunction(() => window.loamline.music.engine && window.loamline.music.engine.source === 'generated', null, { timeout: 15000 }).catch(() => {});
+    check('switching the setting to generated rebuilds the player', await page.evaluate(() => window.loamline.music.engine?.source === 'generated'));
+    const sel = await page.evaluate(() => {
+      window.loamline.openMenu();
+      const btn = [...document.querySelectorAll('button')].find((b) => /settings/i.test(b.textContent || ''));
+      if (btn) btn.click();
+      const el = document.querySelector('#set-soundtrack');
+      return el ? [...el.options].map((o) => o.value + (o.selected ? '*' : '')).join(',') : null;
+    });
+    check('settings: Soundtrack control beside Music Volume', sel === 'auto,recorded,generated*', String(sel));
+    await page.screenshot({ path: (process.env.SHOT || '/tmp') + '/music-settings-soundtrack.png' });
+    await page.close();
+  }
+  // A phone: the single full file, nothing else.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
+    await page.goto(url);
+    await page.waitForFunction(() => !!window.loamline && !!window.loamline.world, null, { timeout: 120000 });
+    await page.evaluate(() => {
+      const e = window.loamline;
+      Object.assign(e.profile.settings, { musicVolume: 0.5, soundtrack: 'auto', postFx: false, shadows: false });
+      e.applySettings();
+      e.sound.unlock();
+    });
+    await page.waitForFunction(() => !!window.loamline.music.engine, null, { timeout: 30000 });
+    await page.evaluate(() => window.loamline.startZone('honey_run'));
+    await page.waitForFunction(() => window.loamline.mode === 'riding', null, { timeout: 90000 });
+    await page.waitForFunction(() => !['generated', 'loading'].includes(window.loamline.music.engine.source), null, { timeout: 20000 }).catch(() => {});
+    const ph = await page.evaluate(() => ({ coarse: matchMedia('(pointer: coarse)').matches, src: window.loamline.music.engine.source, mb: Math.round(window.loamline.music.engine.decodedBytes / 1048576) }));
+    const f = (await fetchedMusic(page)).filter((x) => /\.mp3/.test(x));
+    check('phone: only full files are fetched (Honey Run plays its full mix)', ph.src === 'recorded-full' && f.length >= 1 && f.every((x) => /\/full\.mp3/.test(x)) && f.some((x) => /meadow\/full/.test(x)), `${JSON.stringify(ph)} ${JSON.stringify(f)}`);
+    await ctx.close();
+  }
+}
+// After deleting files from the build: the theme falls back to the generated score.
+if (process.env.BROKEN_ZONE) {
+  const page = await open(0.5);
+  await page.evaluate(() => {
+    const e = window.loamline;
+    e.profile.settings.soundtrack = 'auto';
+    e.applySettings();
+    e.sound.unlock();
+  });
+  await page.waitForFunction(() => !!window.loamline.music.engine, null, { timeout: 30000 });
+  await page.evaluate((z) => window.loamline.startZone(z), process.env.BROKEN_ZONE);
+  await page.waitForFunction(() => window.loamline.mode === 'riding', null, { timeout: 90000 });
+  await page.waitForTimeout(5000);
+  const r = await page.evaluate(() => ({ src: window.loamline.music.engine.source, why: window.loamline.music.engine.lastFallback, layers: window.loamline.music.engine.layers.join('+') }));
+  check(`files removed from the build: ${process.env.BROKEN_ZONE} falls back to the generated score`, r.src === 'generated', JSON.stringify(r));
+  await page.close();
+}
+
+// ---- 5. Weather sound (riding conditions) ------------------------------------------------
+if (process.env.WEATHER) {
+  const page = await open(0.5);
+  const ws = () => page.evaluate(() => ({ ...window.loamline.sound.weatherState, mode: window.loamline.mode, paused: window.loamline.paused, cond: window.loamline.condition }));
+  await page.evaluate(() => {
+    const e = window.loamline;
+    e.sound.unlock();
+    e.profile.conditions = { picks: { red_mesa: '122200' }, random: 'standard', randomPick: '100000' };
+  });
+  await page.evaluate(() => window.loamline.startZone('red_mesa'));
+  await page.waitForFunction(() => window.loamline.mode === 'riding' && window.loamline.world.zoneId === 'red_mesa', null, { timeout: 90000 });
+  await page.evaluate(async () => {
+    const e = window.loamline;
+    for (let i = 0; i < 4; i++) {
+      e.debugSim(1, {}, 14);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  });
+  await page.waitForTimeout(1500);
+  const wet = await ws();
+  console.log('weather, wet ride:', JSON.stringify(wet));
+  check('weather: a wet, windy ride turns rain, wind and wet tyres on', wet.built && wet.rain === 1 && wet.wind > 0 && wet.wet === 1 && wet.cond.startsWith('12'), JSON.stringify(wet));
+  await page.evaluate(() => window.loamline.togglePause(true));
+  await page.waitForTimeout(2000);
+  const pz = await ws();
+  check('weather: pause silences it', pz.paused && pz.rain === 0 && pz.wind === 0, JSON.stringify(pz));
+  await page.evaluate(() => window.loamline.togglePause(false));
+  await page.waitForTimeout(2000);
+  const back = await ws();
+  check('weather: back after pause', back.rain === 1, JSON.stringify(back));
+  await page.evaluate(() => window.loamline.openMenu());
+  await page.waitForTimeout(1500);
+  const menu = await ws();
+  check('weather: the menu turns it off and frees it', !menu.built && menu.rain === 0 && menu.wind === 0, JSON.stringify(menu));
+  await page.evaluate(() => {
+    const e = window.loamline;
+    e.profile.conditions = { picks: {}, random: 'standard', randomPick: '100000' };
+    e.startZone('red_mesa');
+  });
+  await page.waitForFunction(() => window.loamline.mode === 'riding', null, { timeout: 90000 });
+  await page.evaluate(() => window.loamline.debugSim(2, {}, 14));
+  await page.waitForTimeout(2000);
+  const std = await ws();
+  check('weather: a standard ride builds nothing', !std.built && std.cond === '100000', JSON.stringify(std));
   await page.close();
 }
 

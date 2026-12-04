@@ -20,7 +20,10 @@ import type { SharedRun } from '../share/codec';
 import { resampleFrames } from '../share/frames';
 import { ghostCodeFromHash, ghostUrl, initialGhostCode, roomInvitePresent, stripGhostFromUrl } from '../share/link';
 import { sanitizeName } from '../share/names';
-import { addRival, listRivals, removeRival, RivalEntry, rivalId, selectedRival, selectRival } from '../share/rivals';
+import { addRival, getRival, listRivals, removeRival, RivalEntry, rivalId, selectedRival, selectRival } from '../share/rivals';
+import { STANDARD_CODE, shortCondition } from '../world/Conditions';
+import { clearSessionCondition, homeCondition, setSessionCondition } from './conditionsStore';
+import { conditionNoteHtml } from './ConditionsUI';
 import { RivalRace, staleRivalText } from '../share/RivalRace';
 import type { ReplayFrame, RunStats, ZoneId } from '../types';
 
@@ -173,7 +176,8 @@ export class GhostShareUI {
       this.showMessage('Ghost challenge', staleRivalText(run.name, getZoneMeta(run.zoneId).name));
       return;
     }
-    const { stored } = addRival({ zoneId: run.zoneId, name: run.name, time: run.time, bikeId: run.bikeId, date: run.date, code }, true);
+    const { stored } = addRival({ zoneId: run.zoneId, name: run.name, time: run.time, bikeId: run.bikeId, date: run.date, code, ...(run.cond && run.cond !== STANDARD_CODE ? { cond: run.cond } : {}) }, true);
+    setSessionCondition(run.zoneId, run.cond ?? STANDARD_CODE); // opening the link sets its condition
     this.cache = null;
     stripGhostFromUrl(true);
     this.overlay = { kind: 'challenge', run, code, stored };
@@ -208,10 +212,11 @@ export class GhostShareUI {
           date: Date.now(),
           hz: 10,
           f,
+          cond: this.engine.condition,
         }
       : null;
     // Also when this run became the stored ghost without being a record (annotate checks the time matches).
-    if (newRecord || ok) {
+    if ((newRecord || ok) && this.engine.conditionHome) {
       annotateOwnGhost(stats.zoneId, stats.finishTime, {
         name: id.name,
         bikeId: id.bikeId,
@@ -317,7 +322,7 @@ export class GhostShareUI {
     const chips = rivals
       .map((r) => {
         const on = sel?.id === r.id;
-        return `<span class="gs-chip${on ? ' on' : ''}"><button class="gs-chip-main" data-gs="sel" data-zone="${z}" data-id="${esc(r.id)}" aria-pressed="${on}" title="Race ${esc(r.name)}'s ghost (not verified)"><i class="gs-dot"></i>${esc(r.name)} <b>${fmtTime(r.time)}</b></button><button class="gs-chip-x" data-gs="del" data-id="${esc(r.id)}" aria-label="Remove ${esc(r.name)}'s ghost" title="Remove">×</button></span>`;
+        return `<span class="gs-chip${on ? ' on' : ''}"><button class="gs-chip-main" data-gs="sel" data-zone="${z}" data-id="${esc(r.id)}" aria-pressed="${on}" title="Race ${esc(r.name)}'s ghost (not verified)"><i class="gs-dot"></i>${esc(r.name)} <b>${fmtTime(r.time)}</b>${r.cond ? ` <em class="cond-chip-tag">${esc(shortCondition(r.cond))}</em>` : ''}</button><button class="gs-chip-x" data-gs="del" data-id="${esc(r.id)}" aria-label="Remove ${esc(r.name)}'s ghost" title="Remove">×</button></span>`;
       })
       .join('');
     const none = rivals.length
@@ -345,10 +350,16 @@ export class GhostShareUI {
   private act(kind: string, ds: DOMStringMap): void {
     if (kind === 'sel' && ds.zone) {
       selectRival(ds.zone, ds.id || null);
+      const picked = ds.id ? getRival(ds.id) : null;
+      if (picked) setSessionCondition(ds.zone as ZoneId, picked.cond ?? STANDARD_CODE); // race it in its own condition
+      else clearSessionCondition(ds.zone as ZoneId); // no rival: back to the condition picked for this trail
       this.cache = null;
       this.host.render();
     } else if (kind === 'del' && ds.id) {
+      const gone = getRival(ds.id);
       removeRival(ds.id);
+      // A rival's condition must not outlive the rival.
+      if (gone && !selectedRival(gone.zoneId)) clearSessionCondition(gone.zoneId as ZoneId);
       this.cache = null;
       this.host.render();
     } else if (kind === 'share-best' && ds.zone) {
@@ -381,6 +392,7 @@ export class GhostShareUI {
       date: Number.isFinite(m?.date) ? m!.date : Date.now(),
       hz: g.hz ?? 10,
       f: g.f,
+      cond: homeCondition(zoneId),
     };
   }
 
@@ -525,6 +537,7 @@ export class GhostShareUI {
             <div><span>Ridden</span><strong>${esc(when)}</strong></div>
             <div><span>Your best</span><strong>${best !== undefined ? fmtTime(best) : '—'}</strong></div>
           </div>
+          ${conditionNoteHtml(r.cond)}
           <p class="gs-note">Their ghost rides beside yours, with a live gap. ${ov.stored ? `Saved to your rivals on ${esc(meta.name)}.` : 'Storage is full, so this ghost is kept for this visit only.'}</p>
           <p class="gs-note dim">${esc(HONEST)}</p>
           <div class="gs-actions">
@@ -582,7 +595,7 @@ export class GhostShareUI {
       name.addEventListener('keydown', (e) => e.stopPropagation());
     }
     if (ov.kind === 'share') this.updateShareBits();
-    this.layer.querySelector<HTMLElement>('.btn.lime')?.focus({ preventScroll: true });
+    this.layer.querySelector<HTMLElement>('.btn.lime')?.setAttribute('data-fnav-default', '');
   }
 
   private ride(run: SharedRun, code: string): void {
@@ -593,6 +606,7 @@ export class GhostShareUI {
     this.close();
     // Make sure this rival is the one raced (the list may have changed since the card opened).
     selectRival(run.zoneId, rivalId(code));
+    setSessionCondition(run.zoneId, run.cond ?? STANDARD_CODE);
     this.host.startZone(run.zoneId);
   }
 }

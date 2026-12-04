@@ -22,6 +22,9 @@
  *                   bit-packed in blocks of 16 with a 5-bit width per block.
  * Version 1 is the same without the signature; it still decodes, with `sig: ''` (unknown layout),
  * so the game can say the ghost was recorded on an older version of the trail.
+ * Version 3 adds the riding condition (len + ASCII, src/world/Conditions.ts) right after the
+ * signature. A run in standard conditions is still written as version 2, so standard links stay
+ * readable by older pages; versions 1 and 2 decode as standard.
  *
  * The layout signature is only carried here, never computed: comparing it with the built trail
  * happens when the trail is built anyway (run start), so decoding a link stays cheap.
@@ -31,10 +34,12 @@ import { isZoneId } from '../data/zones';
 import type { BikeUpgrades, LiveryConfig, LiveryPattern, ZoneId } from '../types';
 import { decimate, isSampleArray, STRIDE } from './frames';
 import { MAX_NAME_CHARS, sanitizeName } from './names';
+import { isConditionCode, STANDARD_CODE } from '../world/Conditions';
 
 export { MAX_NAME_CHARS, sanitizeName };
 
-export const SHARE_FORMAT_VERSION = 2;
+/** Newest format version this build reads and writes (3: carries the riding condition). */
+export const SHARE_FORMAT_VERSION = 3;
 /** Oldest format version this build still reads. */
 const OLDEST_VERSION = 1;
 /** Longest code accepted from a link. A 15-minute run is well under this. */
@@ -86,6 +91,13 @@ export interface SharedRun {
   hz: number;
   /** Flat samples, see frames.ts. */
   f: number[];
+  /** Riding condition code the run was ridden in; absent or standard = standard. */
+  cond?: string;
+}
+
+/** The format a run is written in: 3 only when it needs to carry a non-standard condition. */
+export function versionFor(run: Pick<SharedRun, 'cond'>): number {
+  return run.cond && run.cond !== STANDARD_CODE && isConditionCode(run.cond) ? 3 : 2;
 }
 
 export type DecodeResult =
@@ -355,7 +367,7 @@ function shareRate(time: number, hz: number): { hz: number; step: number } {
 }
 
 /** Serialise a run (body + CRC). Throws on input this game could not have produced. */
-export function packRun(run: SharedRun, version: number = SHARE_FORMAT_VERSION): Uint8Array {
+export function packRun(run: SharedRun, version: number = versionFor(run)): Uint8Array {
   const zoneBytes = new TextEncoder().encode(run.zoneId);
   if (!ID_CHARS.test(run.zoneId) || zoneBytes.length > MAX_ZONE_BYTES) throw new Error('bad zone id');
   if (!Number.isFinite(run.time) || run.time * 100 < MIN_TIME_CS || run.time > MAX_TIME_S) throw new Error('bad time');
@@ -370,6 +382,7 @@ export function packRun(run: SharedRun, version: number = SHARE_FORMAT_VERSION):
   o.str(run.zoneId);
   const sigNum = sigToNumber(run.sig);
   if (version >= 2) o.bytes([sigNum & 255, (sigNum >>> 8) & 255, (sigNum >>> 16) & 255, (sigNum >>> 24) & 255]);
+  if (version >= 3) o.str(run.cond && isConditionCode(run.cond) ? run.cond : STANDARD_CODE);
   o.varint(Math.round(run.time * 100));
   o.varint(clamp(Math.round(Number.isFinite(run.score) ? run.score : 0), 0, MAX_SCORE));
   o.str(sanitizeName(run.name) || 'Rider');
@@ -465,6 +478,11 @@ export function unpackRun(body: Uint8Array, now: number = Date.now(), version: n
       const v = (sb[0] | (sb[1] << 8) | (sb[2] << 16) | (sb[3] << 24)) >>> 0;
       sig = v ? v.toString(36) : '';
     }
+    let cond = STANDARD_CODE;
+    if (version >= 3) {
+      cond = ascii(r.str(8));
+      if (!isConditionCode(cond)) return fail('condition', 'This ghost was ridden in conditions this version of Loamline does not know. Reload the page to update.');
+    }
 
     const cs = r.varint();
     if (cs < MIN_TIME_CS || cs > MAX_TIME_S * 100) return fail('time');
@@ -555,7 +573,7 @@ export function unpackRun(body: Uint8Array, now: number = Date.now(), version: n
     return {
       ok: true,
       compressed: false,
-      run: { zoneId: zoneId as ZoneId, sig, time, score, name, bikeId, upgrades, livery, date, hz, f },
+      run: { zoneId: zoneId as ZoneId, sig, time, score, name, bikeId, upgrades, livery, date, hz, f, cond },
     };
   } catch (err) {
     return fail(err instanceof Bad ? err.message : 'exception');
@@ -609,7 +627,7 @@ async function pump(stream: GenericTransformStream, data: Uint8Array, limit: num
 
 /** Encode a run as a URL-safe code. Compresses when the browser can and it helps. */
 export async function encodeRun(run: SharedRun, opts: { compress?: boolean; version?: number } = {}): Promise<string> {
-  const version = opts.version ?? SHARE_FORMAT_VERSION;
+  const version = opts.version ?? versionFor(run);
   const body = packRun(run, version);
   let payload = body;
   let flag = 0;

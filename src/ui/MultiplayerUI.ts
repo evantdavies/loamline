@@ -17,7 +17,9 @@ import {
 } from '../net/types';
 import { RunStats, ZoneId, ZoneMeta } from '../types';
 import { dailyZoneId, randomZoneId } from '../world/TrailGen';
+import { lobbyConditionHtml, roomConditionForZone } from './ConditionsUI';
 import './mp-modes.css';
+import { OFFLINE_ROOM_MESSAGE, roomNeedsNetwork } from '../pwa/offline';
 
 /** What the multiplayer screens need from the UIManager that hosts them. */
 export interface MultiplayerHost {
@@ -258,6 +260,7 @@ export class MultiplayerUI {
     }
     this.codeDraft = code;
     this.fromLink = true;
+    if (roomNeedsNetwork()) this.entryMsg = OFFLINE_ROOM_MESSAGE;
     if (!this.engine.profile.seenIntro) {
       // First visit: the briefing doubles as the join screen, so it is still a single tap.
       this.introAction = { kind: 'join', code };
@@ -757,6 +760,7 @@ export class MultiplayerUI {
           ${modeHtml}
           <div class="mp-sec-title mp-sec-gap">Trail</div>
           ${trailHtml}
+          ${lobbyConditionHtml(this.engine)}
         </section>
       </div>`;
     const foot = `
@@ -1458,6 +1462,7 @@ export class MultiplayerUI {
         const id = el.dataset.zone as ZoneId | undefined;
         if (id && this.state.isHost && ZONES.some((z) => z.id === id) && id !== this.state.zoneId) {
           net.setZone(id);
+          net.setCondition?.(roomConditionForZone(id, this.state.cond));
           this.refreshMenu();
         }
         return;
@@ -1468,6 +1473,7 @@ export class MultiplayerUI {
         const id = action === 'zone-daily' ? dailyZoneId() : randomZoneId();
         if (isZoneId(id) && id !== this.state.zoneId) {
           net.setZone(id);
+          net.setCondition?.(roomConditionForZone(id, this.state.cond));
           this.refreshMenu();
         }
         return;
@@ -1537,6 +1543,13 @@ export class MultiplayerUI {
   }
 
   private perform(a: PendingAction): void {
+    // No network at all: say so now rather than spin until the room times out (src/pwa/offline.ts).
+    if (roomNeedsNetwork()) {
+      this.entryMsg = OFFLINE_ROOM_MESSAGE;
+      this.dialogOpen = true;
+      this.refreshMenu();
+      return;
+    }
     this.lastAction = a;
     this.entryMsg = null;
     this.errorAcked = false;

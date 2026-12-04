@@ -39,7 +39,7 @@ test('full race with three riders through results, then a rematch and the lobby'
   for (const x of [a, b, c]) {
     const cd = x.events.filter((e) => e.type === 'countdown');
     assert.equal(cd.length, 1);
-    assert.deepEqual(cd[0], { type: 'countdown', zoneId: 'red_mesa', raceId: 1, slot: x.me()!.slot });
+    assert.deepEqual(cd[0], { type: 'countdown', zoneId: 'red_mesa', raceId: 1, slot: x.me()!.slot, cond: '100000' });
     assert.ok(x.session.raceClock() < -COUNTDOWN_SECONDS + 1 && x.session.raceClock() > -COUNTDOWN_SECONDS - 0.5);
     assert.equal(x.state.spectating, false);
   }

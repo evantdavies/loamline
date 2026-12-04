@@ -11,6 +11,7 @@ import type { PostState } from '../engine/PostFx';
 import { getZoneMeta } from '../data/zones';
 import type { BikePhysicsState, ReplayFrame } from '../types';
 import { downloadBlob, shareBlob, canShareFiles, fileStamp } from './captureShared';
+import { navState } from '../ui/navState';
 
 export type LookId = 'natural' | 'warm' | 'cool' | 'faded' | 'mono' | 'punchy';
 
@@ -561,7 +562,8 @@ export class PhotoMode {
     if (btn(4)) this.scrubTo(this.t - dt * 0.5);
     if (btn(5)) this.scrubTo(this.t + dt * 0.5);
     const just = (i: number) => btn(i) && !this.padPrev[i];
-    if (just(0)) void this.capture('download');
+    // A presses the panel control the menu navigation has focused (FocusNav); with none, it shoots.
+    if (just(0) && !navState.focusWithin(this.el)) void this.capture('download');
     if (just(3)) this.setHidden(!this.controlsHidden);
     const exit = just(1) || just(9);
     this.padPrev = pad.buttons.map((b) => b.pressed);

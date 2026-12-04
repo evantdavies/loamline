@@ -7,12 +7,14 @@
  * and owns the room state (trail, phase, start time); everything else is each peer's own report.
  */
 import { BikeUpgrades, LiveryConfig, ZoneId } from '../types';
+import { STANDARD_CODE } from '../world/Conditions';
 
 /**
  * Wire protocol version. Peers on different versions refuse each other politely ("everyone needs to
  * reload"). 2: game modes, elimination series, load-wait before the countdown, reactions, live scores.
+ * 3: riding conditions (wet, wind, light, fog) in the room state: everyone races the host's condition.
  */
-export const NET_PROTOCOL = 2;
+export const NET_PROTOCOL = 3;
 export const MAX_RIDERS = 8;
 /** Pose broadcasts per second while racing. */
 export const POSE_HZ = 15;
@@ -132,6 +134,8 @@ export interface SessionState {
   isHost: boolean;
   phase: RoomPhase;
   zoneId: ZoneId;
+  /** Riding condition code the host picked with the trail (src/world/Conditions.ts); standard by default. */
+  cond: string;
   /** Increments for every race called in this room. */
   raceId: number;
   /** In join order. Includes self. */
@@ -159,7 +163,7 @@ export type SessionEvent =
   | { type: 'player_left'; player: RoomPlayer }
   | { type: 'host_changed'; player: RoomPlayer }
   /** A race was called and the local player is in it: load `zoneId`, line up on `slot`, hold until GO. */
-  | { type: 'countdown'; zoneId: ZoneId; raceId: number; slot: number }
+  | { type: 'countdown'; zoneId: ZoneId; raceId: number; slot: number; cond?: string }
   /** `raceClock()` just crossed zero. */
   | { type: 'go'; raceId: number }
   | { type: 'player_finished'; player: RoomPlayer; place: number }
@@ -197,6 +201,8 @@ export interface NetSessionApi {
 
   // ---- host only; ignored for everyone else ----
   setZone(zoneId: ZoneId): void;
+  /** Riding condition for the next race (lobby or results). Invalid codes are ignored. */
+  setCondition?(code: string): void;
   /** Lobby (or results) only. */
   setMode(mode: GameMode): void;
   /**
@@ -254,6 +260,7 @@ export function createInitialSessionState(): SessionState {
     isHost: false,
     phase: 'lobby',
     zoneId: 'honey_run',
+    cond: STANDARD_CODE,
     raceId: 0,
     players: [],
     spectating: false,

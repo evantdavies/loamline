@@ -26,6 +26,8 @@ export interface RivalEntry {
   /** When it was received (ms). */
   added: number;
   code: string;
+  /** Riding condition the run was set in (absent = standard). Only raced in that condition. */
+  cond?: string;
 }
 
 interface Store {
@@ -65,6 +67,7 @@ function validEntry(v: unknown): RivalEntry | null {
     date: num(e.date) ?? 0,
     added: num(e.added) ?? 0,
     code: e.code,
+    ...(typeof e.cond === 'string' && /^1[0-2][0-2][0-7][0-2][0-2]$/.test(e.cond) && e.cond !== '100000' ? { cond: e.cond } : {}),
   };
 }
 

@@ -43,6 +43,32 @@ barspin, no-hander, 360, an optional backflip, then rewind. Miss a move and you 
 again; after three tries you can skip. Learned moves are saved and any station can be replayed from the
 list. It keeps no times, ghosts or medals. Tests: `node tests/tutorial/run.mjs`.
 
+## Conditions
+
+Any trail can be ridden in other conditions: **wet** or damp ground, **wind** (breezy or strong, from
+any side), **dusk** or **night**, and **haze** or **thick fog**. Standard (the trail as it always was)
+is the default everywhere.
+
+- **Wet:** less grip and longer braking; wet roots, rock and timber are far slipperier than wet dirt,
+  and mud is deeper. Rain, spray off the tyres and drops on the visor.
+- **Wind:** pushes you sideways in the air and stretches or shortens jumps; a headwind slows you on
+  the ground, a tailwind speeds you up. Strong on ridges, cliffs and open desert, sheltered in forest.
+  Dust, leaves or snow stream across the trail, a windsock stands before every jump, and the HUD
+  shows an arrow when it blows hard. Gusts are the same for every rider at the same place and time.
+- **Dusk, night, fog:** relit sky and light (the bar lamp comes on at night); fog pulls the view in,
+  never closer than about 150 m.
+- **Where:** a **Conditions** picker on every trail card (Custom… sets each part), a Conditions
+  option for random trails (standard / random / pick), and the **trail of the day** has its own
+  condition from the date, shown on its card. In multiplayer the host picks it with the trail.
+  A ghost link carries the condition it was ridden in and opens in it.
+- **Records:** best times, medals, splits, ghosts and tasks belong to a trail's own conditions
+  (standard; for the trail of the day, the day's condition) and are never touched by a run in other
+  conditions. Those runs keep their own best time per trail and condition (shown on the trail card
+  and the finish card) and pay a weather bonus.
+- `node tests/conditions/run.mjs` runs the unit tests; `node tests/conditions/completable.mjs
+  --builtin --gen 60` rides every trail in every physics condition with the autopilot;
+  `tests/conditions/e2e.mjs <url>` drives it in a browser.
+
 ## Controls
 
 | | Keyboard | Gamepad |
@@ -61,6 +87,41 @@ list. It keeps no times, ghosts or medals. Tests: `node tests/tutorial/run.mjs`.
 | Rewind · restart | `R` · `Backspace` | RB |
 
 Touch controls and tilt steering are available on phones.
+
+**Menus on a pad or the keyboard.** Every screen works without a mouse: d-pad, left stick or arrow
+keys move between controls, **A** / Enter / Space presses, **B** / Esc goes back (or resumes from
+pause), **LB** / **RB** (or Q / E) switch tabs. Left / right change sliders and lists. Text boxes open
+an on-screen keyboard on a pad (**X** deletes, **Y** types a space, **B** or Start closes); colour
+fields open a swatch palette. A small legend shows the buttons for the current screen. In a run the
+pad and keys ride the bike; the press that resumes from pause never also hops. In photo mode the
+sticks stay on the camera and the d-pad moves through the panel. Code: `src/ui/FocusNav.ts`; test:
+`npm run test:nav` against a served build (`URL=http://127.0.0.1:<port>/`).
+
+## Install and offline
+
+Loamline can be installed (Chrome / Edge / Android: **Install** in the main menu; iPhone / iPad:
+Safari's Share → Add to Home Screen) and plays solo with no connection after one visit: the menu,
+every built-in and generated trail, the garage, settings, replays, photo mode and the builder.
+Multiplayer needs a connection and says so. Recorded music is kept after it is first played (up to
+48 MB); without it the generated score plays, as before. The LAN host serves over plain http, where
+no service worker registers.
+
+- **Pieces:** `public/manifest.webmanifest`, icons in `public/icons/` (source
+  `tools/icons/loamline-icon.svg`, PNGs from `npm run icons`), the worker `src/pwa/service-worker.js`,
+  built into `dist/sw.js` with the precache list by `tools/pwa/swPlugin.ts` (part of `npm run build`),
+  page side `src/pwa/pwa.ts`. The build label (`LOAMLINE_BUILD`, default the build time) shows in the
+  menu corner.
+- **Update sequence:** `index.html` and the manifest are fetched network-first (3.5 s timeout,
+  past the HTTP cache), so a normal visit after a deploy loads the new version at once. The browser
+  also fetches the new `sw.js` (never from the HTTP cache), which precaches the new build, takes over
+  immediately and deletes older caches, keeping the previous one so a tab still open on the old
+  version can load its lazy parts. That tab shows a small **Updated · Reload** note in the menu
+  (never in a ride or a multiplayer room) and never reloads by itself.
+- **Kill switch:** build with `LOAMLINE_SW=off npm run build` and deploy. That `sw.js` deletes
+  Loamline's caches and unregisters itself, and the page unregisters any worker it finds. Players
+  fall back to plain network loading on their next visit. Deploy a normal build again later.
+- `npm run test:pwa` builds three versions and checks installability, offline play, the update and
+  the kill switch in headless Chromium.
 
 ## Photo mode and clips
 
@@ -163,3 +224,9 @@ as a link, with no server or account: the whole run is packed into the link itse
   generated soundtrack (one style per trail theme, seeded by the trail id) that builds with speed,
   opens up in the air, stumbles on a crash and resolves at the finish. Music Volume in Settings;
   0 turns it off entirely. `node tests/music/render.mjs` renders and measures it offline.
+  An optional recorded soundtrack (`RecordedMusic.ts`) plays prepared loops from `public/music/`
+  with the same adaptation; Settings → Soundtrack picks Auto / Recorded / Generated. To install
+  tracks: `node tools/music/prepare.mjs <folder of theme folders of WAVs> --out public/music`
+  (MP3 via ffmpeg, `--ffmpeg <path>` if it is not on the PATH; nominal tempos and requested keys in
+  `tools/music/nominal.json`; prompts in `tools/music/suno-prompts.md`). Anything missing falls back
+  to the generated score.

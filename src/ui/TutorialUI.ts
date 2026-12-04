@@ -91,6 +91,21 @@ export class TutorialUI {
     root.querySelector('[data-tut="intro-park"]')?.addEventListener('click', () => this.startPark(null));
   }
 
+  /** Pause menu entry in the park, so the move list is reachable without the touch / mouse-only card button. */
+  public pauseHtml(): string {
+    return this.inPark() ? `<button class="btn" data-tut="pause-list">Moves &amp; Stations</button>` : '';
+  }
+
+  public bindPause(root: HTMLElement): void {
+    root.querySelector('[data-tut="pause-list"]')?.addEventListener('click', () => {
+      this.listOpen = 'ride';
+      document.body.classList.add('tut-list');
+      if (!this.engine.paused) this.engine.togglePause(true);
+      this.shownKey = '';
+      this.frame();
+    });
+  }
+
   private startPark(stationId: string | null): void {
     if (this.engine.net.state.status !== 'idle') return;
     this.listOpen = null;
@@ -265,7 +280,7 @@ export class TutorialUI {
         <div class="tut-actions">
           <button class="btn btn-sm" data-tut="list">Moves</button>
           <button class="btn btn-sm" data-tut="again">Ride again</button>
-          <button class="btn btn-sm" data-tut="menu">Menu</button>
+          <button class="btn btn-sm" data-tut="menu" data-fnav-back>Menu</button>
           ${all ? '<button class="btn btn-sm lime" data-tut="honey">Honey Run →</button>' : ''}
         </div>
       </div>`;

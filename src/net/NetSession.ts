@@ -27,6 +27,7 @@
  * runs out, then sets GO a short 3-2-1 ahead.
  */
 import { ZoneId } from '../types';
+import { isConditionCode, STANDARD_CODE } from '../world/Conditions';
 import { ClockSync } from './clock';
 import { Claim, claimBeats } from './election';
 import { compareStanding, eliminate } from './series';
@@ -198,6 +199,8 @@ interface Rec {
 interface Room {
   epoch: number;
   zoneId: ZoneId;
+  /** Riding condition code (src/world/Conditions.ts). */
+  cond: string;
   phase: Phase;
   raceId: number;
   rk: string | null;
@@ -306,10 +309,11 @@ function newRec(id: PeerId, identity: RiderIdentity): Rec {
     outRound: 0,
   };
 }
-function newRoom(epoch: number, zoneId: ZoneId, mode: GameMode, players: Rec[]): Room {
+function newRoom(epoch: number, zoneId: ZoneId, mode: GameMode, players: Rec[], cond: string = STANDARD_CODE): Room {
   return {
     epoch,
     zoneId,
+    cond,
     phase: 'lobby',
     raceId: 0,
     rk: null,
@@ -376,6 +380,7 @@ export class NetSession implements NetSessionApi {
   private myReady = false;
   private mine: Mine = freshMine(null);
   private zonePref: ZoneId = 'honey_run';
+  private condPref: string = STANDARD_CODE;
   private modePref: GameMode = 'race';
   private reportsLoad = false;
   private lastBellAt = -Infinity;
@@ -463,7 +468,7 @@ export class NetSession implements NetSessionApi {
     this.code = code;
     this.status = 'connecting';
     this.error = null;
-    this.room = newRoom(1, this.zonePref, this.modePref, [this.ownRec()]);
+    this.room = newRoom(1, this.zonePref, this.modePref, [this.ownRec()], this.condPref);
     this.hostId = this.selfId;
     this.admitted = true;
     this.hostSince = this.now();
@@ -534,6 +539,14 @@ export class NetSession implements NetSessionApi {
     if (!this.isHost() || !this.room || this.room.phase === 'race' || !isZoneId(zoneId)) return;
     this.room.zoneId = zoneId;
     this.zonePref = zoneId;
+    this.announceDirty = true;
+    this.commit();
+  }
+
+  public setCondition(code: string): void {
+    if (!this.isHost() || !this.room || this.room.phase === 'race' || !isConditionCode(code)) return;
+    this.room.cond = code;
+    this.condPref = code;
     this.announceDirty = true;
     this.commit();
   }
@@ -1215,6 +1228,7 @@ export class NetSession implements NetSessionApi {
     this.room = {
       epoch: snap.e,
       zoneId: snap.z,
+      cond: snap.cd ?? STANDARD_CODE,
       phase,
       raceId: snap.ri,
       rk: snap.rk,
@@ -1352,7 +1366,7 @@ export class NetSession implements NetSessionApi {
     }
     maxEpoch = Math.min(maxEpoch, MAX_EPOCH - 1);
     if (!this.room) {
-      this.room = newRoom(0, this.zonePref, this.modePref, []);
+      this.room = newRoom(0, this.zonePref, this.modePref, [], this.condPref);
       this.room.provisional = true;
     }
     const room = this.room;
@@ -1584,6 +1598,7 @@ export class NetSession implements NetSessionApi {
       v: NET_PROTOCOL,
       e: room.epoch,
       z: room.zoneId,
+      cd: room.cond,
       ph: PHASE_TO_WIRE[room.phase],
       ri: room.raceId,
       rk: room.rk,
@@ -1875,6 +1890,7 @@ export class NetSession implements NetSessionApi {
     s.selfId = this.transport ? this.selfId : null;
     s.transport = this.transport ? this.transport.kind : null;
     s.zoneId = this.room?.zoneId ?? this.zonePref;
+    s.cond = this.room?.cond ?? this.condPref;
     s.mode = this.room?.mode ?? this.modePref;
     const room = this.room;
     const showRoom = !!room && (this.status === 'in_room' || (this.status === 'connecting' && this.mode === 'create'));
@@ -2025,7 +2041,7 @@ export class NetSession implements NetSessionApi {
     const racing = next.phase === 'countdown' || next.phase === 'racing';
     if (racing && me?.inRace && rk && seen.countdownRk !== rk) {
       seen.countdownRk = rk;
-      ev.push({ type: 'countdown', zoneId: room.zoneId, raceId: room.raceId, slot: me.slot });
+      ev.push({ type: 'countdown', zoneId: room.zoneId, raceId: room.raceId, slot: me.slot, cond: room.cond });
     }
     if (next.phase === 'racing' && me?.inRace && rk && seen.countdownRk === rk && seen.goRk !== rk) {
       seen.goRk = rk;
@@ -2059,7 +2075,7 @@ function assignPlaces(players: RoomPlayer[], mode: GameMode, final: boolean): vo
 function signatures(s: SessionState): { sig: string; churn: string } {
   const se = s.series;
   const ld = s.loading;
-  let sig = `${s.status}|${s.error}|${s.roomCode}|${s.selfId}|${s.isHost}|${s.phase}|${s.zoneId}|${s.raceId}|${s.spectating}|${s.transport}|${s.raceEndsIn === null}|${s.mode}`;
+  let sig = `${s.status}|${s.error}|${s.roomCode}|${s.selfId}|${s.isHost}|${s.phase}|${s.zoneId}|${s.cond}|${s.raceId}|${s.spectating}|${s.transport}|${s.raceEndsIn === null}|${s.mode}`;
   sig += `|${se ? `${se.round}/${se.done}/${se.winnerId}/${se.lastOut.join(',')}/${se.nextIn === null}` : '-'}|${ld ? `${ld.loaded}/${ld.total}` : '-'}`;
   let churn = `${s.raceEndsIn}|${se?.nextIn}|${ld?.endsIn}`;
   for (const p of s.players) {
