@@ -713,7 +713,7 @@ export function buildScenery(
       if (slope > 0.95) continue;
       const y = terrain.naturalHeight(px, pz);
       if (waterY !== undefined && y < waterY + 0.5) continue;
-      if (theme.terrain.snowLine !== undefined && y > theme.terrain.snowLine + 26) continue;
+      if (terrain.snowLine !== undefined && y > terrain.snowLine + 26) continue;
 
       const def = weighted(theme.trees, rng());
       const scale = 0.72 + rng() * 0.68;

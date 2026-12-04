@@ -257,7 +257,7 @@ export class Tutorial {
           if (e.quality !== 'sketchy') this.succeed(st, e.quality === 'stomped' ? 'Stomped it' : '');
           else this.note('Sketchy landing: let go of everything in the air and it lands itself');
         } else if (g.kind === 'trick' && e.airTime > 0.3 && st.zoneStart <= this.host.physics.state.trailS) {
-          this.note('No trick that time');
+          this.note(this.missHint(st.id));
         }
         break;
       case 'crash':
@@ -286,6 +286,22 @@ export class Tutorial {
   private note(text: string): void {
     this.flash = { kind: 'info', text, coins: 0, time: this.clock };
     this.changed();
+  }
+
+  /** What to try next after a landing with no trick, read from how the bike came down. */
+  private missHint(id: string): string {
+    const s = this.host.physics.state;
+    if (id === 'whip') {
+      return Math.abs(s.whipAngle ?? 0) > 0.2
+        ? 'Still sideways at the landing: let go at the top so it has time to come back'
+        : 'Lean as you leave the lip: the bike needs the first half of the air to swing out';
+    }
+    if (id === 'tabletop') {
+      return (s.tabletopAmount ?? 0) > 0.35
+        ? 'Still laid over at the landing: let go at the top so it stands back up'
+        : 'Hold it from the lip to the top of the jump to lay the bike flat';
+    }
+    return 'No trick that time';
   }
 
   private miss(st: SkillStation, why: string, delay: number): void {

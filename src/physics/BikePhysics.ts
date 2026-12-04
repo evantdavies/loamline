@@ -1,7 +1,9 @@
 import { BikePhysicsState, BikeSpec, InputState } from '../types';
+import type { TrailFeature } from '../world/Trail';
 import { WorldData } from '../world/ZoneStructures';
 import { AIR_WIND_ALONG, AIR_WIND_K, GROUND_WIND_K } from '../world/Conditions';
 import { Difficulty, RIDE_TUNING, RideTuning } from './Difficulty';
+import * as Style from '../bike/whipStyle';
 
 export interface PhysicsCallbacks {
   onHop: (charge: number) => void;
@@ -22,9 +24,164 @@ export interface PhysicsCallbacks {
   onBump?: (severity: number) => void;
 }
 
-export const GRAVITY = 12.5;
+export const GRAVITY = 9.81;
 /** Height of the combined bike + rider centre of mass above the contact line. */
 export const comHeight = (spec: BikeSpec): number => spec.wheelRadius + 0.45;
+
+// ---- speed model -------------------------------------------------------------------------------
+// Speed is made by the hill: gravity along the slope, less rolling resistance (by surface) and air
+// drag. Pedalling is strong from a standstill and fades to nothing as the rider spins out.
+
+/** Rolling-resistance coefficient for a surface's drag number: dirt 0.035, wood 0.026, rock 0.044, grass 0.076, mud 0.12. */
+export const rollCoef = (drag: number): number => 0.008 + 2.25 * drag;
+/** `spec.maxSpeed` is the speed the bike coasts up to on a smooth dirt straight at this grade. */
+export const REF_GRADE = 0.15;
+const REF_ANGLE = Math.atan(REF_GRADE);
+const REF_PULL = GRAVITY * (Math.sin(REF_ANGLE) - rollCoef(0.012) * Math.cos(REF_ANGLE));
+/** Air drag (1/m): deceleration = k * v^2. Follows from the bike's coasting speed on the reference grade. */
+export const airDragOf = (spec: BikeSpec): number => REF_PULL / (spec.maxSpeed * spec.maxSpeed);
+/** Speed (m/s) at which pedalling has faded to nothing. */
+export const spinOutOf = (spec: BikeSpec): number => spec.spinOut ?? 8.6;
+/** Tyre friction coefficient on hardpack dirt (the surface's own grip multiplies it). */
+export const tyreMu = (spec: BikeSpec): number => 0.71 * Math.pow(Math.max(0.3, spec.grip), 0.6);
+/** Share of full pedal drive left at speed v: full force to PEDAL_KNEE, constant power above it, nothing at spin-out. */
+export function pedalShare(spec: BikeSpec, v: number): number {
+  const vs = spinOutOf(spec);
+  if (v >= vs) return 0;
+  const t = clamp((v - 0.7 * vs) / (0.3 * vs), 0, 1);
+  return Math.min(1, PEDAL_KNEE / Math.max(PEDAL_KNEE, v)) * (1 - t * t * (3 - 2 * t));
+}
+/** Speed (m/s) a bike settles at coasting down a straight of this grade (rise per metre, negative = downhill). 0 if it will not roll. */
+export function coastSpeed(spec: BikeSpec, grade: number, surfaceDrag = 0.012): number {
+  const a = Math.atan(-grade);
+  const pull = GRAVITY * (Math.sin(a) - rollCoef(surfaceDrag) * Math.cos(a));
+  return pull > 0 ? Math.sqrt(pull / airDragOf(spec)) : 0;
+}
+const PEDAL_KNEE = 2.2;
+
+// ---- brakes ------------------------------------------------------------------------------------
+// The tyres can only push back so hard (friction), and the bike only stays on both wheels while
+// the braking force passes behind the front contact patch. That second limit is a ratio (how far
+// the rider's mass sits behind the front axle over how high it is): hips back raise it, a steep
+// face and leaning forward lower it. Past it the rear wheel lifts and the rider goes over the bars.
+/** Tip ratio with the weight neutral on level ground. */
+export const tipBase = (spec: BikeSpec): number => 0.62 + 0.2 * spec.stability;
+const TIP_SHIFT = 0.31; // a full weight shift moves the ratio this much
+const TIP_SLOPE = 0.45; // lost per unit of downhill grade (the rider only partly stays behind the bike)
+const SKID_MU = 0.7; // a locked, sliding tyre against one still rolling at the limit
+// ---- rough ground and pumping ------------------------------------------------------------------
+/**
+ * How much of rough ground reaches the rider: about 1 for a hardtail, 0.3 for a 200 mm downhill
+ * bike. More travel soaks up more; a more stable bike is knocked about less.
+ */
+export function harshnessOf(spec: BikeSpec): number {
+  const travel = (spec.forkTravel + (spec.fullSuspension ? spec.shockTravel : 0)) * 0.5;
+  return clamp(1.2 - 4.2 * travel, 0.35, 1.1) / (0.55 + 0.4 * spec.stability);
+}
+const ROUGH_FLOOR = 0.02; // smooth transitions (lips, rollers, landings) read below this
+const ROUGH_DRAG = 2.2; // speed lost to the lumps: 1/s per unit of roughness reaching the rider
+const ROUGH_SKIP = 5; // grip lost to skipping tyres, per unit of roughness
+const ROUGH_YAW = 30; // heading kick (rad/s^2 per unit)
+const ROUGH_SLIP = 90; // sideways kick (m/s^2 per unit)
+const PUMP_GAIN = 1.1; // share of the extra slope a pump turns into drive
+const PUMP_FACE = 0.6; // and what pushing into a face costs
+const PUMP_MAX_SLOPE = 0.22; // a steeper backside than this pumps no harder
+const PUMP_TREND = 11; // metres over which the trail's running slope is averaged
+
+// ---- jumps built for a speed -------------------------------------------------------------------
+// A trail piece may say what it was built for: `designSpeed` (m/s at the lip, the middle of the
+// sweet spot) and `speedWindow` ([min, max] m/s). The physics never needs them: the flight is
+// ballistic and the landing is judged by the ground. They are read only for Easy's speed trim.
+interface SizedLip {
+  s: number;
+  /** The band the trim aims for (the middle of the window). */
+  lo: number;
+  hi: number;
+  /** Height of the ground at the lip. */
+  y: number;
+  lane?: -1 | 1;
+}
+const sizedLipCache = new WeakMap<object, SizedLip[]>();
+function nextSizedLip(world: WorldData, trailS: number, trailLat: number, reach: number): SizedLip | null {
+  const trail = world.trail;
+  let lips = sizedLipCache.get(trail);
+  if (!lips) {
+    lips = [];
+    for (const f of trail.feats as (TrailFeature & { designSpeed?: number; speedWindow?: [number, number] })[]) {
+      if (f.lipAt === undefined) continue;
+      const win = Array.isArray(f.speedWindow) && f.speedWindow.length === 2 && f.speedWindow[1] > f.speedWindow[0] ? f.speedWindow : null;
+      const mid = typeof f.designSpeed === 'number' && f.designSpeed > 0 ? f.designSpeed : win ? (win[0] + win[1]) / 2 : 0;
+      if (!(mid > 0)) continue;
+      const lo = win ? mid - 0.4 * Math.max(0, mid - win[0]) : mid - 0.5;
+      const hi = win ? mid + 0.4 * Math.max(0, win[1] - mid) : mid + 0.5;
+      const at = f.s0 + f.lipAt;
+      // (The very top of the lip: the bike leaves from there, once the rear wheel reaches it.)
+      const pose = trail.poseAt(Math.max(0, at - 0.03), f.lat ?? 0);
+      lips.push({ s: at, lo, hi, y: world.sampleGround(pose.x, pose.z, 1e6).height, lane: f.lane });
+    }
+    lips.sort((a, b) => a.s - b.s);
+    sizedLipCache.set(trail, lips);
+  }
+  for (const l of lips) {
+    if (l.s < trailS + 0.5) continue;
+    if (l.s > trailS + reach) break;
+    if (l.lane !== undefined && l.lane * trailLat < 0) continue;
+    return l;
+  }
+  return null;
+}
+
+// ---- corners, for Easy's speed trim --------------------------------------------------------------
+// Every trail knows its corners (found from the centreline). The banking is read off the real ground
+// across the tread at the middle of each corner, so an off-camber corner counts against it.
+interface TrimCorner {
+  s0: number;
+  s1: number;
+  radius: number;
+  /** Tangent of the banking toward the inside of the turn (negative = off-camber). */
+  bankTan: number;
+  grip: number;
+  /** Height of the ground at the middle of the corner. */
+  y: number;
+}
+const trimCornerCache = new WeakMap<object, TrimCorner[]>();
+/** Share of the tyres' grip Easy's corner trim plans with: a beginner's line is not the fastest one. */
+const CORNER_TRIM_MARGIN = 0.8;
+function nextCorner(world: WorldData, trailS: number, reach: number): TrimCorner | null {
+  const trail = world.trail;
+  let list = trimCornerCache.get(trail);
+  if (!list) {
+    list = [];
+    for (const c of trail.corners ?? []) {
+      const p = trail.poseAt((c.s0 + c.s1) / 2, 0);
+      const e = 0.6;
+      const left = world.sampleGround(p.x - p.rx * e, p.z - p.rz * e, 1e6);
+      const right = world.sampleGround(p.x + p.rx * e, p.z + p.rz * e, 1e6);
+      const mid = world.sampleGround(p.x, p.z, 1e6);
+      // A left turn (turn > 0) has its outside on the rider's right: ground rising to the right banks it.
+      const bankTan = clamp(((right.height - left.height) / (2 * e)) * Math.sign(c.turn), -0.5, 1.1);
+      list.push({ s0: c.s0, s1: c.s1, radius: c.radius, bankTan, grip: mid.grip, y: mid.height });
+    }
+    list.sort((a, b) => a.s0 - b.s0);
+    trimCornerCache.set(trail, list);
+  }
+  for (const c of list) {
+    if (c.s1 < trailS) continue;
+    if (c.s0 > trailS + reach) break;
+    return c;
+  }
+  return null;
+}
+
+/**
+ * Most sideways acceleration a rider can hold even in a steep berm (m/s^2): 1.8 g. A 35-40 degree
+ * wall would in theory hold over 3 g on dirt; a rider's legs and arms cannot, so a big berm carries
+ * a lot of speed, not any speed.
+ */
+const MAX_TURN = 1.8 * GRAVITY;
+
+/** Sideways acceleration (m/s^2) the tyres hold on level dirt: upright, and with the bike leaned over. */
+export const turnGrip = (spec: BikeSpec, lean = 0): number => GRAVITY * tyreMu(spec) * (1 + 0.16 * Math.abs(lean));
 
 const PHI0 = 0.92; // angle of the centre of mass above the wheelbase, seen from a contact patch
 const SHIFT = 0.3; // how far a full weight shift swings that angle
@@ -33,8 +190,18 @@ const LOOP_LIMIT = 1.22;
 const OTB_LIMIT = 1.12;
 const SPRING_K = 256; // suspension natural frequency ~2.5 Hz for a unit mass
 const SPRING_C = 17.5;
+/**
+ * Rebound damping (the suspension extending again), heavier than compression as on a real damper
+ * (damping ratio about 0.8 against 0.55). With the lighter value the bike bucked: a jump's
+ * transition loaded it and the rebound threw it off the ramp before the lip.
+ */
+const SPRING_C_REB = 26;
 const TRAVEL = 0.19;
 const SAG = GRAVITY / SPRING_K;
+/** A slope (rad) the bike is climbing steeply enough to be a jump's face (the same 9 degrees that marks a lip). */
+const FACE_SLOPE = 0.16;
+/** How far ahead (s) a topped-out bike looks for the face it is on to meet its wheels again. */
+const CATCH_HORIZON = 0.15;
 
 const clamp = (x: number, a: number, b: number): number => (x < a ? a : x > b ? b : x);
 const smooth = (a: number, b: number, x: number): number => {
@@ -50,12 +217,15 @@ const wrapPi = (a: number): number => {
 type Mode = 'both' | 'rear' | 'front';
 
 /**
- * Arcade-sim bike model.
+ * The bike.
  *
- * Ground: the bike's speed lives along the surface; the wheelbase midpoint has real vertical
- * inertia, so any lip, crest or drop launches the bike on its own (no scripted jump triggers).
- * Pitch is an inverted pendulum about whichever wheel is carrying the bike, which is what makes
- * manuals and stoppies a balance game. Cornering is grip-limited and helped by berms and body lean.
+ * Speed is made by the hill: gravity along the slope against rolling resistance and air drag (see
+ * the speed model above); pedalling only gets the bike moving. Brakes and cornering share one
+ * budget of tyre friction, and banking adds to it. The bike's speed lives along the surface; the
+ * wheelbase midpoint has real vertical inertia, so any lip, crest or drop launches the bike on its
+ * own (no scripted jump triggers) and the flight is ballistic. A landing is judged by how the bike
+ * meets the ground. Pitch is an inverted pendulum about whichever wheel is carrying the bike, which
+ * is what makes manuals and stoppies a balance game, and going over the bars a real risk.
  */
 export class BikePhysics {
   public state: BikePhysicsState;
@@ -78,17 +248,28 @@ export class BikePhysics {
   private pumpCooldown = 0;
   private airStartY = 0;
   private airFromHop = false;
+  private airFromLip = false; // this air left from an upward lip (a jump), not off an edge (a drop)
   private barspinDoneInAir = false;
-  private whipAwardedInAir = false;
-  private fatWhipAwardedInAir = false;
+  private whipSetup = 0; // -1..1 what the rider did on the lip (lean / carve across the take-off)
+  private styleCarry = 0; // seconds of this jump flown before a wheel brushed the lip (the whip goes on)
+  private styleBrush = 0; // seconds left in which lifting off again is still the same jump
+  private flightEnd = 0; // air time at which this flight is expected to touch down (s)
+  private flightAge = 0; // steps until that is looked up again
+  private whipPeak = 0; // largest whip angle of this air (rad, signed)
   private whipVel = 0;
-  private tabletopTime = 0;
-  private tabletopAwarded = false;
+  private tabletopPeak = 0; // flattest tabletop of this air (0..1)
+  private tabletopVel = 0;
   private wobblePhase = 0;
   private stoppieGrace = 0;
   private offCourse = 0;
   private offEdge = 0; // seconds spent well beyond the trail edge (harder rider levels only)
   private offNow = 0; // metres beyond the trail edge at the last ground step
+  private washTime = 0; // seconds the bike has been sliding at more than the wash-out angle
+  private fresh = true; // just placed: the first ground step sits the bike on whatever slope it is on
+  private rough = 0; // how lumpy the ground under the wheels is (mean slope change per metre, smoothed)
+  private meanF = 0; // running average of each wheel's departure from the rolling line (the smooth part)
+  private meanR = 0;
+  private trend = 0; // the slope the trail has been running at lately: pumping works against this
   private tune: RideTuning = RIDE_TUNING.easy;
   private level: Difficulty = 'easy';
   private ext = 0; // height of the wheels' contact line with the suspension fully extended
@@ -112,7 +293,8 @@ export class BikePhysics {
 
   constructor(spec: BikeSpec, callbacks: PhysicsCallbacks) {
     this.spec = spec;
-    this.cb = callbacks;
+    // Whips and tabletops are scored by the landing that follows them (see bankStyle).
+    this.cb = { ...callbacks, onLanding: (q, ...rest) => (this.bankStyle(q), callbacks.onLanding(q, ...rest)) };
     this.state = this.createInitialState(0, 0, 0, 0);
   }
 
@@ -120,7 +302,7 @@ export class BikePhysics {
     this.spec = spec;
   }
 
-  /** Rider level (src/physics/Difficulty.ts). Easy is the original handling. */
+  /** Rider level (src/physics/Difficulty.ts): Expert is the real thing, Normal widens the margins, Easy adds rider aids. */
   public setDifficulty(level: Difficulty): void {
     this.level = level;
     this.tune = RIDE_TUNING[level] ?? RIDE_TUNING.easy;
@@ -213,15 +395,23 @@ export class BikePhysics {
     this.airFromHop = false;
     this.barspinDoneInAir = false;
     this.barspinBuffer = 0;
-    this.whipAwardedInAir = false;
-    this.fatWhipAwardedInAir = false;
+    this.whipSetup = 0;
+    this.whipPeak = 0;
     this.whipVel = 0;
-    this.tabletopTime = 0;
-    this.tabletopAwarded = false;
+    this.styleCarry = 0;
+    this.styleBrush = 0;
+    this.tabletopPeak = 0;
+    this.tabletopVel = 0;
     this.stoppieGrace = 0;
     this.offCourse = 0;
     this.offEdge = 0;
     this.offNow = 0;
+    this.washTime = 0;
+    this.fresh = true;
+    this.rough = 0;
+    this.meanF = 0;
+    this.meanR = 0;
+    this.trend = 0;
     this.ext = y - SAG;
     this.supportValid = false;
     this.airMaxY = y;
@@ -255,7 +445,9 @@ export class BikePhysics {
     // How long the spin combination (steer + lean the same way) has been held, on the ground too.
     const comboHeld = Math.abs(input.steer) > 0.45 && Math.abs(input.lean) > 0.5 && input.steer * input.lean > 0;
     this.spinKeysTime = comboHeld ? this.spinKeysTime + dt : 0;
-    const autoBack = s.grounded && input.pitch === 0 ? -0.35 * input.brake * smooth(3, 9, s.speed) : 0;
+    // Braking, a rider moves their hips back without being told to; how far on a steep face depends on the rider level.
+    const steep = Math.max(0, -Math.tan(s.groundPitch));
+    const autoBack = s.grounded && input.pitch === 0 ? -Math.min(1, 0.35 + this.tune.steepBack * steep) * input.brake * smooth(1.2, 4, s.speed) : 0;
     s.weightShift += (clamp(-input.pitch + autoBack, -1, 1) - s.weightShift) * Math.min(1, dt * 9);
     s.brakeInput += (input.brake - s.brakeInput) * Math.min(1, dt * 18);
     s.hopCharge = input.hopCharge;
@@ -323,6 +515,21 @@ export class BikePhysics {
     let rightZ = fwdX;
     const probeY = s.y + 0.45;
 
+    if (this.fresh) {
+      // Just placed (start, respawn, a test): sit the bike on the slope under its wheels, rolling
+      // along it, so that being put down at speed on a steep face is not a launch.
+      this.fresh = false;
+      const hF0 = world.sampleGround(s.x + fwdX * halfWB, s.z + fwdZ * halfWB, probeY).height;
+      const hR0 = world.sampleGround(s.x - fwdX * halfWB, s.z - fwdZ * halfWB, probeY).height;
+      const slope0 = Math.atan2(hF0 - hR0, wb);
+      this.travel = slope0;
+      s.pitch = slope0;
+      s.groundPitch = slope0;
+      s.vy = s.speed * Math.sin(slope0);
+      s.y = (hF0 + hR0) * 0.5;
+      this.ext = s.y - SAG;
+      this.trend = slope0;
+    }
     const gC = world.sampleGround(s.x, s.z, probeY);
     const contact = this.noContact < 0.03;
     const loadNow = contact ? this.load : 0;
@@ -342,46 +549,119 @@ export class BikePhysics {
     const tune = this.tune;
     const off = tune.roughDrag > 0 || tune.lostBeyond < 90 ? gC.trailOff ?? 0 : 0;
     this.offNow = off;
-    const grip = gC.grip * spec.grip * (off > 0 ? 1 - (1 - tune.roughGrip) * Math.min(1, off / 2) : 1);
+    // Rough ground (rocks, roots, braking bumps, the lumps beside the trail): what the suspension
+    // does not soak up reaches the rider. It drags, it makes the tyres skip, it knocks the bike about.
+    const harsh = harshnessOf(spec);
+    const rough = Math.max(0, this.rough - ROUGH_FLOOR) * harsh;
+    const skip = Math.min(0.4, rough * ROUGH_SKIP * smooth(2, 10, absV));
+    // Friction coefficient of these tyres on this ground.
+    const mu = gC.grip * tyreMu(spec) * tune.gripScale * (1 - skip) * (off > 0 ? 1 - (1 - tune.roughGrip) * Math.min(1, off / 2) : 1);
 
     // ---- drive, drag, brakes --------------------------------------------------------------
     // Gravity only drives the bike along the slope while the tyres are actually pressing on it.
     let acc = contact ? -GRAVITY * Math.sin(base) : 0;
 
+    // Pedalling: full push from a standstill, constant power above walking pace, nothing once the
+    // rider has spun out. It gets the bike moving and across the flats; it cannot hold trail speed.
     const pedalling = input.throttle > 0.05 && !rearUp && loadNow > 0.2;
-    if (pedalling) {
-      const ratio = Math.max(0, v / spec.maxSpeed);
-      const torque = Math.max(0, 1 - ratio * ratio * 0.98);
+    const pedalNow = pedalling ? pedalShare(spec, v) : 0;
+    if (pedalNow > 0) {
       const mud = gC.surface === 'mud' ? 0.6 : 1;
-      acc += input.throttle * spec.pedalPower * torque * mud * Math.min(1, loadNow);
+      acc += input.throttle * spec.pedalPower * pedalNow * mud * Math.min(1, loadNow);
     }
-    const cadTarget = pedalling && v < spec.maxSpeed * 1.04 ? input.throttle : 0;
+    const cadTarget = pedalling && pedalNow > 0.02 ? input.throttle : 0;
     s.pedalCadence += (cadTarget - s.pedalCadence) * Math.min(1, dt * 8);
 
-    acc -= 0.0052 * v * absV;
+    // Air drag, then the tyres' rolling resistance (a steady force, heavier on soft ground).
+    const kAir = airDragOf(spec);
+    acc -= kAir * v * absV;
     // Riding conditions: wind along the bike changes the air drag (absent in calm air). Sideways the
     // tyres hold the line; a crosswind only moves the bike in the air.
     const wind = world.wind;
     if (wind && contact) {
       wind.sample(s.x, s.z, gC.trailS);
       const rel = v - (wind.wx * fwdX + wind.wz * fwdZ);
-      acc += GROUND_WIND_K * 0.0052 * (v * absV - rel * Math.abs(rel));
+      acc += GROUND_WIND_K * kAir * (v * absV - rel * Math.abs(rel));
     }
-    acc -= gC.drag * (gC.surface === 'mud' ? 3.6 : 1.5) * v * Math.min(1.5, loadNow + 0.2);
-    if (off > 0 && tune.roughDrag > 0) acc -= tune.roughDrag * Math.min(off, tune.roughReach) * v * Math.min(1.5, loadNow + 0.2);
+    const pressing = Math.min(1.5, loadNow) * Math.cos(base);
+    let rollDecel = rollCoef(gC.drag) * GRAVITY * pressing;
+    // Beside the trail the ground is soft and lumpy: it drags harder the further out the bike goes.
+    if (off > 0 && tune.roughDrag > 0) rollDecel += tune.roughDrag * Math.min(off, tune.roughReach) * GRAVITY * pressing;
+    // A resistance, never a push: it fades out as the bike stops.
+    acc -= rollDecel * clamp(v / 0.4, -1, 1);
+    // Every lump the bike has to climb takes a little speed with it.
+    if (rough > 0 && contact) acc -= ROUGH_DRAG * rough * v;
 
+    // Rider aids (Easy): speed trimmed toward what the next jump was built for, and a hand on the
+    // brakes down a steep chute. Both work through the brakes, so they are bound by the same grip.
+    let aidBrake = 0;
+    if (tune.jumpTrim > 0 && contact && v > 2.5 && gC.trailS >= 0) {
+      const lip = nextSizedLip(world, gC.trailS, gC.trailLat, tune.jumpTrimReach);
+      if (lip) {
+        // Speed the bike will reach the lip with if left alone: what it has, plus the height still to lose, less drag.
+        const d = Math.max(2, lip.s - gC.trailS);
+        const pred2 = v * v + 2 * GRAVITY * (s.y - lip.y) - 2 * d * (rollDecel + kAir * v * v);
+        const hi = lip.hi;
+        const lo = lip.lo;
+        if (pred2 > hi * hi) aidBrake = Math.min(tune.jumpTrim, ((pred2 - hi * hi) / (2 * d)) * 1.3);
+        else if (pred2 < lo * lo) acc += Math.min(tune.jumpTrim * 0.6, ((lo * lo - pred2) / (2 * d)) * 1.3) * Math.min(1, loadNow);
+      }
+    }
+    if (tune.chuteBrake > 0 && contact && v > tune.chuteSpeed && -Math.tan(base) > tune.chuteGrade) {
+      aidBrake = Math.max(aidBrake, Math.min(tune.chuteBrake, (v - tune.chuteSpeed) * 2.5));
+    }
+    if (tune.cornerTrim > 0 && contact && v > 3 && gC.trailS >= 0) {
+      // Into a corner no faster than these tyres hold round it (banking included), with a margin.
+      const c = nextCorner(world, gC.trailS, tune.cornerTrimReach);
+      if (c) {
+        const muC = tyreMu(spec) * tune.gripScale * c.grip * CORNER_TRIM_MARGIN;
+        const hold = Math.sqrt(c.radius * clamp((GRAVITY * (muC + c.bankTan)) / Math.max(0.45, 1 - muC * c.bankTan), 1.2, MAX_TURN));
+        const d = Math.max(1, c.s0 - gC.trailS);
+        const pred2 = v * v + 2 * GRAVITY * Math.max(0, s.y - c.y) - 2 * d * (rollDecel + kAir * v * v);
+        if (pred2 > hold * hold) aidBrake = Math.max(aidBrake, Math.min(tune.cornerTrim, ((pred2 - hold * hold) / (2 * d)) * 1.3));
+      }
+    }
+
+    // Brakes. `brakeDecel` is the force the tyres are putting into the ground (per unit mass).
     s.skidding = false;
     let brakeDecel = 0;
-    if (input.brake > 0.03 && loadNow > 0.1) {
+    // Share of the tyres' grip the brakes are using: what is left is all there is to corner with.
+    let brakeUse = 0;
+    // Rear wheel about to lift: the braking force at which it does (0 = no risk).
+    let tipForce = 0;
+    if ((input.brake > 0.03 || aidBrake > 0) && loadNow > 0.1) {
       if (v > 0.25) {
-        const frontShare = rearUp ? 0.62 : frontUp ? 0.35 : 1;
-        brakeDecel = input.brake * spec.brakePower * Math.min(1.15, grip) * Math.min(1.3, loadNow) * frontShare;
-        if (rearUp) {
-          // Rider eases the lever as the rear comes up so a stoppie can be held, not just survived.
-          brakeDecel *= 1 - 0.55 * smooth(0.28, 0.56, s.groundPitch - s.pitch);
+        const press = Math.min(1.3, loadNow) * Math.cos(base);
+        const gripForce = mu * GRAVITY * press;
+        const demand = Math.max(input.brake * spec.brakePower, aidBrake);
+        if (frontUp) {
+          // In a manual only the rear brake is on the ground, and it carries everything.
+          brakeDecel = Math.min(demand * 0.5, gripForce * 0.8);
+        } else {
+          const downGrade = Math.max(0, -Math.tan(base));
+          const tipRatio = Math.max(0.25, tipBase(spec) + TIP_SHIFT * -s.weightShift - TIP_SLOPE * downGrade);
+          tipForce = tipRatio * GRAVITY * press;
+          brakeDecel = Math.min(demand, gripForce);
+          const deliberate = input.pitch < -0.15; // leaning over the bars on the brake: a stoppie
+          const grabbed = input.brake > tune.brakeLock;
+          if (rearUp) {
+            // Rear wheel already up. A rider who meant it (or is being helped) eases the lever as it
+            // rises so the stoppie can be held; one who just grabbed a handful keeps squeezing.
+            if (deliberate || tune.brakeHelp) brakeDecel *= 1 - 0.55 * smooth(0.28, 0.56, s.groundPitch - s.pitch);
+          } else if (!deliberate && (!grabbed || tune.brakeHelp)) {
+            // Feathered: the rider holds the front just short of lifting the rear.
+            brakeDecel = Math.min(brakeDecel, tipForce * 0.96);
+          }
+          if (grabbed && !rearUp && v > 3) {
+            // A handful of lever locks the rear wheel. It was carrying little, so the bike barely
+            // slows less, but a sliding tyre has almost nothing left to hold a line with.
+            s.skidding = true;
+            const rearLoad = clamp(1 - brakeDecel / Math.max(0.1, tipForce), 0, 0.5);
+            brakeDecel *= 1 - (1 - SKID_MU) * rearLoad;
+          }
         }
+        brakeUse = clamp(brakeDecel / Math.max(0.1, gripForce), 0, 1);
         acc -= brakeDecel;
-        if (input.brake > 0.8 && v > 4.5 && this.mode === 'both') s.skidding = true;
       } else {
         // Brakes hold the bike still on a slope.
         acc = 0;
@@ -390,19 +670,25 @@ export class BikePhysics {
     }
 
     // ---- pumping: push on the backsides, stay light on the faces ---------------------------
+    // Pushing the bike into ground that is falling away faster than the trail has been running
+    // (the back of a roller, a landing) makes speed; pushing into a face costs it. A steady
+    // slope is not a backside: holding pump down a hill does nothing.
     s.pumping = input.pumpHeld;
+    const sl = Math.sin(base);
+    if (contact) this.trend += (sl - this.trend) * Math.min(1, (absV * dt) / PUMP_TREND);
     if (input.pumpHeld && loadNow > 0.3 && absV > 3) {
-      const sl = Math.sin(base);
-      if (sl < -0.04) {
-        acc += -sl * 8.5;
-        this.pumpGain += -sl * 8.5 * dt;
-        if (this.pumpGain > 0.55 && this.pumpCooldown <= 0) {
+      const rel = sl - this.trend;
+      if (rel < -0.025) {
+        const push = PUMP_GAIN * GRAVITY * Math.min(PUMP_MAX_SLOPE, -rel);
+        acc += push;
+        this.pumpGain += push * dt;
+        if (this.pumpGain > 0.3 && this.pumpCooldown <= 0) {
           this.cb.onPumpBoost(this.pumpGain);
           this.pumpGain = 0;
           this.pumpCooldown = 0.7;
         }
-      } else if (sl > 0.05) {
-        acc -= sl * 6;
+      } else if (rel > 0.04) {
+        acc -= PUMP_FACE * GRAVITY * Math.min(PUMP_MAX_SLOPE, rel);
         this.pumpGain = 0;
       }
     } else if (!input.pumpHeld) {
@@ -416,21 +702,37 @@ export class BikePhysics {
 
     // ---- steering ---------------------------------------------------------------------------
     const turnSign = v >= -0.1 ? 1 : -1;
-    const leanBoost = 1 + 0.24 * Math.abs(s.leanAngle);
+    // Leaning the bike over (carving) plants the side knobs: a little more grip.
+    const leanBoost = 1 + 0.16 * Math.abs(s.leanAngle);
     // Handlebars do nothing with the front wheel in the air: manuals are steered with the hips.
     const bar = frontUp ? input.steer * 0.22 : input.steer;
     // Progressive high-speed calm: the bike tracks straight down fast chutes instead of darting,
     // while leaning with the bike unlocks full berm-carving authority.
     const speedDamp = 1 / (1 + Math.max(0, absV - 5.5) * 0.03);
     const turn = clamp(bar * 0.68 * speedDamp + s.leanAngle * (frontUp ? 0.72 : 0.44), -1.1, 1.1);
-    const aFlat = 12.8 * grip * (gC.surface === 'mud' ? 0.75 : 1);
-    // A berm (or any camber) on the outside of the turn adds real cornering force.
-    const bankHelp = clamp(-bankDot * Math.sign(turn || 1), -0.3, 0.75);
-    const aLim = Math.max(2, aFlat * Math.max(0.15, loadNow) * leanBoost + GRAVITY * Math.tan(bankHelp) * 1.08);
+    // The cornering limit. Friction is all the tyres have: what the brakes are using is gone (the
+    // friction circle), a light bike over a crest has less, a loaded one in a compression more.
+    const muTurn = mu * leanBoost * Math.sqrt(1 - 0.92 * brakeUse * brakeUse);
+    // Banking: a berm on the outside of the turn pushes the bike round as well as the tyres do;
+    // off-camber ground takes grip away.
+    const bankSin = clamp(-bankDot * Math.sign(turn || 1), -0.5, 0.75);
+    const bankTan = bankSin / Math.sqrt(1 - bankSin * bankSin);
+    const aLim = clamp(((GRAVITY * (muTurn + bankTan)) / Math.max(0.45, 1 - muTurn * bankTan)) * clamp(loadNow, 0.15, 1.35), 1.2, MAX_TURN);
+    // What the rider asks for. Up to nine tenths of the controls the bike rails round inside its
+    // grip; the last tenth (bars and body both hard over) asks for more than the tyres have, and
+    // the bike starts to push wide.
+    const ask = Math.abs(turn);
+    const askShare = ask <= 0.9 ? ask / 0.9 : 1 + (ask - 0.9) * tune.overAsk;
     const lowSpeedRate = 1.78 * spec.agility;
-    const yawMax = Math.min(lowSpeedRate * Math.min(1, absV / 2.6), (aLim * 1.04) / Math.max(1.8, absV));
-    const yawTarget = turn * yawMax * turnSign * (contact ? 1 : 0.12);
+    const yawMax = Math.min(lowSpeedRate * Math.min(1, absV / 2.6), (aLim * askShare) / Math.max(1.8, absV));
+    const yawTarget = Math.sign(turn) * Math.min(yawMax, (ask / 0.9) * lowSpeedRate * Math.min(1, absV / 2.6)) * turnSign * (contact ? 1 : 0.12);
     this.yawRate += (yawTarget - this.yawRate) * Math.min(1, dt * (4.8 + 1.9 * spec.agility));
+    // Rough ground knocks the front wheel about (the same lumps for every rider: no dice).
+    let kick = 0;
+    if (rough > 0.004 && contact && absV > 2) {
+      kick = rough * smooth(2, 9, absV) * (Math.sin(s.x * 0.9 + s.z * 1.3) + 0.6 * Math.sin(s.x * 2.3 - s.z * 1.7));
+      this.yawRate += kick * ROUGH_YAW * dt;
+    }
     s.yaw += this.yawRate * dt;
     s.yawVel = this.yawRate;
 
@@ -451,15 +753,32 @@ export class BikePhysics {
 
     // Camber pulls the bike down the fall line.
     this.slip += GRAVITY * bankDot * 0.9 * dt * Math.min(1, loadNow + 0.2);
-    const gripRate = (s.skidding ? 3.2 : 12.5) * grip;
+    this.slip += kick * ROUGH_SLIP * dt;
+    // The tyres push back against the slip, up to their limit (the banking's own share of the turn
+    // is the camber term above, so it comes off what the tyres have to find).
+    const gripRate = s.skidding ? 3.2 : 14 * tune.slipHold;
     const want = gripRate * Math.abs(this.slip);
-    const limit = (s.skidding ? aLim * 0.5 : aLim) * (contact ? 1 : 0.05);
+    const tyreLim = Math.max(1, aLim - 0.9 * GRAVITY * bankSin);
+    const limit = (s.skidding ? tyreLim * 0.5 : tyreLim) * (contact ? 1 : 0.05);
     const applied = Math.min(want, limit);
     this.slip -= Math.sign(this.slip) * Math.min(Math.abs(this.slip), applied * dt);
+    // Sliding: the bike is pointing one way and travelling another. That alone scrubs speed (the
+    // tyres' sideways force now has a part pointing backwards: it is in the re-expression above),
+    // and past a certain angle the front tucks.
+    const drift = Math.abs(this.slip) / Math.max(3, Math.abs(vh));
     const slide = want > limit * 1.02 ? clamp((want - limit) / (limit + 1), 0, 1) : 0;
-    s.sliding += (Math.max(slide, s.skidding ? 0.7 : 0) - s.sliding) * Math.min(1, dt * 10);
-    if (slide > 0) vh -= Math.sign(vh) * Math.min(Math.abs(vh), slide * 4.2 * dt);
+    s.sliding += (Math.max(slide, clamp((drift - 0.07) / 0.2, 0, 1), s.skidding ? 0.7 : 0) - s.sliding) * Math.min(1, dt * 10);
     v = vh / Math.max(0.3, Math.cos(base));
+    if (contact && Math.abs(vh) > 3.5 && drift > tune.washAngle * (s.skidding ? 1.5 : 1)) {
+      this.washTime += dt;
+      if (this.washTime > 0.22) {
+        s.speed = v;
+        this.triggerCrash('Washed out');
+        return;
+      }
+    } else if (this.washTime > 0) {
+      this.washTime = Math.max(0, this.washTime - dt * 2);
+    }
 
     // ---- move ---------------------------------------------------------------------------------
     s.vx = fwdX * vh + rightX * this.slip;
@@ -476,14 +795,38 @@ export class BikePhysics {
     s.groundHeightBelow = Math.max(hF, hR);
 
     // ---- wheels meeting sudden edges ---------------------------------------------------------
+    if (!(this.prevValid && dxz > 1e-4 && contact)) this.rough *= Math.max(0, 1 - dt * 6);
     if (this.prevValid && dxz > 1e-4 && contact) {
       const slopeLine = Math.tan(base);
       const riseF = hF - (this.prevHF + slopeLine * dxz);
       const riseR = hR - (this.prevHR + slopeLine * dxz);
+      // How lumpy: each wheel's departure from the line it was rolling along, per metre, less its
+      // own running average (a smooth lip, roller or landing bends the line steadily: that is shape,
+      // not roughness).
+      const dF = riseF / Math.max(0.03, dxz);
+      const dR = riseR / Math.max(0.03, dxz);
+      // Only a wheel rolling on the ground feels it: not one lifted in a manual or stoppie, not the
+      // rear still above a landing face while the bike pivots on the front, and not a wheel the
+      // ground has just fallen away from (a drop's edge: that is handled below, as an edge).
+      const feelF = this.mode !== 'rear' && !(riseF < -0.11 && riseF / dxz < -1.1);
+      const feelR = this.mode !== 'front' && !(riseR < -0.11 && riseR / dxz < -1.1);
+      if (feelF || feelR) {
+        const follow = Math.min(1, dt * 8);
+        if (feelF) this.meanF += (dF - this.meanF) * follow;
+        if (feelR) this.meanR += (dR - this.meanR) * follow;
+        const sum = (feelF ? Math.abs(dF - this.meanF) : 0) + (feelR ? Math.abs(dR - this.meanR) : 0);
+        const chatter = Math.min(0.6, sum / ((feelF ? 1 : 0) + (feelR ? 1 : 0)));
+        this.rough += (chatter - this.rough) * Math.min(1, dt * 9);
+      }
+      s.rough = clamp(Math.max(0, this.rough - ROUGH_FLOOR) * 6, 0, 1);
       if (this.mode === 'both') {
         // Ground vanished under one wheel: hang off the other instead of pivoting into the hole.
         if (riseF < -0.11 && riseF / dxz < -1.1) this.mode = 'rear';
         else if (riseR < -0.11 && riseR / dxz < -1.1 && riseF > -0.05) this.mode = 'front';
+        // Front wheel over the top of a jump's lip (onto a deck, a gap, the back of a kicker): it
+        // carries on along the lip's line while the rear wheel finishes the ramp, and the bike leaves
+        // when the rear does.
+        else if (this.lipSlope > 0.2 && v > 5 && riseF < -0.03 && riseF / dxz < -0.3) this.mode = 'rear';
       }
       // Square-edged hits (logs, cased landings).
       const hit = Math.max(this.mode !== 'rear' ? riseF : 0, riseR * 0.6);
@@ -524,18 +867,21 @@ export class BikePhysics {
         const wob = 0.4 + Math.min(2.4, s.manualTime * 0.3);
         a += wob * (Math.sin(this.wobblePhase * 2.3) + 0.6 * Math.sin(this.wobblePhase * 5.1 + 1.3));
       }
-      if (input.throttle > 0.1 && v < spec.maxSpeed && lift < 0.9 && wantsBack) a += 3.5 * input.throttle;
-      a -= 26 * input.brake;
+      if (input.throttle > 0.1 && v < spinOutOf(spec) && lift < 0.9 && wantsBack) a += 3.5 * input.throttle;
+      a -= 45 * input.brake;
       if (hanging) a += 0.92 * smooth(1.5, 6.5, v) * AG * Math.cos(phi + p);
       return a - 3.0 * w;
     };
+    // Pivoting on the front wheel. q = how far the rear has lifted off the ground line. The
+    // rider's mass sits at angle phi above that line seen from the front contact patch (the tip
+    // ratio above is its cotangent): braking force tips it forward, weight holds it down.
+    const frontPress = Math.max(0.3, Math.min(1.3, loadNow)) * Math.cos(newBase);
+    const frontPhi = Math.atan(1 / Math.max(0.25, tipBase(spec) + TIP_SHIFT * -s.weightShift - TIP_SLOPE * Math.max(0, -Math.tan(newBase))));
     const frontAlpha = (q: number, w: number): number => {
-      // q = nose-down angle from horizontal; forward weight makes the rear light.
-      const phi = PHI0 + 0.14 * clamp(s.weightShift, 0, 1);
-      let a = -AG * Math.cos(phi + q) + 0.82 * brakeTorque * Math.sin(phi + q) - 3.2 * w;
+      let a = AG * ((brakeTorque / (GRAVITY * frontPress)) * Math.sin(frontPhi + q) - Math.cos(frontPhi + q)) - 3.2 * w;
       if (input.pitch < -0.15) {
         const auth = 6.5 * Math.exp(-s.stoppieTime / 3.5);
-        a += clamp(-14 * (phi + q - (Math.PI / 2 - 0.14)) - 4 * w, -auth, auth);
+        a += clamp(-14 * (frontPhi + q - (Math.PI / 2 - 0.14)) - 4 * w, -auth, auth);
       }
       if (v < 1.1) a -= 12;
       return a;
@@ -547,11 +893,12 @@ export class BikePhysics {
       s.pitch = newBase;
       this.pitchVel = 0;
       if (contact && v > 1.8) {
-        if (wantsBack && !input.hopHeld && !frontHanging && rearAlpha(newBase, 0, false) > 0) {
+        // (Not on the brakes: braking plants the front wheel, and hips back is how a steep face is braked.)
+        if (wantsBack && !input.hopHeld && !frontHanging && input.brake < 0.15 && rearAlpha(newBase, 0, false) > 0) {
           this.mode = 'rear';
-        } else if (input.pitch < -0.15 && input.brake > 0.25 && v > 2.6) {
-          brakeTorque = Math.max(brakeDecel, input.brake * spec.brakePower * 0.62 * Math.min(1.15, grip));
-          if (frontAlpha(-newBase, 0) > 0) this.mode = 'front';
+        } else if (input.brake > 0.25 && v > 2.6 && brakeDecel > tipForce && frontAlpha(0, 0) > 0) {
+          // More braking than the rider's weight can hold down: the rear wheel comes up.
+          this.mode = 'front';
         }
       }
     }
@@ -575,11 +922,9 @@ export class BikePhysics {
         this.pitchVel -= 14 * dt;
       }
     } else if (this.mode === 'front') {
-      if (brakeTorque < 0.5 && input.brake > 0.05 && v > 0.25) {
-        brakeTorque = input.brake * spec.brakePower * 0.62 * Math.min(1.15, grip);
-      }
-      brakeTorque *= 1 - 0.9 * smooth(0.28, 0.56, newBase - s.pitch);
-      const aq = frontAlpha(-s.pitch, -this.pitchVel);
+      // Easing the lever as the rear rises is what holds a stoppie; a panic grab gets no such grace.
+      if (input.pitch < -0.15 || tune.brakeHelp) brakeTorque *= 1 - 0.9 * smooth(0.28, 0.56, newBase - s.pitch);
+      const aq = frontAlpha(newBase - s.pitch, -this.pitchVel);
       this.pitchVel -= aq * dt;
       s.pitch += this.pitchVel * dt;
       if (s.pitch >= newBase) {
@@ -646,7 +991,7 @@ export class BikePhysics {
     let compress = support - this.ext;
     let force = 0;
     if (compress > 0) {
-      force = SPRING_K * compress + SPRING_C * (rate - s.vy);
+      force = SPRING_K * compress + (s.vy > rate ? SPRING_C_REB : SPRING_C) * (rate - s.vy);
       if (force < 0) force = 0;
       if (force > GRAVITY * 9) force = GRAVITY * 9;
     }
@@ -661,11 +1006,27 @@ export class BikePhysics {
       compress = TRAVEL;
       force = Math.max(force, GRAVITY * 3);
     }
+    // Topped out on a face that keeps rising ahead (a jump's ramp, just after the transition has
+    // loaded the bike): left alone, the rebound would lift the wheels a few centimetres off the ramp
+    // and the ramp would catch the rear wheel again a tenth of a second later, so the bike took off
+    // early and then again off the lip. The rebound damping and the rider's legs keep the wheels on
+    // the ramp instead: the bike follows it to the lip and leaves from there, once. (A rebound still
+    // under way at the lip itself is not caught: it leaves with the lip, as a little extra pop.)
+    let pinned = false;
+    if (compress < 0 && this.travel > FACE_SLOPE && absV > 2 && this.rampCatches(world, fwdX, fwdZ, halfWB)) {
+      this.ext = support;
+      // With both wheels on the face the chassis rises no faster than the ground under it. Pivoting
+      // on the rear wheel over the top of the lip it keeps the rise it has (the bike is rotating over
+      // that wheel, which the support line of one wheel does not see).
+      if (this.mode === 'both' && s.vy > rate) s.vy = rate;
+      compress = 0;
+      pinned = true;
+    }
     this.load += (force / GRAVITY - this.load) * Math.min(1, dt * 26);
     if (compress < -0.015) this.noContact += dt;
     else this.noContact = 0;
     // Only ground that is actually carrying the bike can redirect it; a face falling away cannot.
-    if (compress > 0) {
+    if (compress > 0 || pinned) {
       this.travel = travelNext;
       if (travelNext > 0.16) {
         this.lipSlope = Math.max(this.lipSlope, travelNext);
@@ -686,7 +1047,8 @@ export class BikePhysics {
     const crouchTarget = input.hopHeld ? 0.35 + input.hopCharge * 0.65 : input.pumpHeld ? 0.6 : 0;
     s.crouchAmount += (crouchTarget - s.crouchAmount) * Math.min(1, dt * 16);
     if (input.hopJustReleased && this.hopLock <= 0 && this.noContact < 0.09) {
-      const pop = spec.hopPower * (0.32 + 0.27 * input.hopCharge);
+      // (Scaled so a hop reaches the height it always did, now that gravity is 9.81.)
+      const pop = spec.hopPower * (0.283 + 0.239 * input.hopCharge);
       const rising = Math.max(s.vy, rate, 0);
       s.vy = Math.max(pop, rising + pop * 0.45);
       this.ext = Math.max(this.ext, support) + 0.02;
@@ -709,7 +1071,7 @@ export class BikePhysics {
     // ---- suspension & body ----------------------------------------------------------------------
     s.suspensionVel = clamp(this.load - 1, -1, 3);
     const rock = gC.surface === 'rock' ? Math.abs(Math.sin(s.x * 2.7 + s.z * 2.3)) * 0.14 * smooth(1, 6, absV) : 0;
-    const dive = brakeDecel * 0.018;
+    const dive = brakeDecel * 0.035;
     let fTarget = 0.06 + travelUse * 0.82 + s.crouchAmount * 0.25 + dive + rock;
     let rTarget = 0.08 + travelUse * 0.84 + s.crouchAmount * 0.27 - dive * 0.4 + rock;
     if (this.mode === 'rear') {
@@ -725,9 +1087,16 @@ export class BikePhysics {
     const aLat = this.yawRate * v;
     const leanTarget = clamp(-Math.atan2(aLat, GRAVITY) * 0.9 + s.groundRoll * 0.55 - s.leanAngle * 0.18, -0.82, 0.82);
     s.roll += (leanTarget - s.roll) * Math.min(1, dt * 7.5);
-    s.whipAngle *= Math.exp(-12 * dt);
-    this.whipVel = 0;
-    s.tabletopAmount *= Math.exp(-12 * dt);
+    if (this.styleBrush > 0) {
+      // A wheel brushing the lip on the way off: the jump, and the whip in it, carry on.
+      this.styleBrush -= dt;
+      this.styleCarry += dt;
+    } else {
+      s.whipAngle *= Math.exp(-12 * dt);
+      this.whipVel = 0;
+      s.tabletopAmount *= Math.exp(-12 * dt);
+      this.styleCarry = 0;
+    }
     s.noHandAmount *= Math.exp(-14 * dt);
 
     s.frontGrounded = this.mode !== 'rear';
@@ -758,6 +1127,7 @@ export class BikePhysics {
     s.stoppieTime = 0;
 
     // Preserve true tangent launch pop off sculpted jump lips so suspension sag never eats the jump.
+    this.airFromLip = !fromHop && this.lipSlope > 0.2;
     if (!fromHop && this.lipSlope > 0.2 && s.speed > 5.0) {
       const lipVy = s.speed * Math.sin(this.lipSlope) * 1.02;
       if (s.vy < lipVy) s.vy = lipVy;
@@ -806,14 +1176,33 @@ export class BikePhysics {
     this.landSlope = s.groundPitch;
     this.barspinDoneInAir = false;
     this.barspinBuffer = 0;
-    this.whipAwardedInAir = false;
-    this.fatWhipAwardedInAir = false;
-    this.whipVel = 0;
-    this.tabletopTime = 0;
-    this.tabletopAwarded = false;
+    // Whip set-up: the lean held into the lip (leanAngle remembers the last tenths of a second) and
+    // the carve across it. The bike leaves the ground already turning a little.
+    // (Off again straight after a wheel brushed the lip: still the same jump, set-up and swing kept.)
+    this.flightAge = 0;
+    if (this.styleBrush > 0 && !fromHop) {
+      this.styleBrush = 0;
+      // The bike was still on the lip until now, so what the rider did there still sets it up.
+      const again = Style.whipSetupAtLip(s.leanAngle, (this.yawRate * s.speed) / GRAVITY);
+      if (Math.abs(again) > Math.abs(this.whipSetup)) this.whipSetup = again;
+    } else {
+      this.styleBrush = 0;
+      this.styleCarry = 0;
+      this.whipSetup = Style.whipSetupAtLip(s.leanAngle, (this.yawRate * s.speed) / GRAVITY);
+      this.whipPeak = 0;
+      this.whipVel = fromHop ? 0 : Style.whipKick(this.whipSetup);
+      this.tabletopPeak = 0;
+      this.tabletopVel = 0;
+    }
     this.mode = 'both';
     this.prevValid = false;
     this.load = 0;
+    // Nothing rough reaches the rider in the air, and the landing is felt afresh (the edge of a drop
+    // or a lip must not carry over and knock the bike about after a clean touchdown).
+    this.rough = 0;
+    this.meanF = 0;
+    this.meanR = 0;
+    s.rough = 0;
   }
 
   private stepAir(dt: number, input: InputState, world: WorldData): void {
@@ -824,8 +1213,10 @@ export class BikePhysics {
 
     s.airTime += dt;
     s.vy -= GRAVITY * dt;
-    const dragK = Math.exp(-0.035 * dt);
+    // Air drag on the whole flight path (the same drag the bike has on the ground).
+    const dragK = 1 / (1 + airDragOf(spec) * Math.hypot(s.vx, s.vy, s.vz) * dt);
     s.vx *= dragK;
+    s.vy *= dragK;
     s.vz *= dragK;
     // Riding conditions: the wind pushes bike and rider in the air (absent in calm air).
     const wind = world.wind;
@@ -901,16 +1292,20 @@ export class BikePhysics {
     this.landSlope += (clamp(slopeAhead, -0.7, 0.5) - this.landSlope) * Math.min(1, dt * 9);
     if (s.y > this.airMaxY) this.airMaxY = s.y;
 
-    // ---- style: 90-degree Jackson Goldstone whips & 360 spins ----------------------------------
-    // Time until touchdown, measured against the actual landing ground ahead (NOT a flat tabletop
-    // deck directly underneath the wheels, which used to trick height checks into choking whips!).
-    const fall = (h: number): number => (s.vy + Math.sqrt(Math.max(0, s.vy * s.vy + 2 * GRAVITY * Math.max(0, h)))) / GRAVITY;
-    let airLeft = fall(above);
-    for (let i = 0; i < 2; i++) {
-      const g = world.sampleGround(s.x + s.vx * airLeft, s.z + s.vz * airLeft, s.y + 0.5);
-      airLeft = fall(s.y - g.height);
+    // ---- style: whips, tabletops & 360 spins -----------------------------------------------------
+    // Time until touchdown, measured against the actual landing ground ahead (not the table deck
+    // directly under the wheels): it is what the rider sees and times the move to.
+    // The flight is ballistic, so the answer found at take-off holds: it is looked up again every few steps.
+    if (this.flightAge <= 0 || s.airTime > this.flightEnd - 0.03) {
+      this.flightEnd = s.airTime + this.timeToGround(world);
+      this.flightAge = 8;
+    } else {
+      this.flightAge -= 1;
     }
-    const totalFlight = s.airTime + airLeft;
+    const airLeft = Math.max(0, this.flightEnd - s.airTime);
+    // Whips and tabletops are timed from the first lift-off, through a wheel brushing the lip.
+    const styleT = s.airTime + this.styleCarry;
+    const totalFlight = Math.max(this.flightEnd, s.airTime) + this.styleCarry;
 
     // Spins: deliberate full steer + full lean held the same way when there is plenty of air.
     // Crucially, `wantSpin` NEVER cancels a whip when `spinDir === 0`!
@@ -939,41 +1334,26 @@ export class BikePhysics {
       } else {
         s.spinAngle += this.spinDir * stepAngle;
       }
-      this.whipVel = 0;
-      s.whipAngle += (0 - s.whipAngle) * Math.min(1, dt * 12);
-    } else {
-      // Proper 90° Jackson Goldstone whip:
-      // - Zero cancellation from steering or tabletop decks (`totalFlight` sees the real landing!)
-      // - Kicks rear wheel out to ~94° (1.64 rad) with flat bike lay-over
-      // - Automatically tucks back inline in the final 0.19s before touchdown if still held, or
-      //   immediately when the rider releases lean!
-      const WHIP_MAX = 1.64;
-      const airRoom = smooth(0.01, 0.08, s.airTime) * smooth(0.28, 0.48, totalFlight);
-      const whipIn = clamp(input.lean, -1, 1);
-      const mustBringBack = s.airTime > 0.22 && airLeft < 0.23 && s.vy < -1.2;
-      if (Math.abs(whipIn) > 0.1 && !mustBringBack) {
-        const whipTarget = whipIn * WHIP_MAX * airRoom;
-        const counterSnap = whipIn * s.whipAngle < -0.08 ? 1.7 : 1.0;
-        this.whipVel += ((whipTarget - s.whipAngle) * 152 * counterSnap - this.whipVel * 14.8) * dt;
-      } else {
-        const urgency = mustBringBack ? 2.1 : s.vy < -0.8 && airLeft < 0.38 ? 1.55 : 1.15;
-        this.whipVel += (-s.whipAngle * 168 * urgency - this.whipVel * 18.0) * dt;
-      }
-      s.whipAngle = clamp(s.whipAngle + this.whipVel * dt, -1.72, 1.72);
-
-      if (!this.whipAwardedInAir && Math.abs(s.whipAngle) > 0.68 && s.airTime > 0.14 && totalFlight > 0.42) {
-        this.whipAwardedInAir = true;
-        this.cb.onTrick('WHIP', 300, '#38bdf8');
-      }
-      if (!this.fatWhipAwardedInAir && Math.abs(s.whipAngle) > 1.38 && s.airTime > 0.18 && totalFlight > 0.48) {
-        this.fatWhipAwardedInAir = true;
-        this.cb.onTrick('90° WHIP', 260, '#fbbf24');
-      }
+    }
+    // Whip (src/bike/whipStyle.ts): the bike's sideways swing has inertia. It is set up on the lip,
+    // built by the rider's legs through the first half of the flight, as far as this flight leaves
+    // time to bring back, and it comes back at the rate legs can pull it: holding the lean holds the
+    // bike out (and lands it sideways), letting go by the top of the arc brings it straight in time.
+    // The Easy rider starts pulling a held whip back by reflex just before touchdown; nobody else does.
+    const styleReflex = this.level === 'easy' ? 1 : 0;
+    const whipLean = this.spinDir !== 0 ? 0 : clamp(input.lean, -1, 1);
+    this.whipSetup = Style.whipSetupInAir(this.whipSetup, whipLean, styleT, dt);
+    {
+      const goal = Style.whipGoal(whipLean, this.whipSetup, totalFlight, styleT, airLeft, styleReflex);
+      const w = Style.stepWhip(s.whipAngle, this.whipVel, dt, goal, styleT, totalFlight, spec.agility);
+      s.whipAngle = w.value;
+      this.whipVel = w.vel;
+      if (Math.abs(s.whipAngle) > Math.abs(this.whipPeak)) this.whipPeak = s.whipAngle;
     }
 
-    const whipNorm = clamp(s.whipAngle / 1.58, -1.06, 1.06);
-    const rollTarget = this.spinDir !== 0 ? -s.leanAngle * 0.42 : -whipNorm * 1.05 - input.steer * 0.12;
-    s.roll += (rollTarget - s.roll) * Math.min(1, dt * 13.5);
+    // Yaw and roll go together: the bike lays over as it swings out, the lean leading a little.
+    const rollTarget = this.spinDir !== 0 ? -s.leanAngle * 0.42 : Style.whipRoll(s.whipAngle, whipLean) - input.steer * 0.12;
+    s.roll += (rollTarget - s.roll) * Math.min(1, dt * 10);
 
     // No-hander: let go of the bars for as long as you dare.
     const nhTarget = input.noHandHeld && above > 0.7 && s.airTime > 0.1 && !s.barspinActive ? 1 : 0;
@@ -993,14 +1373,15 @@ export class BikePhysics {
       s.barspinAngle = 0;
       this.barspinBuffer = 0;
     }
-    const ttTarget = input.tabletopHeld && above > 0.5 ? 1 : 0;
-    s.tabletopAmount += (ttTarget - s.tabletopAmount) * Math.min(1, dt * 9);
-    if (s.tabletopAmount > 0.7) {
-      this.tabletopTime += dt;
-      if (!this.tabletopAwarded && this.tabletopTime > 0.24) {
-        this.tabletopAwarded = true;
-        this.cb.onTrick('TABLETOP', 350, '#a3e635');
-      }
+    // Tabletop: laid flat and stood back up at the same human rate as a whip, with the same need
+    // for room. Like the whip it is scored by the landing (bankStyle). It cannot be started close
+    // to the ground, but one already laid over stays laid over while it is held, all the way down.
+    {
+      const ttHeld = input.tabletopHeld && (above > 0.5 || s.tabletopAmount > 0.08);
+      const tt = Style.stepTabletop(s.tabletopAmount, this.tabletopVel, dt, ttHeld, styleT, totalFlight, airLeft, styleReflex);
+      s.tabletopAmount = tt.value;
+      this.tabletopVel = tt.vel;
+      if (s.tabletopAmount > this.tabletopPeak) this.tabletopPeak = s.tabletopAmount;
     }
 
     if (this.hopLock > 0.12) return;
@@ -1120,24 +1501,38 @@ export class BikePhysics {
       s.spinAngle = 0;
       this.spinDir = 0;
       this.spinVel = 0;
+      // A whip or tabletop carries on if the bike lifts off again at once (timed from the first lift-off).
+      this.styleCarry += airTime;
+      this.styleBrush = 0.2;
       return;
     }
 
     // ---- how did that go? ---------------------------------------------------------------------
     const tune = this.tune;
     const rise = this.airMaxY - this.airStartY;
-    const braced = tune.landDropEase > 0 && !this.airFromHop ? 1 + tune.landDropEase * (1 - smooth(0.2, 0.6, rise)) : 1;
+    // (Only off an edge: a jump taken too slowly also barely rises, and casing it is not a drop.)
+    const braced = tune.landDropEase > 0 && !this.airFromHop && !this.airFromLip ? 1 + tune.landDropEase * (1 - smooth(0.2, 0.6, rise)) : 1;
     const hardLimit = (tune.landHardBase + stab * tune.landHardStab) * braced;
+    // `into` is what the slope did not take: next to nothing on a downslope that matches the flight
+    // path, the whole fall on a flat deck or run-out, more than that into a face. Too much ends the
+    // run. Short or long? Short of the landing, the ground ahead still falls away (the downslope
+    // the bike did not reach); long, it does not.
     if (into > hardLimit) {
-      this.triggerCrash(base > 0.5 ? 'Cased it' : 'Landed too flat');
+      const hA = world.sampleGround(s.x + fx * 2.5, s.z + fz * 2.5, s.y + 0.6).height;
+      const hB = world.sampleGround(s.x + fx * 5.5, s.z + fz * 5.5, s.y + 0.6).height;
+      const short = base > 0.3 || Math.atan2(hB - hA, 3) < base - 0.14;
+      this.triggerCrash(short ? 'Cased it' : 'Landed too flat');
       return;
     }
-    if (pitchErr < -(tune.landNoseDown + stab * 0.16) && into > 3) {
-      this.triggerCrash('Over the bars');
+    // Coming down on a face that rises ahead (the front of a landing, a step-up) is coming up short,
+    // however the bike then goes down: tell the rider it was too slow.
+    const onFace = base > 0.3;
+    if (pitchErr < -(tune.landNoseDown + stab * 0.16) && into > 2.6) {
+      this.triggerCrash(onFace ? 'Cased it' : 'Over the bars');
       return;
     }
-    if (pitchErr > tune.landNoseUp + stab * 0.16 && into > 3) {
-      this.triggerCrash('Looped out');
+    if (pitchErr > tune.landNoseUp + stab * 0.16 && into > 2.6) {
+      this.triggerCrash(onFace ? 'Cased it' : 'Looped out');
       return;
     }
     // A spin that is not finished lands as sideways as it still is.
@@ -1147,10 +1542,20 @@ export class BikePhysics {
     this.spinDir = 0;
     this.spinVel = 0;
     this.whipVel = 0;
-    const sideways = Math.abs(s.whipAngle) * 0.86 + spinLeft * 0.4 + Math.abs(this.slip) / Math.max(4, along) + s.tabletopAmount * 0.9;
-    if (sideways > tune.landSideways && into > 2.5) {
+    // A whip or tabletop not brought back by touchdown: how far off the line of travel the wheels
+    // still point, judged against the rider level's tolerance.
+    const sideways = Style.styleSideways(s.whipAngle, s.tabletopAmount) + spinLeft * 0.4 + Math.abs(this.slip) / Math.max(4, along);
+    // (It takes a real hit, real speed across the tyres or a bike still laid flat to throw the rider: a soft touch at walking pace does not.)
+    const across = Math.abs(along) * Math.sin(Math.min(Math.PI / 2, Math.abs(s.whipAngle)));
+    if (sideways > tune.landSideways && (into > 2.5 || across > 3.5 || s.tabletopAmount > 0.45)) {
       this.triggerCrash('Landed sideways');
       return;
+    }
+    // Short of a crash, wheels that land off line bite, scrub speed and kick the bike round.
+    if (Math.abs(s.whipAngle) > 0.2) {
+      const bite = Math.sin(Math.min(1.2, Math.abs(s.whipAngle)));
+      s.speed *= 1 - 0.3 * bite * bite;
+      this.yawRate += s.whipAngle * 0.6;
     }
     if (s.barspinActive || s.noHandAmount > 0.4) {
       this.triggerCrash('Hands not on the bars');
@@ -1159,15 +1564,20 @@ export class BikePhysics {
 
     const isDrop = dropH > 1.2 && this.airMaxY - this.airStartY < 0.45 && !this.airFromHop;
     const absErr = Math.abs(pitchErr);
-    // Harder rider levels: a landing close to the limit (flat ground past the downslope) is heavy and costs speed.
+    // What the landing cost. Matching the downslope is free: all of the bike's speed carries on
+    // down it. The harder the bike meets the ground, the more of its speed the hit takes (a cased
+    // jump, a landing gone long onto the flat), and near the limit it is heavy: a bigger share of
+    // speed gone and the bike knocked off line.
+    const soft = tune.landSoft * hardLimit;
+    if (into > soft) s.speed = Math.max(0, s.speed - tune.landScrub * (into - soft));
     const heavy = tune.landHeavyFrom < 1 ? clamp((into / hardLimit - tune.landHeavyFrom) / (1 - tune.landHeavyFrom), 0, 1) : 0;
     if (heavy > 0) s.speed *= 1 - tune.landHeavyLoss * heavy;
-    if (heavy > 0.3) {
-      this.yawRate += (Math.random() - 0.5) * 1.2 * heavy;
+    if (heavy > 0) {
+      // A landing that cost speed beyond the soft part (cased, or long to the flat) is not a clean
+      // one: it does not bank the combo. Near the limit it knocks the bike off line as well.
+      if (heavy > 0.3) this.yawRate += (Math.random() - 0.5) * 1.2 * heavy;
       this.cb.onLanding('sketchy', into, peak, airTime, isDrop, heavy);
-    } else if (absErr < 0.24 && sideways < 0.3 && into < hardLimit * Math.min(0.72, tune.landHeavyFrom)) {
-      // Carry speed out of a perfect landing.
-      s.speed += 0.9;
+    } else if (absErr < 0.24 && sideways < 0.3 && into <= soft) {
       this.cb.onLanding('stomped', into, peak, airTime, isDrop, heavy);
     } else if (absErr < 0.5 && sideways < 0.5) {
       this.cb.onLanding('clean', into, peak, airTime, isDrop, heavy);
@@ -1230,6 +1640,79 @@ export class BikePhysics {
     s.skidding = false;
     s.mudSplashIntensity = 0;
     s.balance = 0;
+  }
+
+  /**
+   * Whips and tabletops are judged by how far they went (the peak of this air) and only count when
+   * the bike was brought back and landed clean. Called just before the landing is reported, so the
+   * trick joins the combo that landing banks.
+   */
+  private bankStyle(quality: 'stomped' | 'clean' | 'sketchy'): void {
+    const peak = Math.abs(this.whipPeak);
+    const table = this.tabletopPeak;
+    this.whipPeak = 0;
+    this.tabletopPeak = 0;
+    if (quality === 'sketchy') return;
+    // (Judged at touchdown: the whip angle still left is how far the bike was brought back.)
+    const pts = Style.whipPoints(peak, this.state.whipAngle);
+    if (pts > 0) this.cb.onTrick('WHIP', pts, '#38bdf8');
+    if (pts > 0 && peak >= Style.WHIP_SCORE_BIG) this.cb.onTrick('90° WHIP', 300, '#fbbf24');
+    if (Style.tabletopScores(table, this.state.tabletopAmount)) this.cb.onTrick('TABLETOP', 350, '#a3e635');
+  }
+
+  /**
+   * Seconds until this flight touches down: the path ahead is followed to where it meets the
+   * ground, which is the landing the bike will really reach (not the table deck under the wheels,
+   * and not a guess that a landing lying close under the path would fool).
+   */
+  private timeToGround(world: WorldData): number {
+    const s = this.state;
+    const drag = airDragOf(this.spec);
+    const STEP = 0.05;
+    const FAR = 3.2;
+    const NEAR = 0.1; // a wheel reaches the ground a little before the point under the rider does
+    let x = s.x;
+    let y = s.y;
+    let z = s.z;
+    let vx = s.vx;
+    let vy = s.vy;
+    let vz = s.vz;
+    let gap = Math.max(NEAR + 0.01, y - s.groundHeightBelow);
+    for (let t = STEP; t < FAR; t += STEP) {
+      // The same integration as the flight itself, in coarser steps.
+      vy -= GRAVITY * STEP;
+      const k = 1 / (1 + drag * Math.hypot(vx, vy, vz) * STEP);
+      vx *= k;
+      vy *= k;
+      vz *= k;
+      x += vx * STEP;
+      y += vy * STEP;
+      z += vz * STEP;
+      const next = y - world.sampleGround(x, z, y + 0.5).height;
+      if (next <= NEAR) return t - STEP + (STEP * (gap - NEAR)) / Math.max(1e-6, gap - next);
+      gap = next;
+    }
+    return FAR;
+  }
+
+  /**
+   * Topped out on a face: if the bike flew on from here (wheels at full extension, the chassis's
+   * vertical speed, gravity), would the ground meet the leading wheel on it again within
+   * CATCH_HORIZON? A ramp that keeps rising ahead does; the top of a lip, a crest or an edge do not.
+   * (The leading wheel: the front with both wheels down or in a stoppie, the rear once the front has
+   * gone over the top of the lip.)
+   */
+  private rampCatches(world: WorldData, fwdX: number, fwdZ: number, halfWB: number): boolean {
+    const s = this.state;
+    const side = this.mode === 'rear' ? -1 : 1;
+    const off = side * Math.sin(s.pitch) * halfWB;
+    for (let t = 0.025; t <= CATCH_HORIZON + 1e-6; t += 0.025) {
+      const wheel = this.ext + off + s.vy * t - 0.5 * GRAVITY * t * t;
+      const x = s.x + s.vx * t + side * fwdX * halfWB;
+      const z = s.z + s.vz * t + side * fwdZ * halfWB;
+      if (world.sampleGround(x, z, wheel + 0.45).height >= wheel - 0.005) return true;
+    }
+    return false;
   }
 
   private awardSpin(): void {

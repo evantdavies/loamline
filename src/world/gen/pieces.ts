@@ -17,7 +17,10 @@
 import { LaneBuilder, Trail, TrailBuilder } from '../Trail';
 import type { SurfaceType } from '../../types';
 
-export type PieceKind = 'S' | 'L' | 'R' | 'O' | 'A' | 'G' | 'D' | 'K' | 'T' | 'M' | 'W' | 'B' | 'J' | 'P' | 'C';
+export type PieceKind = 'S' | 'L' | 'R' | 'O' | 'A' | 'G' | 'D' | 'K' | 'T' | 'M' | 'W' | 'B' | 'J' | 'P' | 'C' | 'H';
+
+/** Piece letters a version-1 id may use ('H', the chute, came with version 2). */
+export const V1_KINDS: readonly PieceKind[] = ['S', 'L', 'R', 'O', 'A', 'G', 'D', 'K', 'T', 'M', 'W', 'B', 'J', 'P', 'C'];
 
 export interface Piece {
   k: PieceKind;
@@ -66,9 +69,10 @@ export const PIECE_SPECS: Record<PieceKind, PieceSpec> = {
   S: {
     k: 'S',
     name: 'Straight',
-    help: 'Plain trail. Make it steeper to build speed for a jump.',
+    help: 'Plain trail. The hill makes the speed: steeper is faster, and under 7 % a rider slows down.',
     a: { label: 'Length', min: 1, max: 9, names: ['10 m', '14 m', '18 m', '22 m', '26 m', '30 m', '34 m', '38 m', '42 m'] },
-    b: { label: 'Slope', min: 0, max: 6, names: ['Flat', 'Gentle', 'Easy', 'Steady', 'Fast', 'Steep', 'Very steep'] },
+    // Version 2 grades (src/world/gen/compile2.ts). Version 1 trails used gentler ones.
+    b: { label: 'Slope', min: 0, max: 6, names: ['5 %', '7 %', '9 %', '11 %', '13 %', '16 %', '20 %'] },
   },
   L: { k: 'L', name: 'Left turn', help: 'A bermed corner to the left.', a: { label: 'Turn', min: 1, max: 4, names: ['Gentle', 'Medium', 'Sharp', 'Hairpin'] } },
   R: { k: 'R', name: 'Right turn', help: 'A bermed corner to the right.', a: { label: 'Turn', min: 1, max: 4, names: ['Gentle', 'Medium', 'Sharp', 'Hairpin'] } },
@@ -79,9 +83,9 @@ export const PIECE_SPECS: Record<PieceKind, PieceSpec> = {
     a: { label: 'Count', min: 2, max: 6, names: ['2', '3', '4', '5', '6'] },
     b: { label: 'Size', min: 1, max: 3, names: ['Small', 'Medium', 'Big'] },
   },
-  A: { k: 'A', name: 'Tabletop', help: 'A jump with a flat top: safe to roll, fun to send.', a: { label: 'Size', min: 1, max: 5, names: sizes5 }, jump: true },
-  G: { k: 'G', name: 'Gap jump', help: 'Take-off, open gap, landing. Needs speed.', a: { label: 'Size', min: 1, max: 5, names: sizes5 }, jump: true },
-  D: { k: 'D', name: 'Drop', help: 'The trail steps down a ledge.', a: { label: 'Height', min: 1, max: 5, names: ['0.9 m', '1.3 m', '1.8 m', '2.3 m', '3 m'] } },
+  A: { k: 'A', name: 'Tabletop', help: 'A jump with a flat top, built for the speed you arrive at: safe to roll, fun to send.', a: { label: 'Size', min: 1, max: 5, names: sizes5 }, jump: true },
+  G: { k: 'G', name: 'Gap jump', help: 'Take-off, open gap, landing, built for the speed you arrive at. A filled-in strip down one side rolls.', a: { label: 'Size', min: 1, max: 5, names: sizes5 }, jump: true },
+  D: { k: 'D', name: 'Drop', help: 'The trail steps down a ledge onto a matched landing.', a: { label: 'Height', min: 1, max: 5, names: ['0.5 m', '0.8 m', '1.1 m', '1.4 m', '1.7 m'] } },
   K: {
     k: 'K',
     name: 'Rock garden',
@@ -103,9 +107,9 @@ export const PIECE_SPECS: Record<PieceKind, PieceSpec> = {
     name: 'Bridge',
     help: 'A raised timber bridge.',
     a: { label: 'Length', min: 1, max: 3, names: ['Short', 'Medium', 'Long'] },
-    b: { label: 'End', min: 0, max: 1, names: ['Ramp down', 'Ride off'] },
+    b: { label: 'End', min: 0, max: 1, names: ['Ramp down', 'Drop off'] },
   },
-  J: { k: 'J', name: 'Kicker', help: 'A wooden kicker over a gap to a dirt landing.', a: { label: 'Size', min: 1, max: 3, names: ['S', 'M', 'L'] }, jump: true },
+  J: { k: 'J', name: 'Step-down', help: 'A jump whose landing sits lower than the take-off: rolls like a table, flies further.', a: { label: 'Size', min: 1, max: 3, names: ['S', 'M', 'L'] }, jump: true },
   P: {
     k: 'P',
     name: 'Split line',
@@ -114,9 +118,10 @@ export const PIECE_SPECS: Record<PieceKind, PieceSpec> = {
     b: { label: 'Easy lane', min: 0, max: 2, names: ['Plain', 'Rollers', 'Grass'] },
   },
   C: { k: 'C', name: 'Checkpoint', help: 'A timing gate. Rewinds never go back past one.' },
+  H: { k: 'H', name: 'Chute', help: 'A steep chute: brake before the top, let it run out at the bottom.', a: { label: 'Size', min: 1, max: 3, names: ['Short', 'Medium', 'Long'] } },
 };
 
-export const PIECE_ORDER: PieceKind[] = ['S', 'L', 'R', 'O', 'A', 'G', 'J', 'D', 'P', 'K', 'T', 'M', 'W', 'B', 'C'];
+export const PIECE_ORDER: PieceKind[] = ['S', 'L', 'R', 'O', 'A', 'G', 'J', 'D', 'H', 'P', 'K', 'T', 'M', 'W', 'B', 'C'];
 
 /** Number of parameter characters each piece letter takes in a packed id. */
 export function pieceArity(k: PieceKind): number {
@@ -165,6 +170,8 @@ export function defaultPiece(k: PieceKind): Piece {
       return { k, a: 1, b: 1 };
     case 'C':
       return { k, a: 0, b: 0 };
+    case 'H':
+      return { k, a: 1, b: 0 };
   }
 }
 
@@ -273,6 +280,8 @@ export function pieceLength(p: Piece): number {
       return SPLIT_ENTRY + SPLIT_HARD[p.a - 1].len + SPLIT_EXIT + SPLIT_RUNOUT;
     case 'C':
       return 0;
+    case 'H':
+      return 30; // version 2 only (never in a version-1 trail)
   }
 }
 

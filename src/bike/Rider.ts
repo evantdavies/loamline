@@ -165,6 +165,12 @@ export interface RideInput {
   style: number;
   /** 0..1 springing up off the pedals (hop release / take-off). */
   pop: number;
+  /**
+   * 0..1 whip / tabletop: the upper body is put back square to the direction of travel and level
+   * (shoulders and head looking down the trail) while the bike turns and lays over underneath, and
+   * the hips come off the bike's centre line toward its high side. Uses `tilt`.
+   */
+  square: number;
   /** Bike orientation relative to the yaw-only root (for keeping the head level). */
   tilt: THREE.Quaternion;
   /**
@@ -222,6 +228,7 @@ export function createRideInput(): RideInput {
     flipLook: 0,
     style: 0,
     pop: 0,
+    square: 0,
     tilt: new THREE.Quaternion(),
     gripAxisL: v3(),
     gripAxisR: v3(),
@@ -300,6 +307,14 @@ const _pelvisX = new THREE.Vector3();
 const _pelvisY = new THREE.Vector3();
 const _headUp = new THREE.Vector3();
 const _headFwd = new THREE.Vector3();
+const _squareX = new THREE.Vector3();
+const _unTilt = new THREE.Quaternion();
+/** Whip / tabletop: how far the torso, shoulders and hips are put back square to the trail, and how far the hips can leave the bike's centre line (m). */
+const SQUARE_TORSO = 0.78;
+const SQUARE_SHOULDERS = 0.88;
+const SQUARE_HIPS = 0.42;
+const SQUARE_HIP_SHIFT = 0.5;
+const SQUARE_HIP_SHIFT_MAX = 0.3;
 // Named scratch for the crash solve.
 const _body = new THREE.Quaternion();
 const _bodyX = new THREE.Vector3();
@@ -530,6 +545,15 @@ export class Rider {
     const style = clamp(inp.style, -1, 1);
     const styleA = Math.abs(style);
     const pop = clamp(inp.pop, 0, 1);
+    // 0..1 the bike pitched nose up (a steep lip face): pitchComp is half the nose-up pitch.
+    const noseUp = smoothstep(0.05, 0.2, inp.pitchComp);
+    // Whip / tabletop: the trail's frame seen from the bike (the bike turns and lays over; the
+    // shoulders do not).
+    const sq = clamp(inp.square || 0, 0, 1);
+    if (sq > 0.001) {
+      _unTilt.copy(inp.tilt).invert();
+      _squareX.set(1, 0, 0).applyQuaternion(_unTilt);
+    }
     // Helmet view only: keep most of the shoulder twist out of a whip / tabletop, so the
     // trailing arm is not swung across the lens. The chase view is untouched.
     const fp = this.firstPerson ? 1 : 0;
@@ -633,6 +657,14 @@ export class Rider {
         0.05 * wide -
         0.04 * ftk
     );
+    // Whip / tabletop: the body stays over the bike in the world rather than square to a bike that
+    // is laid over, so the hips come off its centre line toward the high side (as far as legs allow).
+    if (sq > 0.001) {
+      _a.subVectors(pel, inp.bb);
+      _b.copy(_a).applyQuaternion(_unTilt).sub(_a);
+      const len = _b.length();
+      if (len > 1e-4) pel.addScaledVector(_b, Math.min(sq * SQUARE_HIP_SHIFT, SQUARE_HIP_SHIFT_MAX / len));
+    }
     // Stay clear of the saddle and the rear tyre.
     {
       const overSaddle = smoothstep(inp.saddleRearZ - 0.1, inp.saddleRearZ + 0.02, pel.z);
@@ -651,6 +683,12 @@ export class Rider {
     const torsoLen = BODY.torso - 0.035 * c;
 
     const torsoDir = _torsoDir.set(0, Math.cos(tau), Math.sin(tau)).applyAxisAngle(Z, roll);
+    if (sq > 0.001) {
+      // The same forward lean, but measured from the trail's level instead of the bike's.
+      const lean0 = clamp(tau - inp.pitchComp, 0.05, 1.35);
+      _a.set(0, Math.cos(lean0), Math.sin(lean0)).applyQuaternion(_unTilt);
+      torsoDir.lerp(_a, sq * SQUARE_TORSO).normalize();
+    }
     const chest = j[J.chest];
     chest.copy(pel).addScaledVector(torsoDir, torsoLen);
 
@@ -665,9 +703,11 @@ export class Rider {
       torsoDir.subVectors(chest, pel).normalize();
       // Frames from the current guess
       chestX.set(Math.cos(twist), 0, -Math.sin(twist));
+      if (sq > 0.001) chestX.lerp(_squareX, sq * SQUARE_SHOULDERS);
       chestX.addScaledVector(torsoDir, -chestX.dot(torsoDir)).normalize();
       pelvisY.set(0, 1, 0).lerp(torsoDir, 0.5).normalize();
       pelvisX.set(Math.cos(twist * 0.35), 0, -Math.sin(twist * 0.35));
+      if (sq > 0.001) pelvisX.lerp(_squareX, sq * SQUARE_HIPS);
       pelvisX.addScaledVector(pelvisY, -pelvisX.dot(pelvisY)).normalize();
 
       // Legs
@@ -708,9 +748,11 @@ export class Rider {
     // ---- Final frames ---------------------------------------------------------------
     torsoDir.subVectors(chest, pel).normalize();
     chestX.set(Math.cos(twist), 0, -Math.sin(twist));
+    if (sq > 0.001) chestX.lerp(_squareX, sq * SQUARE_SHOULDERS);
     quatFromYX(q[F.chest], torsoDir, chestX);
     pelvisY.set(0, 1, 0).lerp(torsoDir, 0.5).normalize();
     pelvisX.set(Math.cos(twist * 0.35), 0, -Math.sin(twist * 0.35));
+    if (sq > 0.001) pelvisX.lerp(_squareX, sq * SQUARE_HIPS);
     quatFromYX(q[F.pelvis], pelvisY, pelvisX);
     chestX.set(1, 0, 0).applyQuaternion(q[F.chest]);
     const chestZ = _chestZ.set(0, 0, 1).applyQuaternion(q[F.chest]);
@@ -757,11 +799,14 @@ export class Rider {
         quatFromYX(_q1, _a, _c.copy(Y).multiplyScalar(side).addScaledVector(chestZ, -0.2));
         hq.slerp(_q1, wide);
       }
+      // (Nose up on a steep lip the bars come back toward the chest and the bent outside arm
+      // would flare out level with the shoulder: its elbow is kept lower and further back there.)
+      const outsideLift = outside * (0.18 - 0.4 * noseUp);
       _pole
         .copy(chestX)
-        .multiplyScalar(side * (0.8 + 0.14 * c + 0.2 * fwd - 0.45 * inside))
-        .addScaledVector(chestZ, -0.6 + 0.2 * fwd - 0.2 * inside)
-        .addScaledVector(Y, -0.5 - 0.22 * c + 0.18 * outside - 0.6 * inside + 0.25 * fwd);
+        .multiplyScalar(side * (0.8 + 0.14 * c + 0.2 * fwd - 0.45 * inside - 0.25 * noseUp * outside))
+        .addScaledVector(chestZ, -0.6 + 0.2 * fwd - 0.2 * inside - 0.2 * noseUp * outside)
+        .addScaledVector(Y, -0.5 - 0.22 * c + outsideLift - 0.6 * inside + 0.25 * fwd);
       if (wide > 0.001) _pole.lerp(_c.set(0, -1, 0).addScaledVector(chestZ, -0.5), wide);
       // Helmet view: with the bike laid over, hang the elbows towards the real ground so
       // a forearm runs down out of the frame instead of up across a top corner.

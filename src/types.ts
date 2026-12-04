@@ -59,8 +59,13 @@ export interface BikeSpec {
   wheelbase: number;
   forkTravel: number;
   shockTravel: number;
+  /** Speed (m/s) the bike coasts up to on a smooth 15 % dirt straight: sets its air drag. Nothing pedals to it. */
   maxSpeed: number;
+  /** Acceleration (m/s^2) from a standstill with the pedals. */
   pedalPower: number;
+  /** Speed (m/s) at which pedalling has faded to nothing (the rider spins out). Default 8.6. */
+  spinOut?: number;
+  /** Most the brakes can slow the bike (m/s^2) at full lever, before the tyres or the rider's balance give out. */
   brakePower: number;
   hopPower: number;
   agility: number;
@@ -274,6 +279,8 @@ export interface BikePhysicsState {
   trailS: number;           // distance along the trail (-1 = far off course)
   onTrail: boolean;
   sliding: number;          // 0..1 tyre slide amount (cornering past the grip limit / skidding)
+  /** 0..1: how rough the ground under the wheels is right now (rocks, roots, braking bumps). */
+  rough?: number;
 }
 
 export interface TrickPopup {
@@ -395,6 +402,10 @@ export interface PlayerProfile {
   levelRecords?: import('./data/levelRecords').LevelRecords;
   /** The "Too easy? Try Normal" line has been offered on a results screen. */
   levelNudged?: boolean;
+  /** Saved-data epoch (src/data/migration.ts); absent = saved before the realism overhaul. */
+  dataEpoch?: number;
+  /** The "trails rebuilt, times reset" notice is still to be shown in the menu. */
+  rebuildNotice?: boolean;
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

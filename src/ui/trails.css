@@ -70,6 +70,14 @@
   overflow: hidden;
 }
 
+/* A trail made before the realism overhaul (gen:1): one line in amber. */
+.tg-old {
+  margin: 4px 0 0;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: #fbbf24;
+}
+
 .tg-veil-card .tg-desc {
   -webkit-line-clamp: 6;
 }

@@ -9,6 +9,16 @@ export const SHOULDER = 3.6;
 /** How far the high-detail trail mesh reaches beyond the trail edge. */
 export const RIBBON_EXT = 4.8;
 
+/** Options for hillside terrain (`ZoneDesign.hill`). All optional: `true` takes the defaults. */
+export interface HillOpts {
+  /** Height of the spurs and gullies that run down the hill beside the trail, metres (default 7). */
+  relief?: number;
+  /** Rock outcrops beside the trail: 0 none, 1 the default amount. */
+  crags?: number;
+  /** How far below the lowest point of the trail the valley floor lies, metres (default 26). */
+  valley?: number;
+}
+
 export interface TerrainSample {
   height: number;
   surface: SurfaceType;
@@ -32,6 +42,11 @@ export interface Terrain {
   naturalHeight: (x: number, z: number) => number;
   slopeAt: (x: number, z: number) => number;
   colorAt: (x: number, z: number, h: number, slope: number, out: THREE.Color) => void;
+  /**
+   * Height of the snow line actually used (the theme's, or on a hillside at least 30 m above the top
+   * of the trail, so a tall hill keeps its theme's look). Undefined when the theme has no snow.
+   */
+  snowLine?: number;
 }
 
 const tmpA = new THREE.Color();
@@ -45,9 +60,28 @@ function pick(colors: number[], t: number, out: THREE.Color): THREE.Color {
   return out.copy(tmpA).lerp(tmpB, f - i);
 }
 
-export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terrain {
+/**
+ * `hill` (off by default, so trails built before it look exactly as they did) makes the ground a
+ * hillside instead of a ribbon of land that follows the trail:
+ *
+ *  - one fall line for the whole trail (the plane that best fits it, as steep as the trail really
+ *    is), so a traverse is benched into a side slope with a bank above and a fall-away below, and
+ *    a pitch down the fall line has the hill dropping away in front of it;
+ *  - the trail only pulls the ground to itself nearby; a trail that leaves the plane (a chute, a
+ *    flat bench) reads as a gully or a shelf in the hillside;
+ *  - spurs and gullies running down the hill, and rock outcrops, beside the trail but never on it;
+ *  - a valley floor below the finish and the hill carrying on up above the start.
+ */
+export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill: boolean | HillOpts = false): Terrain {
   const pts = trail.pts;
   const tp = theme.terrain;
+  const hillOn = !!hill;
+  const ho: HillOpts = typeof hill === 'object' ? hill : {};
+  // A theme's snow line is an absolute height set for trails that start low. A hillside trail can
+  // start well above it: keep the snow above the top of the trail, on the peaks behind.
+  let topY = -Infinity;
+  for (const p of pts) topY = Math.max(topY, p.y);
+  const snowLine = tp.snowLine === undefined ? undefined : hillOn ? Math.max(tp.snowLine, topY + 30) : tp.snowLine;
 
   // ---- bounds ---------------------------------------------------------------------------
   let minX = Infinity;
@@ -96,12 +130,91 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
   }
   const det = sxx * szz - sxz * sxz || 1;
   // Clamp the fitted gradient so short / odd layouts never produce absurd far terrain.
-  const gx = clamp((sxy * szz - szy * sxz) / det, -0.22, 0.22);
-  const gz = clamp((szy * sxx - sxy * sxz) / det, -0.22, 0.22);
+  const gLim = hillOn ? 0.8 : 0.22;
+  const gx = clamp((sxy * szz - szy * sxz) / det, -gLim, gLim);
+  const gz = clamp((szy * sxx - sxy * sxz) / det, -gLim, gLim);
   const planeH = (x: number, z: number): number => my + gx * (x - mx) + gz * (z - mz);
+
+  // ---- hillside ---------------------------------------------------------------------------
+  let yLo = Infinity;
+  let yHi = -Infinity;
+  for (const p of pts) {
+    if (p.y < yLo) yLo = p.y;
+    if (p.y > yHi) yHi = p.y;
+  }
+  const slopeMag = Math.hypot(gx, gz) || 1e-6;
+  // Unit vector down the fall line, and the coordinate across it.
+  const fx = -gx / slopeMag;
+  const fz = -gz / slopeMag;
+  const floorY = yLo - (ho.valley ?? 26);
+  const ceilY = yHi + 70;
+  /** The hill: the fitted plane, easing into a valley floor below the trail and a shoulder above it. */
+  const hillH = (x: number, z: number): number => {
+    let h = planeH(x, z);
+    if (h < floorY + 40) h = floorY + 10 * Math.log(1 + Math.exp((h - floorY) / 10));
+    if (h > ceilY - 60) h = ceilY - 15 * Math.log(1 + Math.exp((ceilY - h) / 15));
+    return h;
+  };
+  // How far each trail point sits above the hill, and the hill's slope across the trail there.
+  const resid = hillOn ? pts.map((p) => p.y - hillH(p.x, p.z)) : [];
+  const crossSlope = hillOn ? pts.map((p) => gx * p.rx + gz * p.rz) : [];
+  const relief = ho.relief ?? 7;
+  const crags = ho.crags ?? 1;
+  const hillNatural = (x: number, z: number): number => {
+    let wSum = 0;
+    let vSum = 0;
+    let dMin = Infinity;
+    trail.forEachNear(x, z, 90, (i) => {
+      if (i % 3 !== 0 && i !== pts.length - 1) return;
+      const p = pts[i];
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 8100) return;
+      const d = Math.sqrt(d2);
+      if (d < dMin) dMin = d;
+      const w = 1 / ((d2 + 4) * (d2 + 4));
+      const lat = dx * p.rx + dz * p.rz;
+      // The tread and its verge are cut level: the hill's cross slope only starts beyond them.
+      const band = p.halfW + 1.2;
+      const tilt = p.sideSlope * Math.sign(lat) * Math.max(0, Math.min(55, Math.abs(lat)) - p.halfW - 1.5);
+      vSum += w * (resid[i] - crossSlope[i] * clamp(lat, -band, band) + tilt);
+      wSum += w;
+    });
+    const d = wSum > 0 ? dMin : 95;
+    let h = hillH(x, z);
+    if (wSum > 0) h += (vSum / wSum) * (1 - smoothstep(42, 90, d));
+
+    // Rolling ground and broken detail, fading out next to the trail.
+    h += fbm(x + seed, z - seed, tp.noiseScale, 4) * tp.noiseAmp * smoothstep(3, 32, d);
+    h += fbm(x - seed * 2, z + seed, tp.noiseScale * 0.22, 3) * tp.detailAmp * smoothstep(1.5, 14, d);
+
+    // Spurs and gullies: ridges that run down the fall line, wandering a little.
+    const across = (x - mx) * -fz + (z - mz) * fx;
+    const along = (x - mx) * fx + (z - mz) * fz;
+    const wander = fbm(x * 0.6 + seed * 3, z * 0.6 - seed, 190, 2) * 46;
+    const n = valueNoise((across + wander) / 88 + seed * 0.37, along / 520 + 3.3);
+    const spur = 1 - Math.abs(n * 2 - 1); // 0 in a gully, 1 on a crest
+    h += (spur - 0.5) * 2 * relief * smoothstep(9, 48, d);
+
+    // Rock outcrops: short steep steps that break out of the slope.
+    if (crags > 0) {
+      const c = ridged(x * 1.1 + seed * 7, z * 1.1 - seed * 2, 64, 3);
+      const size = 0.5 + hash2(Math.floor(x / 40) + seed, Math.floor(z / 40));
+      h += smoothstep(0.6, 0.7, c) * 4.2 * size * crags * smoothstep(7, 24, d);
+    }
+
+    // The theme's valley walls / drop-offs, much reduced: the hill is the big shape now.
+    if (tp.wallAmp !== 0) {
+      const wall = smoothstep(tp.wallStart, tp.wallEnd, d);
+      h += tp.wallAmp * 0.3 * wall * wall * (0.55 + 0.75 * ridged(x * 0.9 + seed, z * 0.9, 160, 4));
+    }
+    return h;
+  };
 
   // ---- natural hillside: follows the trail nearby, becomes mountains / drop-offs far away ---
   const natural = (x: number, z: number): number => {
+    if (hillOn) return hillNatural(x, z);
     let wSum = 0;
     let hSum = 0;
     let dMin = Infinity;
@@ -352,11 +465,11 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
     }
 
     // Snow above the snow line, clinging to flatter ground; lingering patches in hollows below it.
-    if (tp.snowLine !== undefined) {
+    if (snowLine !== undefined) {
       const sn = fbm(x, z, 30, 2);
-      let s = smoothstep(tp.snowLine - 6, tp.snowLine + 10, h + sn * 7) * (1 - smoothstep(0.55, 0.95, slope));
+      let s = smoothstep(snowLine - 6, snowLine + 10, h + sn * 7) * (1 - smoothstep(0.55, 0.95, slope));
       const drift =
-        smoothstep(tp.snowLine - 30, tp.snowLine - 4, h + sn * 6) *
+        smoothstep(snowLine - 30, snowLine - 4, h + sn * 6) *
         smoothstep(0.56, 0.7, fbm(x + 71, z - 33, 19, 2) * 0.5 + 0.5 + hollow * 0.2) *
         (1 - smoothstep(0.4, 0.75, slope));
       s = Math.max(s, drift * 0.9);
@@ -441,7 +554,7 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number): Terr
   // ---- far terrain: coarse mountains out to the horizon ------------------------------------------
   const farMesh = buildFarTerrain(theme, seed, { minX, maxX, minZ, maxZ }, natural, colorAt);
 
-  return { mesh, ribbon, farMesh, bounds: { minX, maxX, minZ, maxZ }, sample, heightAt, naturalHeight, slopeAt, colorAt };
+  return { mesh, ribbon, farMesh, bounds: { minX, maxX, minZ, maxZ }, sample, heightAt, naturalHeight, slopeAt, colorAt, snowLine };
 }
 
 interface RibbonRow {

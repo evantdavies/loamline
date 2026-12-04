@@ -408,9 +408,9 @@ async function runPath(browser, mode) {
     st = await navState(page);
     check('focus survives the trail card re-render', /data-tg-val=l/.test(st.currentKey), st.current);
   }
-  const rid = await page.evaluate(() => document.querySelector('[data-tg-ride^="gen:1.s"]')?.getAttribute('data-tg-ride'));
-  if (await press(page, drv, '[data-tg-ride^="gen:1.s"]', 'Random trail Ride')) {
-    await waitFor(page, () => window.loamline.mode === 'riding' && String(window.loamline.currentZoneId).startsWith('gen:1.s') && !document.querySelector('.load-veil'), null, 120000).catch(() => {});
+  const rid = await page.evaluate(() => document.querySelector('[data-tg-ride^="gen:2.s"]')?.getAttribute('data-tg-ride'));
+  if (await press(page, drv, '[data-tg-ride^="gen:2.s"]', 'Random trail Ride')) {
+    await waitFor(page, () => window.loamline.mode === 'riding' && String(window.loamline.currentZoneId).startsWith('gen:2.s') && !document.querySelector('.load-veil'), null, 120000).catch(() => {});
     const z = await page.evaluate(() => window.loamline.currentZoneId);
     check('riding the random trail', z === rid && /\.l|l[0-9a-z]*$/i.test(String(z)) !== null, `${z}`);
   }

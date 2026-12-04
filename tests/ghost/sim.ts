@@ -1,6 +1,8 @@
-// Rides a real trail with the same autopilot as GameEngine.debugSim (real world, real physics) and
-// records frames like ReplayRecorder does (20 Hz), so codec tests run on genuine trajectories.
+// Rides a real trail with the same autopilot as GameEngine.debugSim (src/engine/Autopilot.ts: the
+// reference rider's line and `judged` speed policy; real world, real physics) and records frames like
+// ReplayRecorder does (20 Hz), so codec tests run on genuine trajectories.
 import { BIKES, getEffectiveBikeSpec } from '../../src/data/bikes';
+import { Autopilot } from '../../src/engine/Autopilot';
 import { BikePhysics } from '../../src/physics/BikePhysics';
 import type { InputState, ReplayFrame, ZoneId } from '../../src/types';
 import { buildWorld } from '../../src/world/WorldBuilder';
@@ -10,12 +12,6 @@ const blank: InputState = {
   pumpHeld: false, barspinPressed: false, tabletopHeld: false, noHandHeld: false, cameraTogglePressed: false,
   checkpointPressed: false, restartPressed: false, setMarkerPressed: false, gotoMarkerPressed: false,
   pausePressed: false, usingGamepad: false, tiltAngleDeg: 0,
-};
-
-const wrapPi = (a: number): number => {
-  while (a > Math.PI) a -= 2 * Math.PI;
-  while (a < -Math.PI) a += 2 * Math.PI;
-  return a;
 };
 
 export interface SimRun {
@@ -44,33 +40,15 @@ export function rideTrail(zoneId: ZoneId, cap = 12, maxSeconds = 240): SimRun {
   let t = 0;
   let started = false;
   let acc = 0;
-  let hop = 0;
+  const pilot = new Autopilot();
   let lastSafe = 3;
   let crashTimer = 0;
   for (let i = 0; i < maxSeconds * 60; i++) {
     const s = p.state;
-    const o: InputState = { ...blank };
-    const sAhead = Math.max(0, s.trailS) + 6 + Math.abs(s.speed) * 0.55;
-    // Same aim as GameEngine.debugSim: the safe lane where the trail splits.
-    const tr = w.trail as unknown as { laneAim?: (s: number, pref: string, look: number) => number };
-    const lat = typeof tr.laneAim === 'function' ? tr.laneAim(sAhead, 'safe', sAhead - s.trailS) : 0;
-    const look = w.trail.poseAt(sAhead, lat);
-    const err = wrapPi(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw);
-    o.steer = Math.max(-1, Math.min(1, err * 2.6));
-    o.lean = s.grounded && Math.abs(o.steer) > 0.35 ? o.steer : 0;
-    o.throttle = s.speed < cap ? 1 : 0;
-    for (const lg of w.hopLogs) {
-      const tHit = (lg.s - s.trailS) / Math.max(1, s.speed);
-      if (tHit > 0.22 && tHit < 0.75) {
-        hop = Math.min(1, hop + 2.6 / 60);
-        o.hopHeld = true;
-        o.hopCharge = hop;
-      } else if (tHit <= 0.22 && tHit > 0.08 && hop > 0) {
-        o.hopJustReleased = true;
-        o.hopCharge = hop;
-        hop = 0;
-      }
-    }
+    // Same autopilot as GameEngine.debugSim, on the safe lane where the trail splits; `cap` is the
+    // speed it pedals up to (the hill does the rest).
+    const a = pilot.step(w, s, spec, 'easy', dt, { pedalTo: cap, lane: 'safe' });
+    const o: InputState = { ...blank, steer: a.steer, lean: a.lean, throttle: a.throttle, brake: a.brake, hopHeld: a.hopHeld, hopJustReleased: a.hopJustReleased, hopCharge: a.hopCharge };
     p.step(dt, o, w);
     if (crashed) {
       crashTimer += dt;

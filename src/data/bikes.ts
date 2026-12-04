@@ -1,5 +1,14 @@
 import { BikeSpec, BikeUpgrades, LiveryConfig } from '../types';
 
+/**
+ * The bikes, in physical terms (see the speed model at the top of src/physics/BikePhysics.ts):
+ *   maxSpeed    m/s the bike coasts up to on a smooth 15 % dirt straight (sets its air drag). Speed
+ *               comes from the hill: nothing pedals to this.
+ *   pedalPower  m/s^2 off the line. spinOut: m/s where pedalling has faded to nothing.
+ *   brakePower  m/s^2 at full lever on perfect ground; tyres and balance usually give out first.
+ *   grip        tyre grip (friction on dirt is 0.71 * grip^0.6: 0.75 for the hardtail, 0.88 for the downhill bike).
+ *   stability   how calm the bike stays when it is rough, steep or landing hard.
+ */
 export const BIKES: BikeSpec[] = [
   {
     id: 'camber_ht',
@@ -13,9 +22,10 @@ export const BIKES: BikeSpec[] = [
     wheelbase: 1.19,
     forkTravel: 0.13,
     shockTravel: 0,
-    maxSpeed: 13.4,
-    pedalPower: 8.6,
-    brakePower: 16.5,
+    maxSpeed: 14.3,
+    pedalPower: 3.5,
+    spinOut: 8.6,
+    brakePower: 8.6,
     hopPower: 8.2,
     agility: 1.18,
     grip: 1.1,
@@ -40,9 +50,10 @@ export const BIKES: BikeSpec[] = [
     wheelbase: 1.23,
     forkTravel: 0.15,
     shockTravel: 0.14,
-    maxSpeed: 13.9,
-    pedalPower: 8.6,
-    brakePower: 17.2,
+    maxSpeed: 14.6,
+    pedalPower: 3.3,
+    spinOut: 8.6,
+    brakePower: 9.0,
     hopPower: 7.9,
     agility: 1.16,
     grip: 1.22,
@@ -67,9 +78,10 @@ export const BIKES: BikeSpec[] = [
     wheelbase: 1.08,
     forkTravel: 0.1,
     shockTravel: 0,
-    maxSpeed: 13.2,
-    pedalPower: 9.2,
-    brakePower: 16.8,
+    maxSpeed: 13.9,
+    pedalPower: 3.8,
+    spinOut: 7.6,
+    brakePower: 8.2,
     hopPower: 9.4,
     agility: 1.42,
     grip: 1.08,
@@ -94,9 +106,10 @@ export const BIKES: BikeSpec[] = [
     wheelbase: 1.27,
     forkTravel: 0.17,
     shockTravel: 0.17,
-    maxSpeed: 14.8,
-    pedalPower: 9.0,
-    brakePower: 18.4,
+    maxSpeed: 15.2,
+    pedalPower: 3.1,
+    spinOut: 8.8,
+    brakePower: 9.6,
     hopPower: 7.8,
     agility: 1.1,
     grip: 1.32,
@@ -121,9 +134,10 @@ export const BIKES: BikeSpec[] = [
     wheelbase: 1.3,
     forkTravel: 0.2,
     shockTravel: 0.2,
-    maxSpeed: 16.2,
-    pedalPower: 9.4,
-    brakePower: 19.5,
+    maxSpeed: 16.0,
+    pedalPower: 2.9,
+    spinOut: 9.0,
+    brakePower: 10.2,
     hopPower: 7.6,
     agility: 1.04,
     grip: 1.42,
@@ -166,7 +180,8 @@ export function getEffectiveBikeSpec(spec: BikeSpec, upgrades: BikeUpgrades): Bi
     ...spec,
     forkTravel: spec.forkTravel * (1 + (upgrades.fork - 1) * 0.08),
     shockTravel: spec.fullSuspension ? spec.shockTravel * (1 + (upgrades.shock - 1) * 0.08) : 0,
-    maxSpeed: spec.maxSpeed * (1 + (upgrades.tires - 1) * 0.045 + (upgrades.shock - 1) * 0.02),
+    // Faster-rolling tyres and a calmer rear end: a little more rolling speed, not a different bike.
+    maxSpeed: spec.maxSpeed * (1 + (upgrades.tires - 1) * 0.02 + (upgrades.shock - 1) * 0.01),
     pedalPower: spec.pedalPower * (1 + (upgrades.tires - 1) * 0.06),
     brakePower: spec.brakePower * brakeMult,
     hopPower: spec.hopPower * (1 + (upgrades.fork - 1) * 0.065),

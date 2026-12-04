@@ -1,4 +1,5 @@
-import type { FeatureKind, LaneSide, Trail, TrailSplit } from './Trail';
+import type { FeatureKind, FeatureStyle, LaneSide, Trail, TrailFeature, TrailSplit } from './Trail';
+import { cornerHoldSpeed } from './TrailDesign';
 
 /**
  * Coaching lines for split lines. `GameEngine.computeHint` asks this first: before a split it names
@@ -18,7 +19,39 @@ const FEATURE_HINT: Record<FeatureKind, string> = {
   rocks: 'Rock garden — stay loose and off the brakes',
   roots: 'Roots — light on the bars, no sudden steering',
   mound: '',
+  chute: 'Chute — brake before it, hips back, then let it run. No grabbing brakes on the face',
+  slab: 'Rock roll — slow in, hips back, off the brakes for the compression at the bottom',
+  camber: 'Off-camber — stay high, look ahead, no braking or hard steering',
 };
+
+/** Wording for the speed-designed pieces, which say more than their kind does. */
+const STYLE_HINT: Partial<Record<FeatureStyle, string>> = {
+  tabletop: 'Tabletop — roll in off the brakes and land on the far slope. Too slow just rolls over the deck',
+  rhythm: 'Rhythm section — one speed all the way through: off the brakes, land each back side',
+  stepdown: 'Step-down — the landing is below you. Stay level, keep your speed, no brakes',
+  stepup: 'Step-up — carry speed in, it lands high and soft',
+  hip: 'Hip — the landing swings away. Look where it goes and lean the bike that way in the air',
+  gap: 'Gap jump — commit. Too slow and you will come up short',
+  drop: 'Drop — roll off level at a steady speed, the landing is matched to it',
+  pump: 'Rollers — hold <kbd>SHIFT</kbd> down the back of each one to pump for free speed',
+  garden: 'Rock garden — the straight line is fast and rough, the smooth line weaves. Stay loose',
+  lattice: 'Root lattice — light on the bars, cross them square, no brakes on the roots',
+};
+
+/**
+ * Coaching line for one feature. Empty for the older pieces (the engine words those itself); for a
+ * speed-designed piece it adds whether the rider is under or over the speed it was built for.
+ */
+export function featureHint(f: TrailFeature, speed: number, distance: number): string {
+  if (!f.style) return '';
+  const text = STYLE_HINT[f.style] ?? FEATURE_HINT[f.kind];
+  if (!text || !f.speedWindow || distance < 0) return text ?? '';
+  const [lo, hi] = f.speedWindow;
+  const jump = f.lipAt !== undefined;
+  if (speed > hi + 0.5) return jump ? `${text} · <b>too fast</b>: brake now or you will fly past the landing` : `${text} · <b>too fast</b>: brake now`;
+  if (jump && f.style !== 'drop' && speed < lo - 1.5 && distance < 25) return `${text} · slow: roll it, do not try to clear it`;
+  return text;
+}
 
 const HARD_MARK = '<b>◆</b>';
 const SAFE_MARK = '<b>■</b>';
@@ -68,7 +101,7 @@ export function laneHint(trail: Trail, r: Rider, ahead: number): string | null {
       const d = f.s0 - r.trailS;
       if (d < -f.len || d > ahead) continue;
       if (d < -2 && f.kind !== 'rollers' && f.kind !== 'mud' && f.kind !== 'rocks' && f.kind !== 'roots') continue;
-      const text = FEATURE_HINT[f.kind];
+      const text = featureHint(f, r.speed, d) || FEATURE_HINT[f.kind];
       if (text) return `${laneName(sp, lane)} · ${text}`;
     }
     for (const m of trail.markers) {
@@ -85,6 +118,35 @@ export function laneHint(trail: Trail, r: Rider, ahead: number): string | null {
         : `${laneName(sp, lane)} · The safe way round — keep your speed up`;
     }
     return null;
+  }
+  return null;
+}
+
+/**
+ * Coaching line for the main line (outside splits): the next speed-designed piece ahead (with a
+ * too-fast warning when the rider is over its window), or a flat corner / switchback that needs
+ * braking first. Null when neither is near, so the engine's own hints run (older pieces, berms).
+ */
+export function trailHint(trail: Trail, r: Rider, ahead: number): string | null {
+  if (r.trailS < 0) return null;
+  for (const f of trail.feats) {
+    if (f.lane !== undefined || !f.style) continue;
+    const d = f.s0 - r.trailS;
+    if (d < -f.len || d > ahead) continue;
+    // Once on a jump or a rhythm section, let it go: the air hints take over.
+    if (d < -2 && f.lipAt !== undefined) continue;
+    const text = featureHint(f, r.speed, d);
+    if (text) return text;
+  }
+  for (const c of trail.corners) {
+    if (c.kind === 'berm') continue;
+    const d = c.s0 - r.trailS;
+    if (d < -4 || d > ahead) continue;
+    // Corners nobody laid on purpose (a sweeper on an older trail) only when they really are a limit.
+    if (c.designSpeed === undefined && r.speed < cornerHoldSpeed(c.radius, (c.bank * Math.PI) / 180, 0.5) - 0.5) continue;
+    const tight = c.kind === 'switchback' ? 'Switchback' : 'Flat corner';
+    const over = c.designSpeed !== undefined && r.speed > c.designSpeed + 1.5;
+    return `${tight} — no banking: brake before it, not in it, then look through the turn${over ? ' · <b>too fast</b>' : ''}`;
   }
   return null;
 }

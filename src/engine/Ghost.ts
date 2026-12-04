@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BikeModel } from '../bike/BikeModel';
+import { whipFromAirRoll } from '../bike/whipStyle';
 import { freeRivalSpace } from '../share/rivals';
 import { isSampleArray, resampleFrames, STRIDE } from '../share/frames';
 import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig, ReplayFrame, ZoneId } from '../types';
@@ -455,6 +456,8 @@ export class Ghost {
     s.weightShift = flags & 2 ? -1 : flags & 4 ? 1 : 0;
     s.crashed = false;
     s.airTime = s.grounded ? 0 : 0.5;
+    // Ghost frames carry roll but no whip angle: in the air the two go together, so the whip is read back from the roll (eased).
+    s.whipAngle += ((s.grounded ? 0 : whipFromAirRoll(s.roll)) - s.whipAngle) * Math.min(1, dt * 8);
     const speed = Math.hypot(s.x - this.prevX, s.z - this.prevZ) / Math.max(dt, 1e-3);
     this.prevX = s.x;
     this.prevZ = s.z;

@@ -182,16 +182,16 @@ const TEXT: StationText[] = [
   {
     id: 'whip',
     name: 'Whip',
-    purpose: 'Throw the back of the bike sideways in the air, then bring it straight for the landing.',
+    purpose: 'Swing the back of the bike out in the air, then bring it back straight for the landing.',
     controls: {
-      keyboard: `In the air hold ${k('←')} or ${k('→')}, release before you land`,
-      gamepad: `In the air push ${k('R-stick ◄')} or ${k('►')}, release before you land`,
-      touch: `In the air push the ${k('STICK')} left or right, release before you land`,
+      keyboard: `Lean ${k('←')} or ${k('→')} as you leave the lip, let go at the top of the jump`,
+      gamepad: `Push ${k('R-stick ◄')} or ${k('►')} as you leave the lip, let go at the top`,
+      touch: `Push the ${k('STICK')} left or right as you leave the lip, let go at the top`,
     },
     tip: {
-      keyboard: `Press ${k('→')} the moment you leave the lip and let go as soon as you see WHIP. Early is better than late.`,
-      gamepad: `Push the right stick sideways the moment you leave the lip and let go as soon as you see WHIP.`,
-      touch: `Push the stick sideways the moment you leave the lip and let go as soon as you see WHIP.`,
+      keyboard: `Start leaning with ${k('→')} on the last of the lip. The bike swings out through the first half of the air; let go at the top and it comes back straight before you land. WHIP shows once you land.`,
+      gamepad: `Push the right stick sideways on the last of the lip. The bike swings out through the first half of the air; let go at the top and it comes back before you land. WHIP shows once you land.`,
+      touch: `Push the stick sideways on the last of the lip. The bike swings out through the first half of the air; let go at the top and it comes back before you land. WHIP shows once you land.`,
     },
     goal: { kind: 'trick', names: ['WHIP', '90° WHIP'] },
     reward: 40,
@@ -199,16 +199,16 @@ const TEXT: StationText[] = [
   {
     id: 'tabletop',
     name: 'Tabletop',
-    purpose: 'Lay the bike flat in the air. Let go in time and it straightens for the landing.',
+    purpose: 'Lay the bike flat in the air, then stand it back up for the landing.',
     controls: {
-      keyboard: `In the air hold ${k('G')}, release before you land`,
-      gamepad: `In the air hold ${k('B')}, release before you land`,
-      touch: `In the air hold ${k('TABLE')}, release before you land`,
+      keyboard: `Hold ${k('G')} from the lip to the top of the jump, then let go`,
+      gamepad: `Hold ${k('B')} from the lip to the top of the jump, then let go`,
+      touch: `Hold ${k('TABLE')} from the lip to the top of the jump, then let go`,
     },
     tip: {
-      keyboard: `Press ${k('G')} right after the lip, hold it until you see TABLETOP, then let go.`,
-      gamepad: `Press ${k('B')} right after the lip, hold it until you see TABLETOP, then let go.`,
-      touch: `Press ${k('TABLE')} right after the lip, hold it until you see TABLETOP, then let go.`,
+      keyboard: `Press ${k('G')} as you leave the lip and hold it to the top of the jump: the bike lays flat. Let go there and it stands back up before you land. TABLETOP shows once you land.`,
+      gamepad: `Press ${k('B')} as you leave the lip and hold it to the top of the jump: the bike lays flat. Let go there and it stands back up before you land. TABLETOP shows once you land.`,
+      touch: `Press ${k('TABLE')} as you leave the lip and hold it to the top of the jump: the bike lays flat. Let go there and it stands back up before you land. TABLETOP shows once you land.`,
     },
     goal: { kind: 'trick', names: ['TABLETOP'] },
     reward: 40,
@@ -240,9 +240,9 @@ const TEXT: StationText[] = [
       touch: `In the air hold ${k('HANDS')}, release before you land`,
     },
     tip: {
-      keyboard: `Hold ${k('H')} once you are well clear of the lip, and let go the instant you see NO-HANDER.`,
-      gamepad: `Click and hold a stick once you are well clear of the lip; let go the instant you see NO-HANDER.`,
-      touch: `Hold ${k('HANDS')} once you are well clear of the lip; let go the instant you see NO-HANDER.`,
+      keyboard: `Hold ${k('H')} as soon as you are off the lip, and let go the instant you see NO-HANDER: the bars have to be back in your hands before you land.`,
+      gamepad: `Click and hold a stick as soon as you are off the lip; let go the instant you see NO-HANDER, before you land.`,
+      touch: `Hold ${k('HANDS')} as soon as you are off the lip; let go the instant you see NO-HANDER, before you land.`,
     },
     goal: { kind: 'trick', names: ['NO-HANDER'] },
     reward: 50,
@@ -304,6 +304,21 @@ const TEXT: StationText[] = [
 const START_Y = 70;
 const WIDTH = 7;
 
+/**
+ * The seven jump stations, in order (jump, whip, tabletop, barspin, no-hander, 360, backflip): lip
+ * speed `v` (m/s, measured: a rider put back on the run-in at `runInSpeed` and coasting), lip angle
+ * (degrees), sweet-spot width (m/s), the roll-in, and the flat stretch (and turn) after the station.
+ */
+const PARK_JUMPS = [
+  { v: 5.6, lip: 22, land: 26, grade: -0.07, window: 3, rollIn: 22, rollGrade: -0.14, runInSpeed: 6, after: 14, turn: 30 },
+  { v: 6.5, lip: 26, land: 30, grade: -0.08, window: 2.5, rollIn: 26, rollGrade: -0.17, runInSpeed: 6.5, after: 14, turn: -30 },
+  { v: 6.5, lip: 26, land: 30, grade: -0.08, window: 2.5, rollIn: 26, rollGrade: -0.17, runInSpeed: 6.5, after: 14, turn: 30 },
+  { v: 6.5, lip: 26, land: 30, grade: -0.08, window: 2.5, rollIn: 26, rollGrade: -0.17, runInSpeed: 6.5, after: 14, turn: -30 },
+  { v: 6.5, lip: 26, land: 30, grade: -0.08, window: 2.5, rollIn: 26, rollGrade: -0.17, runInSpeed: 6.5, after: 16, turn: 30 },
+  { v: 7.8, lip: 30, land: 34, grade: -0.1, window: 2.5, rollIn: 34, rollGrade: -0.19, runInSpeed: 7.5, after: 16, turn: -30 },
+  { v: 7.8, lip: 30, land: 34, grade: -0.1, window: 2.5, rollIn: 34, rollGrade: -0.19, runInSpeed: 7.5, after: 18, turn: 20 },
+];
+
 interface Spot {
   runIn: number;
   runInSpeed: number;
@@ -317,15 +332,21 @@ function script(t: TrailBuilder): Spot[] {
   const flat = (len: number, turn = 0): void => {
     t.seg(len, { grade: -0.02, turn });
   };
-  /** A trick jump: roll-in, tabletop, run-out. */
-  const jump = (h: number, lip: number, deck: number, rollIn: number, runInSpeed: number, rollGrade = -0.13): void => {
+  /**
+   * A trick jump: a steep roll-in, a tabletop built for the speed a rider coasting in from the run-in
+   * actually reaches at its lip (the trail kit's speed-designed piece: matched landing, a deck as long
+   * as the slowest rider in the window flies), and a run-out. `v` is that measured lip speed; Easy's
+   * jump trim aims for it too. Re-measure with the physics test in tests/tutorial when the physics
+   * changes.
+   */
+  const jump = (o: { v: number; lip: number; land: number; grade: number; window: number; rollIn: number; rollGrade: number; runInSpeed: number }): void => {
     const runIn = t.s;
-    t.seg(rollIn, { grade: rollGrade });
+    t.seg(o.rollIn, { grade: o.rollGrade });
     const zoneStart = t.s;
-    t.table(h, { lip, deck, grade: -0.075 });
+    t.tabletop({ v: o.v, lip: o.lip, land: o.land, window: o.window, grade: o.grade, gradeOut: -0.05 });
     const end = t.s;
     t.seg(22, { grade: -0.04 });
-    spots.push({ runIn, runInSpeed, zoneStart, zoneEnd: end + 8 });
+    spots.push({ runIn, runInSpeed: o.runInSpeed, zoneStart, zoneEnd: end + 8 });
   };
 
   t.seg(14, { grade: -0.01, width: WIDTH });
@@ -395,21 +416,13 @@ function script(t: TrailBuilder): Spot[] {
   flat(22, -45);
   flat(12);
 
-  // 7-13 · jumps. A first friendly table, then bigger ones with room for tricks.
-  jump(1.55, 27, 5.2, 22, 6); // jump and land
-  flat(14, 30);
-  jump(2.0, 30, 6, 24, 6); // whip
-  flat(14, -30);
-  jump(2.0, 30, 6, 24, 6); // tabletop
-  flat(14, 30);
-  jump(2.0, 30, 6, 24, 6); // barspin
-  flat(14, -30);
-  jump(2.2, 31, 6.4, 26, 6); // no-hander
-  flat(16, 30);
-  jump(3.4, 35, 8, 36, 8, -0.17); // 360
-  flat(16, -30);
-  jump(3.6, 36, 8.4, 38, 8, -0.17); // backflip (optional)
-  flat(18, 20);
+  // 7-13 · jumps. A first friendly table (about 0.7 s of air), then trick tables with a second of air
+  // (a whip needs about 0.75 s with the lean set up on the lip, a tabletop 0.8 s to lay flat and
+  // stand back up, a no-hander 0.3 s more than 0.7 m up), then two big ones for the 360 and the flip.
+  for (const j of PARK_JUMPS) {
+    jump(j);
+    flat(j.after, j.turn);
+  }
 
   // 14 · rewind and restart: a calm straight before the finish.
   {

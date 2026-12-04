@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SoundEngine } from '../audio/SoundEngine';
 import { GameMusic } from '../audio/Music';
 import { BikeModel } from '../bike/BikeModel';
+import { tabletopSide } from '../bike/whipStyle';
 import { getBikeById, getEffectiveBikeSpec } from '../data/bikes';
 import {
   deleteReplay,
@@ -39,7 +40,7 @@ import { buildWorld } from '../world/WorldBuilder';
 import { WorldData } from '../world/ZoneStructures';
 import { EngineEvents } from './EngineEvents';
 import { LineTracker } from '../world/LineTracker';
-import { laneHint } from '../world/LineHints';
+import { laneHint, trailHint } from '../world/LineHints';
 import type { LanePref } from '../world/Trail';
 import { Tutorial } from '../tutorial/Tutorial';
 import { Ghost } from './Ghost';
@@ -48,6 +49,9 @@ import { medalAt, recordLevelFinish, rideLevel, splitsAt } from '../ui/levelsSto
 import { PostFx } from './PostFx';
 import { Sky } from './Sky';
 import { Weather } from '../effects/Weather';
+import { StuckWatch } from './StuckWatch';
+import { Autopilot } from './Autopilot';
+import type { BikeSpec } from '../types';
 import { STANDARD_CODE } from '../world/Conditions';
 import { fitCondition, isHome, recordConditionFinish, rideCondition } from '../ui/conditionsStore';
 
@@ -115,6 +119,8 @@ export class GameEngine {
   public splitDelta: { value: number | null; label: string; timeLeft: number } | null = null;
   public lastMedal: Medal = null;
   public wrongWay = false;
+  /** Stuck rule: `stuck.hint` / `stuck.rewindIn` drive the HUD banner (src/engine/StuckWatch.ts). */
+  public readonly stuck = new StuckWatch();
   /** Context-sensitive coaching line for the HUD (HTML with <kbd> tags). */
   public hint = '';
 
@@ -952,6 +958,21 @@ export class GameEngine {
     this.startZone(this.currentZoneId);
   }
 
+  /**
+   * Stuck rule: stuck again where the last automatic rewind happened (a hole the rewind speed cannot
+   * clear, such as a gap on an old `gen:1` trail). Put the rider just past the piece, rolling slowly.
+   */
+  private carryPastStuck(s: number): void {
+    const w = this.world;
+    if (!w) return;
+    let to = s + 12;
+    for (const f of w.trail.feats) if (s >= f.s0 - 2 && s <= f.s0 + f.len + 2) to = Math.max(to, f.s0 + f.len + 6);
+    const finishS = w.checkpoints.length ? w.checkpoints[w.checkpoints.length - 1].s : w.trail.length;
+    this.placeAt(Math.min(to, finishS - 4), 5);
+    this.pushPopup('BACK ON TRACK', 0, '#93c5fd');
+    this.events.emit({ type: 'rewind' });
+  }
+
   /** Rewind to a safe, rolling start a little way back up the trail. */
   public respawnAtCheckpoint(): void {
     this.wrongWayTimer = 0;
@@ -972,7 +993,23 @@ export class GameEngine {
     }
     const pose = trail.poseAt(s);
     const g = this.world.sampleGround(pose.x, pose.z, 1e6);
-    this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, s > 14 ? 7.5 : 0);
+    // Speed comes from the hill now, so a fixed restart speed leaves the rider short of a jump built for
+    // rolling speed. Restart just under the next jump's design speed (if it has one close ahead).
+    let v = s > 14 ? 7.5 : 0;
+    if (s > 14) {
+      let nearest = 45;
+      let design = 0;
+      for (const f of trail.feats) {
+        if (f.lipAt === undefined || !f.designSpeed) continue;
+        const ahead = f.s0 + f.lipAt - s;
+        if (ahead > 0 && ahead < nearest) {
+          nearest = ahead;
+          design = f.designSpeed;
+        }
+      }
+      if (design > 0) v = Math.max(v, Math.min(14, design - 1));
+    }
+    this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, v);
     this.poseEpoch++;
     this.prevTrailS = s;
     this.runStats.comboScore = 0;
@@ -1418,28 +1455,22 @@ export class GameEngine {
   /** Test hook: run the ride forward without rendering, with optional scripted input. */
   public debugSim(seconds: number, override: Partial<InputState> = {}, autopilotCap = 0): void {
     const steps = Math.round(seconds * 60);
+    let spec: BikeSpec | undefined;
     for (let i = 0; i < steps; i++) {
       const o: Partial<InputState> = { ...override };
       if (autopilotCap > 0 && this.world) {
-        const st = this.physics.state;
-        const sAhead = Math.max(0, st.trailS) + 6 + Math.abs(st.speed) * 0.55;
-        const look = this.world.trail.poseAt(sAhead, this.world.trail.laneAim(sAhead, this.debugLane, sAhead - st.trailS));
-        const err = wrapPi(Math.atan2(look.x - st.x, look.z - st.z) - st.yaw);
-        if (override.steer === undefined) o.steer = Math.max(-1, Math.min(1, err * 2.6));
-        if (override.lean === undefined) o.lean = st.grounded && Math.abs(o.steer ?? 0) > 0.35 ? o.steer : 0;
-        if (override.throttle === undefined) o.throttle = st.speed < autopilotCap ? 1 : 0;
-        for (const lg of this.world.hopLogs) {
-          const tHit = (lg.s - st.trailS) / Math.max(1, st.speed);
-          if (tHit > 0.22 && tHit < 0.75) {
-            this.debugHop = Math.min(1, this.debugHop + 2.6 / 60);
-            o.hopHeld = true;
-            o.hopCharge = this.debugHop;
-          } else if (tHit <= 0.22 && tHit > 0.08 && this.debugHop > 0) {
-            o.hopJustReleased = true;
-            o.hopCharge = this.debugHop;
-            this.debugHop = 0;
-          }
-        }
+        // The reference rider's line and `judged` speed policy (src/engine/Autopilot.ts): the hill
+        // gives the speed, pedals only up to `autopilotCap`, brakes to each lip's design speed and
+        // for corners. Any control in `override` wins.
+        spec ??= this.getActiveBikeSpec();
+        const a = this.debugPilot.step(this.world, this.physics.state, spec, this.difficulty, 1 / 60, { pedalTo: autopilotCap, lane: this.debugLane });
+        if (override.steer === undefined) o.steer = a.steer;
+        if (override.lean === undefined) o.lean = a.lean;
+        if (override.throttle === undefined) o.throttle = a.throttle;
+        if (override.brake === undefined) o.brake = a.brake;
+        if (override.hopHeld === undefined && a.hopHeld) o.hopHeld = true;
+        if (override.hopJustReleased === undefined && a.hopJustReleased) o.hopJustReleased = true;
+        if (override.hopCharge === undefined && (a.hopHeld || a.hopJustReleased)) o.hopCharge = a.hopCharge;
       }
       this.updateRiding(1 / 60, o);
     }
@@ -1565,7 +1596,11 @@ export class GameEngine {
       }
     }
 
-    if (s.crashed && s.crashTimer > 2.1) this.respawnAtCheckpoint();
+    if (s.crashed && s.crashTimer > 2.1) {
+      // Stuck rule: crashing at the same spot again and again (solo) carries the rider past it.
+      if (this.runStarted && this.stuck.crashAt(s.trailS, !!mp) === 'past') this.carryPastStuck(s.trailS);
+      else this.respawnAtCheckpoint();
+    }
 
     // ---- start gate & timer ------------------------------------------------------------------
     if (mp) {
@@ -1598,6 +1633,13 @@ export class GameEngine {
       this.wrongWay = this.wrongWayTimer > 1.2;
       this.prevTrailS = s.trailS;
     }
+    // Stuck rule (src/engine/StuckWatch.ts): rewind hint, then an automatic rewind in solo runs
+    // (stuck again in the same place: put just past the obstacle).
+    const stuckLive = this.runStarted && !this.runStats.finished && !this.paused && this.currentZoneId !== 'skills_park';
+    if (!this.runStarted) this.stuck.newRun();
+    const stuckAct = this.stuck.update({ dt, trailS: s.trailS, crashed: s.crashed, live: stuckLive, level: this.difficulty, multiplayer: !!mp });
+    if (stuckAct === 'rewind') this.respawnAtCheckpoint();
+    else if (stuckAct === 'past') this.carryPastStuck(s.trailS);
 
     const kmh = Math.abs(s.speed) * 3.6;
     if (kmh > this.runStats.maxSpeedKmh) this.runStats.maxSpeedKmh = kmh;
@@ -1693,7 +1735,7 @@ export class GameEngine {
     if (!this.runStarted) return '<kbd>W</kbd> pedal &nbsp; <kbd>A</kbd><kbd>D</kbd> steer &nbsp; <kbd>S</kbd> brake — the clock starts at the gate';
     if (!s.grounded) {
       return s.airTime > 0.35 && s.airPeakHeight > 1.2
-        ? '<kbd>←</kbd><kbd>→</kbd> whip &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>H</kbd> no-hander &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip &nbsp; <kbd>A</kbd>+<kbd>←</kbd> 360'
+        ? '<kbd>←</kbd><kbd>→</kbd> whip, let go at the top &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>H</kbd> no-hander &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip &nbsp; <kbd>A</kbd>+<kbd>←</kbd> 360'
         : '';
     }
     if (s.pivotMode === 'rear' && s.balance > 0.15) return 'Feather <kbd>↓</kbd> to hold the green zone · <kbd>S</kbd> drops the front wheel';
@@ -1703,6 +1745,8 @@ export class GameEngine {
     const ahead = 10 + Math.abs(s.speed) * 1.9;
     const lh = laneHint(trail, s, ahead); // split lines: name the lanes, describe the rider's lane
     if (lh !== null) return lh;
+    const th = trailHint(trail, s, ahead); // speed-designed pieces and flat corners on the main line
+    if (th !== null) return th;
     for (const f of trail.feats) {
       if (f.lane !== undefined) continue;
       const d = f.s0 - s.trailS;
@@ -2037,19 +2081,20 @@ export class GameEngine {
         ? s.pitch - 0.1
         : s.grounded
           ? s.groundPitch * 0.72 + rel * 0.42 - 0.17
-          : wrapPi(s.pitch) * 0.5 - 0.2 - whipAmt * 0.11;
+          : wrapPi(s.pitch) * 0.5 - 0.2 - whipAmt * 0.24;
       // Unwrap so a full flip doesn't snap the view.
       let dp = pitchTarget - this.fpPitch;
       if (flipping) dp = wrapPi(dp);
       this.fpPitch += dp * Math.min(1, dt * (flipping ? 18 : 9));
       if (!flipping) this.fpPitch = wrapPi(this.fpPitch);
-      const rollTarget = s.roll * 0.26 + s.tabletopAmount * 0.32;
+      // (In a whip the bike lays over under a head that stays level: only a little of its roll reaches the view.)
+      const rollTarget = s.roll * (0.26 - 0.17 * whipAmt) + tabletopSide(s.whipAngle) * s.tabletopAmount * 0.32 * (1 - 0.5 * whipAmt);
       this.fpRoll += (rollTarget - this.fpRoll) * Math.min(1, dt * 8);
       // Calm, damped eye lead into turns (no snappy camera whip).
       const lead = Math.max(-0.18, Math.min(0.18, s.yawVel * 0.085 + s.steerAngle * 0.14));
       this.fpYawLead += (lead - this.fpYawLead) * Math.min(1, dt * 3.8);
 
-      // Keep head locked down the trail during a whip so the bike swings a true 90° underneath your vision!
+      // The head stays looking down the trail through a whip: the bars and frame swing out underneath the view.
       const yaw = s.yaw + this.fpYawLead + s.whipAngle * 0.04 + s.spinAngle;
       const cosP = Math.cos(this.fpPitch);
       const sinP = Math.sin(this.fpPitch);
@@ -2217,7 +2262,8 @@ export class GameEngine {
   private frameCount = 0;
   private qualityHold = 3;
   private basePixelRatio = 1;
-  private debugHop = 0;
+  /** The debugSim autopilot (src/engine/Autopilot.ts). */
+  private debugPilot = new Autopilot();
   /** Test hook: which lane of a split line the debugSim autopilot rides. */
   public debugLane: LanePref = 'safe';
   private lines = new LineTracker();

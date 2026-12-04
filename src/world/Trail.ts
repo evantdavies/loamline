@@ -1,5 +1,6 @@
 import { SurfaceType } from '../types';
 import { clamp, lerp, smoothstep, valueNoise } from './noise';
+import { bermHeightFor, bermSlopeAtLine, designJump, designSteep, JumpGeom, JumpOpts, JumpShape, rollerWavelength } from './TrailDesign';
 
 /**
  * Trails are authored with a small "turtle" builder: straight / curving segments with an explicit
@@ -57,7 +58,38 @@ export interface TrailPoint {
   feats: number[];
 }
 
-export type FeatureKind = 'rollers' | 'table' | 'double' | 'ledge' | 'rocks' | 'roots' | 'mud' | 'log' | 'mound';
+export type FeatureKind =
+  | 'rollers'
+  | 'table'
+  | 'double'
+  | 'ledge'
+  | 'rocks'
+  | 'roots'
+  | 'mud'
+  | 'log'
+  | 'mound'
+  /** Steep dirt pitch (40-70 %), ridden on the brakes. */
+  | 'chute'
+  /** Rock roll: a steep slab with a rolled-over top and a tight compression at the bottom. */
+  | 'slab'
+  /** Off-camber traverse: the tread tilts toward the downhill side. */
+  | 'camber';
+
+/** Finer description of a piece than its kind, for hints and the trailcheck report. */
+export type FeatureStyle =
+  | 'tabletop'
+  | 'gap'
+  | 'stepdown'
+  | 'stepup'
+  | 'hip'
+  | 'drop'
+  | 'rhythm'
+  | 'pump'
+  | 'chute'
+  | 'slab'
+  | 'garden'
+  | 'lattice'
+  | 'camber';
 
 export interface TrailFeature {
   kind: FeatureKind;
@@ -78,6 +110,50 @@ export interface TrailFeature {
   split?: number;
   /** Lane features only: lateral offset of the lane centre through the split core. */
   lat?: number;
+  /** Set by the speed-designed pieces (tabletop, gap, stepDown, chute, ...). */
+  style?: FeatureStyle;
+  /**
+   * Speed the piece is built for, m/s. Jumps: speed AT THE LIP, the middle of the sweet spot.
+   * Technical pieces (chute, slab, rock garden, off-camber): the speed to enter at.
+   */
+  designSpeed?: number;
+  /**
+   * [min, max] m/s around `designSpeed`. Jumps: slower than min comes up short of the knuckle, faster
+   * than max lands beyond the end of the landing. Technical pieces: the comfortable range.
+   */
+  speedWindow?: [number, number];
+  /** Jumps: local distance of the knuckle (start of the landing slope). */
+  knuckleAt?: number;
+  /** Jumps: local distance where the straight landing slope ends and the run-out begins. */
+  landEndAt?: number;
+  /** Jumps: the solved geometry (lip angle and height, gap, landing angle and length, ...). */
+  geom?: JumpGeom;
+  /**
+   * Speed-designed pieces describe their surface as a height relative to the START of the piece
+   * (d = 0), not relative to the graded base line. `TrailBuilder.build` turns it into `height`.
+   */
+  profile?: (d: number, lat: number) => number;
+  /** Lane pieces with a profile: 0..1 fade toward the island (internal). */
+  mask?: (lat: number) => number;
+  /** Name under which the trailcheck fit stores this piece's rolling speed (see src/world/trailFit.ts). */
+  fitKey?: string;
+}
+
+/** A corner of the built trail: found from the centreline, so every trail has them. */
+export interface TrailCorner {
+  s0: number;
+  s1: number;
+  /** Degrees turned, + = left. */
+  turn: number;
+  /** Radius of the tight middle of the corner, metres. */
+  radius: number;
+  /** Bank angle on the riding line, degrees (0 for a flat corner; negative if banked the wrong way). */
+  bank: number;
+  kind: 'berm' | 'flat' | 'switchback';
+  /** Speed the corner was built for, if it was laid with `berm` / `flatCorner` / `switchback`. */
+  designSpeed?: number;
+  /** Name under which the trailcheck fit stores this corner's rolling speed. */
+  fitKey?: string;
 }
 
 export type LaneSide = 'left' | 'right';
@@ -132,8 +208,57 @@ export interface SplitOpts extends SegOpts {
 /** What a split's lane script can call. Positions are relative to the start of the split core. */
 export type LaneBuilder = Pick<
   TrailBuilder,
-  's' | 'seg' | 'rollers' | 'table' | 'double' | 'ledge' | 'rocks' | 'roots' | 'mud' | 'log' | 'mound' | 'bridge' | 'woodKicker' | 'mark'
+  | 's'
+  | 'last'
+  | 'seg'
+  | 'rollers'
+  | 'table'
+  | 'double'
+  | 'ledge'
+  | 'rocks'
+  | 'roots'
+  | 'mud'
+  | 'log'
+  | 'mound'
+  | 'bridge'
+  | 'woodKicker'
+  | 'mark'
+  | 'tabletop'
+  | 'gap'
+  | 'stepDown'
+  | 'stepUp'
+  | 'drop'
+  | 'rhythm'
+  | 'pumpRollers'
+  | 'chute'
+  | 'slab'
+  | 'rockGarden'
+  | 'rootLattice'
+  | 'offCamber'
 >;
+
+/** Options shared by the speed-designed jumps: the design (`JumpOpts`) plus the usual segment options. */
+export type JumpPieceOpts = JumpOpts & Omit<SegOpts, 'grade'> & Fit;
+
+/**
+ * `fit: 'name'` sizes the piece for the rolling speed the trailcheck fit measured under that name
+ * (the builder's `fit` table); the piece's own `v` is only used until the trail has been fitted.
+ */
+export interface Fit {
+  fit?: string;
+}
+
+/** Options for `chute` and `slab`. The trail's own grade is the one in force before the piece. */
+export interface SteepOpts extends Omit<SegOpts, 'grade'> {
+  /** Grade of the face (default -0.5 for a chute, -0.62 for a slab). */
+  face?: number;
+  /** Speed to enter at, m/s (default 5). Sets the roll-over radius so the wheels stay down. */
+  v?: number;
+  /** Grade the piece hands back to, if different from the grade before it. */
+  gradeOut?: number;
+  entryR?: number;
+  exitR?: number;
+}
 
 export interface TrailMarker {
   kind: 'checkpoint' | 'finish' | 'log' | 'bridge' | 'token' | 'sign' | 'gate' | 'kicker';
@@ -160,6 +285,10 @@ interface RawSeg {
   berm: number | 'auto';
   sideSlope: number;
   surface: SurfaceType;
+  /** Corners laid with `berm` / `flatCorner` / `switchback`: the speed they were built for. */
+  cornerV?: number;
+  cornerKind?: TrailCorner['kind'];
+  cornerFit?: string;
 }
 
 export interface SegOpts {
@@ -257,8 +386,11 @@ export class TrailBuilder {
   private cursor = 0;
   private cur: Required<Omit<SegOpts, 'turn' | 'berm'>> & { berm: number | 'auto' };
   private start: { x: number; y: number; z: number; heading: number };
+  private fit: Record<string, number>;
 
-  constructor(opts: { x?: number; z?: number; y: number; heading?: number; width?: number }) {
+  /** `fit`: measured rolling speeds by piece name, from src/world/trailFit.ts (see `Fit`). */
+  constructor(opts: { x?: number; z?: number; y: number; heading?: number; width?: number; fit?: Record<string, number> }) {
+    this.fit = opts.fit ?? {};
     this.start = { x: opts.x ?? 0, z: opts.z ?? 0, y: opts.y, heading: (opts.heading ?? 0) * DEG };
     this.cur = { grade: -0.06, width: opts.width ?? 4.6, berm: 'auto', sideSlope: 0, surface: 'dirt' };
   }
@@ -266,6 +398,11 @@ export class TrailBuilder {
   /** Distance along the trail where the next segment will start. */
   public get s(): number {
     return this.cursor;
+  }
+
+  /** The piece laid most recently (its `geom` has the solved sizes of a jump): for placing things on it. */
+  public get last(): TrailFeature | undefined {
+    return this.feats[this.feats.length - 1];
   }
 
   /** Add a segment. Grade / width / sideSlope / surface persist until changed. */
@@ -540,6 +677,317 @@ export class TrailBuilder {
     return this.seg(len, { ...o, berm: 0 });
   }
 
+
+  // -------------------------------------------------------------------------------------------
+  // Speed-designed pieces. Every one of these is sized from a speed (never by hand): jumps from the
+  // speed at the lip, technical pieces from the speed they should be entered at. Get the speed from
+  // `node tools/trailcheck/run.mjs <trail>` and feed it back in; see tools/trailcheck/README.md.
+  // Their ground falls with them: a jump's landing runs below the line of the incoming grade, so
+  // the piece loses more height than a plain segment of the same length (`geom.fall`).
+  // -------------------------------------------------------------------------------------------
+
+  /** The speed to size a piece for: the fitted rolling speed if the piece is named and fitted, else `v`. */
+  private speedFor(o: { v?: number; fit?: string }, fallback: number): number {
+    const f = o.fit !== undefined ? this.fit[o.fit] : undefined;
+    return f !== undefined && f > 0 ? f : (o.v ?? fallback);
+  }
+
+  /** Lay a piece whose surface is a profile measured from its own start (see `TrailFeature.profile`). */
+  private addProfile(
+    f: Omit<TrailFeature, 's0' | 'height'> & { profile: (d: number, lat: number) => number },
+    fall: number,
+    gradeOut: number,
+    o: SegOpts & { turnFrom?: number } = {}
+  ): this {
+    this.feats.push({ ...f, s0: this.cursor, height: () => 0 });
+    const turn = o.turn ?? 0;
+    const from = turn !== 0 ? clamp(o.turnFrom ?? 0, 0, f.len - 1) : 0;
+    // The ground under the piece is one even slope from its start to its end.
+    const base: SegOpts = { width: o.width, sideSlope: o.sideSlope, surface: o.surface, grade: fall / f.len };
+    if (from > 0) this.seg(from, { ...base, turn: 0, berm: 0 });
+    this.seg(f.len - from, { ...base, turn, berm: o.berm ?? 0 });
+    // Back to the grade of the trail, not the average grade of the piece.
+    this.cur.grade = gradeOut;
+    return this;
+  }
+
+  private jump(
+    shape: JumpShape,
+    kind: FeatureKind,
+    style: FeatureStyle,
+    label: string,
+    o: JumpPieceOpts & { chicken?: LaneSide }
+  ): this {
+    const geom = designJump(shape, { ...o, v: this.speedFor(o, o.v), grade: o.grade ?? this.cur.grade });
+    const hw = (o.width ?? this.cur.width) / 2;
+    const chicken = o.chicken;
+    const side = chicken === 'left' ? -1 : 1;
+    // Chicken line: the outer 1.7 m of the tread on that side is filled in, so it rolls like a table.
+    const profile = chicken
+      ? (d: number, lat: number): number => geom.profile(d, smoothstep(0, 0.7, side * lat - (hw - 1.7)))
+      : (d: number): number => geom.profile(d);
+    return this.addProfile(
+      {
+        kind,
+        style,
+        len: geom.len,
+        profile,
+        breaks: geom.breaks,
+        lipAt: geom.lipAt,
+        peak: geom.lipH,
+        label,
+        designSpeed: geom.v,
+        speedWindow: [geom.vMin, geom.vMax],
+        knuckleAt: geom.knuckleAt,
+        landEndAt: geom.landEndAt,
+        geom,
+        fitKey: o.fit,
+      },
+      geom.fall,
+      geom.gradeOut,
+      { turn: o.turn, turnFrom: geom.lipAt, berm: o.berm, width: o.width, sideSlope: o.sideSlope, surface: o.surface }
+    );
+  }
+
+  /**
+   * Tabletop sized for a lip speed: `t.tabletop({ v: 9.5, lip: 22, window: 4 })`. The deck is as long
+   * as the slowest rider in the window flies, the landing is matched to the flight path and runs
+   * past where the fastest one comes down. Rolls at any speed.
+   */
+  public tabletop(o: JumpPieceOpts): this {
+    return this.jump('table', 'table', 'tabletop', 'Tabletop', o);
+  }
+
+  /**
+   * Gap jump (double) with a real knuckle: `t.gap({ v: 11, lip: 28, window: 2 })`. Cannot be rolled:
+   * give it `chicken: 'left' | 'right'` (a filled strip down that edge) or put it in the hard lane.
+   */
+  public gap(o: JumpPieceOpts & { chicken?: LaneSide }): this {
+    return this.jump('gap', 'double', 'gap', 'Gap Jump', o);
+  }
+
+  /**
+   * Step-down: the landing sits `step` metres below the line of the trail through the lip.
+   * `t.stepDown({ v: 9, step: 1.4, lip: 12 })` rolls like a table; `open: true` leaves a gap.
+   */
+  public stepDown(o: JumpPieceOpts & { step: number; open?: boolean; chicken?: LaneSide }): this {
+    const step = Math.abs(o.step);
+    return o.open
+      ? this.jump('gap', 'double', 'stepdown', 'Step-down', { ...o, step })
+      : this.jump('table', 'table', 'stepdown', 'Step-down', { ...o, step });
+  }
+
+  /** Step-up: the landing sits `step` metres above the line of the trail through the lip. Bleeds speed. */
+  public stepUp(o: JumpPieceOpts & { step: number }): this {
+    return this.jump('table', 'table', 'stepup', 'Step-up', { ...o, step: -Math.abs(o.step) });
+  }
+
+  /**
+   * Hip: a table whose deck and landing swing `turn` degrees away from the take-off (+ = left), with
+   * a catch berm on the outside of the landing. `t.hip({ v: 9, turn: -35, width: 6 })`.
+   */
+  public hip(o: JumpPieceOpts & { turn: number }): this {
+    return this.jump('table', 'table', 'hip', 'Hip', { ...o, berm: o.berm ?? Math.sign(o.turn) * 1.1 });
+  }
+
+  /**
+   * Drop with a matched landing: a level run-up, a face `h` metres high, and a landing slope set to
+   * the flight path that starts at the foot of the face, so any speed up to the top of the window
+   * comes down on it. `t.drop({ v: 7, h: 1.5 })`.
+   */
+  public drop(o: JumpPieceOpts & { h: number }): this {
+    return this.jump('drop', 'ledge', 'drop', 'Drop', o);
+  }
+
+  /** Rhythm section: `count` tabletops back to back, `spacing` metres of trail between them. */
+  public rhythm(count: number, o: JumpPieceOpts & { spacing?: number }): this {
+    for (let i = 0; i < count; i++) {
+      this.jump('table', 'table', 'rhythm', 'Rhythm', o);
+      if (i < count - 1 && (o.spacing ?? 0) > 0) this.seg(o.spacing ?? 0);
+    }
+    return this;
+  }
+
+  /** Pump rollers spaced for a speed: at `v` the wheels just stay down over each crest. */
+  public pumpRollers(count: number, o: SegOpts & Fit & { v: number; amp?: number }): this {
+    const amp = o.amp ?? 0.5;
+    const v = this.speedFor(o, o.v);
+    const at = this.feats.length;
+    this.rollers(count, amp, rollerWavelength(v, amp), o);
+    const f = this.feats[at];
+    f.style = 'pump';
+    f.designSpeed = v;
+    f.speedWindow = [v * 0.6, v * 1.15];
+    f.fitKey = o.fit;
+    return this;
+  }
+
+  private steep(kind: 'chute' | 'slab', drop: number, o: SteepOpts): this {
+    const gIn = this.cur.grade;
+    const gOut = o.gradeOut ?? gIn;
+    const v = o.v ?? 5;
+    const slab = kind === 'slab';
+    const g = designSteep(drop, {
+      gradeIn: gIn,
+      gradeOut: gOut,
+      face: o.face ?? (slab ? -0.62 : -0.5),
+      v,
+      // A rock roll is a dome with a hard compression at its foot; a chute eases in and out.
+      entryR: o.entryR ?? (slab ? Math.max(6, v * v * 0.22) : undefined),
+      exitR: o.exitR,
+      exitLoad: slab ? 2.2 : 1.4,
+    });
+    const len = g.len;
+    return this.addProfile(
+      {
+        kind,
+        style: kind,
+        len,
+        // A chute is worn into a shallow trough; a slab is a plain tilted face.
+        profile: slab ? (d) => g.profile(d) : (d, lat) => g.profile(d) + 0.035 * lat * lat * clamp(Math.min(d / 3, (len - d) / 3), 0, 1),
+        breaks: g.breaks,
+        surface: slab ? 'rock' : undefined,
+        peak: 0,
+        label: slab ? 'Rock Roll' : 'Chute',
+        designSpeed: v,
+        speedWindow: [Math.max(2, v - 2.5), v + 2],
+      },
+      g.fall,
+      gOut,
+      { turn: o.turn, width: o.width, sideSlope: o.sideSlope, surface: o.surface, berm: o.berm }
+    );
+  }
+
+  /**
+   * Steep chute losing `drop` metres: rolled-over entry, straight face (`face`, default -0.5 = 50 %),
+   * compression at the bottom. `v` is the speed to enter at. `t.chute(6, { face: -0.55, v: 5 })`.
+   */
+  public chute(drop: number, o: SteepOpts = {}): this {
+    return this.steep('chute', drop, o);
+  }
+
+  /** Rock roll / slab losing `drop` metres on bare rock: a domed top and a sharp compression. */
+  public slab(drop: number, o: SteepOpts = {}): this {
+    return this.steep('slab', drop, o);
+  }
+
+  /**
+   * Rock garden with real chunk: boulders up to `amp` metres proud. The straight line is the fast
+   * one; a smoother line weaves down the `safe` side. `t.rockGarden(24, { amp: 0.28, safe: 'left', v: 6 })`.
+   */
+  public rockGarden(len: number, o: SegOpts & { amp?: number; safe?: LaneSide; v?: number } = {}): this {
+    const amp = o.amp ?? 0.26;
+    const side = o.safe === 'left' ? -1 : 1;
+    const hw = (o.width ?? this.cur.width) / 2;
+    const v = o.v ?? 6;
+    return this.addFeature(
+      {
+        kind: 'rocks',
+        style: 'garden',
+        len,
+        surface: 'rock',
+        height: (d, lat, x, z) => {
+          const fade = clamp(Math.min(d / 2.5, (len - d) / 2.5), 0, 1);
+          // Boulders: rounded humps standing out of packed soil, with rubble between them.
+          const hump = smoothstep(0.42, 0.78, valueNoise(x * 0.62 + 3.1, z * 0.62 - 7.7));
+          const rubble = valueNoise(x * 1.9 + 9, z * 1.9);
+          // The safe line: smaller rock, but it weaves, so it is the slow way through.
+          const line = side * hw * 0.5 + 0.55 * Math.sin(d * 0.42);
+          const rough = 0.3 + 0.7 * smoothstep(0.5, 1.5, Math.abs(lat - line));
+          return fade * rough * amp * (hump * 0.85 + rubble * 0.3 - 0.1);
+        },
+        breaks: subdivide(0, len, 0.42),
+        peak: amp,
+        label: 'Rock Garden',
+        designSpeed: v,
+        speedWindow: [Math.max(2, v - 2.5), v + 2.5],
+      },
+      o
+    );
+  }
+
+  /** Root lattice: two sets of roots crossing the trail on opposite diagonals. Treacherous when wet. */
+  public rootLattice(len: number, o: SegOpts & { amp?: number; v?: number } = {}): this {
+    const amp = o.amp ?? 0.12;
+    const v = o.v ?? 6;
+    return this.addFeature(
+      {
+        kind: 'roots',
+        style: 'lattice',
+        len,
+        height: (d, lat) => {
+          const fade = clamp(Math.min(d / 1.5, (len - d) / 1.5), 0, 1);
+          const a = Math.max(0, Math.sin(d * 2.1 + lat * 1.15));
+          const b = Math.max(0, Math.sin(d * 1.6 - lat * 1.35 + 1.3));
+          const a3 = a * a * a;
+          const b3 = b * b * b;
+          return fade * amp * Math.max(a3 * a3, 0.8 * b3 * b3);
+        },
+        breaks: subdivide(0, len, 0.3),
+        peak: amp,
+        label: 'Root Lattice',
+        designSpeed: v,
+        speedWindow: [Math.max(2, v - 2.5), v + 2.5],
+      },
+      o
+    );
+  }
+
+  /**
+   * Off-camber traverse: the tread tilts `tilt` degrees toward the `low` side for `len` metres.
+   * Nothing holds the bike up but the tyres. `t.offCamber(26, { tilt: 9, low: 'right', v: 6 })`.
+   */
+  public offCamber(len: number, o: SegOpts & { tilt?: number; low?: LaneSide; v?: number } = {}): this {
+    const tan = Math.tan((o.tilt ?? 9) * DEG);
+    const sign = o.low === 'left' ? 1 : -1;
+    const v = o.v ?? 6;
+    const ease = Math.min(5, len / 3);
+    return this.addFeature(
+      {
+        kind: 'camber',
+        style: 'camber',
+        len,
+        height: (d, lat) => sign * lat * tan * smoothstep(0, ease, d) * (1 - smoothstep(len - ease, len, d)),
+        breaks: subdivide(0, len, 1.0),
+        peak: 0,
+        label: 'Off-camber',
+        designSpeed: v,
+        speedWindow: [Math.max(2, v - 2.5), v + 2],
+      },
+      o
+    );
+  }
+
+  private corner(kind: TrailCorner['kind'], turnDeg: number, radius: number, wall: number, v: number | undefined, o: SegOpts & Fit): this {
+    this.seg(Math.abs(turnDeg) * DEG * radius, { ...o, turn: turnDeg, berm: Math.sign(turnDeg) * wall });
+    const sg = this.segs[this.segs.length - 1];
+    sg.cornerV = v;
+    sg.cornerKind = kind;
+    sg.cornerFit = o.fit;
+    return this;
+  }
+
+  /**
+   * Berm: a corner of `radius` metres whose banking is set for speed `v` (the riding line is banked
+   * to 80 % of the angle that needs no grip at all, capped at 40 degrees).
+   * `t.berm(140, 11, { v: 9.5 })` turns 140 degrees left.
+   */
+  public berm(turnDeg: number, radius: number, o: SegOpts & Fit & { v: number }): this {
+    const hw = (o.width ?? this.cur.width) / 2;
+    const v = this.speedFor(o, o.v);
+    return this.corner('berm', turnDeg, radius, Math.min(2.7, bermHeightFor(v, radius, hw)), v, o);
+  }
+
+  /** Flat corner, not banked on purpose: brake first. `v` records the speed it is meant to be taken at. */
+  public flatCorner(turnDeg: number, radius: number, o: SegOpts & { v?: number } = {}): this {
+    return this.corner('flat', turnDeg, radius, 0, o.v, o);
+  }
+
+  /** Tight switchback (default radius 5.5 m), flat: a walking-pace corner on a steep hillside. */
+  public switchback(turnDeg: number, o: SegOpts & { radius?: number; v?: number } = {}): this {
+    return this.corner('switchback', turnDeg, o.radius ?? 5.5, 0, o.v, o);
+  }
+
   /**
    * Split line: the trail opens into two lanes around a planted island for `len` metres (plus the
    * opening and closing). See the notes at the top of this file.
@@ -556,8 +1004,8 @@ export class TrailBuilder {
     // Each lane is scripted on its own throw-away builder, then lifted into the corridor.
     const lanes: { side: -1 | 1; b: TrailBuilder }[] = [];
     for (const side of [-1, 1] as const) {
-      const b = new TrailBuilder({ y: 0, width: laneW });
-      b.cur.grade = this.cur.grade;
+      const b = new TrailBuilder({ y: 0, width: laneW, fit: this.fit });
+      b.cur.grade = o.grade ?? this.cur.grade;
       (side < 0 ? o.left : o.right)(b);
       lanes.push({ side, b });
     }
@@ -581,6 +1029,7 @@ export class TrailBuilder {
           lane: side,
           split: index,
           lat: side * c,
+          mask: f.profile ? (lat) => (side * lat < ih - 0.5 ? 0 : smoothstep(ih - 0.5, ih + 0.35, side * lat)) : undefined,
           height: (d, lat, x, z) => {
             const u = side * lat;
             if (u < ih - 0.5) return 0;
@@ -624,7 +1073,20 @@ export class TrailBuilder {
     const turn = o.turn ?? 0;
     const g = o.grade ?? this.cur.grade;
     this.seg(entry, { width: o.width, sideSlope: o.sideSlope, surface: o.surface, grade: g, turn: (turn * entry) / total, berm: o.berm });
-    this.seg(core, { grade: jumpy ? Math.min(g, -0.075) : g, turn: (turn * core) / total, berm: o.berm });
+    // A lane built from speed-designed pieces brings its own ground (a landing falls away below the
+    // trail's grade): the shared base follows that lane, the hard one if both have them.
+    const hasProfile = (l: { b: TrailBuilder }): boolean => l.b.feats.some((f) => f.profile);
+    const lead = lanes.find((l) => (l.side < 0 ? 'left' : 'right') === o.hard && hasProfile(l)) ?? lanes.find(hasProfile);
+    if (lead) {
+      let used = 0;
+      for (const sg of lead.b.segs) {
+        this.seg(sg.len, { grade: sg.grade, turn: (turn * sg.len) / total, berm: o.berm });
+        used += sg.len;
+      }
+      if (core - used > 0.01) this.seg(core - used, { grade: g, turn: (turn * (core - used)) / total, berm: o.berm });
+    } else {
+      this.seg(core, { grade: jumpy ? Math.min(g, -0.075) : g, turn: (turn * core) / total, berm: o.berm });
+    }
     this.seg(exit, { grade: g, turn: (turn * exit) / total, berm: o.berm });
     return this;
   }
@@ -777,8 +1239,92 @@ export class TrailBuilder {
       }
     }
 
-    return new Trail(pts, this.feats, this.markers, ds, this.splits);
+    // Speed-designed pieces: turn each profile (height from the piece's own start) into a height
+    // above the built centreline. Grade smoothing at the ends of the piece leaves the centreline a
+    // few centimetres off the design; that is taken up as an even tilt along the piece.
+    const yAt = (s: number): number => {
+      const u = clamp(s / ds, 0, n);
+      const i = Math.min(n - 1, Math.floor(u));
+      return lerp(pts[i].y, pts[i + 1].y, u - i);
+    };
+    for (const f of this.feats) {
+      const prof = f.profile;
+      if (!prof) continue;
+      const s0 = f.s0;
+      const len = f.len;
+      const y0 = yAt(s0);
+      const tilt = (yAt(s0 + len) - y0 - prof(len, 0)) / len;
+      const latC = f.lat ?? 0;
+      const mask = f.mask;
+      f.height = (d, lat) => {
+        const m = mask ? mask(lat) : 1;
+        return m <= 0 ? 0 : m * (prof(d, lat - latC) + tilt * d - (yAt(s0 + d) - y0));
+      };
+    }
+
+    // Corners laid with berm / flatCorner / switchback carry the speed they were built for.
+    const designed: Designed[] = [];
+    let at = 0;
+    for (const sg of this.segs) {
+      if (sg.cornerKind) designed.push({ s0: at, s1: at + sg.len, v: sg.cornerV, kind: sg.cornerKind, fit: sg.cornerFit });
+      at += sg.len;
+    }
+
+    return new Trail(pts, this.feats, this.markers, ds, this.splits, findCorners(pts, ds, designed));
   }
+}
+
+/** Corners of a built centreline: runs tighter than a 45 m radius that turn at least 15 degrees. */
+interface Designed {
+  s0: number;
+  s1: number;
+  v?: number;
+  kind: TrailCorner['kind'];
+  fit?: string;
+}
+
+function findCorners(pts: TrailPoint[], ds: number, designed: Designed[]): TrailCorner[] {
+  const out: TrailCorner[] = [];
+  const K = 1 / 45;
+  let i = 0;
+  while (i < pts.length) {
+    if (Math.abs(pts[i].curv) < K) {
+      i++;
+      continue;
+    }
+    const sign = Math.sign(pts[i].curv);
+    let j = i;
+    let turn = 0;
+    let kMax = 0;
+    while (j < pts.length && Math.abs(pts[j].curv) >= K && Math.sign(pts[j].curv) === sign) {
+      turn += pts[j].curv * ds;
+      kMax = Math.max(kMax, Math.abs(pts[j].curv));
+      j++;
+    }
+    if (Math.abs(turn) >= 15 * DEG) {
+      // The tight middle of the corner sets its radius and its banking.
+      let kSum = 0;
+      let slope = 0;
+      let cnt = 0;
+      for (let k = i; k < j; k++) {
+        const p = pts[k];
+        if (Math.abs(p.curv) < kMax * 0.7) continue;
+        kSum += Math.abs(p.curv);
+        slope += bermSlopeAtLine(p.berm, p.halfW) * (Math.sign(p.berm) === sign ? 1 : -1);
+        cnt++;
+      }
+      const radius = cnt / kSum;
+      const bank = Math.atan(slope / cnt) / DEG;
+      const s0 = pts[i].s;
+      const s1 = pts[j - 1].s;
+      const mid = (s0 + s1) / 2;
+      const d = designed.find((c) => mid >= c.s0 - 2 && mid <= c.s1 + 2);
+      const kind: TrailCorner['kind'] = d ? d.kind : bank >= 8 ? 'berm' : radius < 9 && Math.abs(turn) > 110 * DEG ? 'switchback' : 'flat';
+      out.push({ s0, s1, turn: turn / DEG, radius, bank, kind, designSpeed: d?.v, fitKey: d?.fit });
+    }
+    i = j;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -797,7 +1343,9 @@ export class Trail {
     public readonly feats: TrailFeature[],
     public readonly markers: TrailMarker[],
     public readonly ds: number,
-    public readonly splits: TrailSplit[] = []
+    public readonly splits: TrailSplit[] = [],
+    /** Every corner of the trail, in order (see `TrailCorner`). */
+    public readonly corners: TrailCorner[] = []
   ) {
     this.length = pts[pts.length - 1].s;
     this.splitIdx = new Int16Array(pts.length).fill(-1);

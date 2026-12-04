@@ -1,17 +1,25 @@
 /**
- * Generated-trail ids. Version 1 has three kinds:
+ * Generated-trail ids. Three kinds, in two versions:
  *
- *   gen:1.d20261203            trail of the day (UTC date); options come from the date
- *   gen:1.sK7MQXP.m3x0         seeded: 6-letter seed, then length (s/m/l), difficulty (1-5),
+ *   gen:2.d20261203            trail of the day (UTC date); options come from the date
+ *   gen:2.sK7MQXP.m3x0         seeded: 6-letter seed, then length (s/m/l), difficulty (1-5),
  *                              style (f flow, j jumps, t technical, x mixed), theme (0 auto, 1-9)
- *   gen:1.c310.S43L2A2C...     custom (builder): theme (1-9), width (0-2), hillside (0-2), then the
+ *   gen:2.c310.S43L2A2C...     custom (builder): theme (1-9), width (0-2), hillside (0-2), then the
  *                              packed pieces: a letter each, followed by its parameter digits
+ *
+ * Version 2 (the realism overhaul: gravity 9.81, speed from the hill) has its own generator and
+ * compiler (generator2.ts, compile2.ts) and one more piece letter (H, chute). Version 1 ids are
+ * still read and build exactly what they always did, with the old generator and compiler; new ids
+ * are always version 2.
  *
  * Parsing never throws: anything malformed, too long or from a newer version reads as null.
  */
-import { isPieceKind, isValidPiece, MAX_PIECES, Piece, pieceArity, PIECE_SPECS, TrailHeader } from './pieces';
+import { isPieceKind, isValidPiece, MAX_PIECES, Piece, pieceArity, PIECE_SPECS, TrailHeader, V1_KINDS } from './pieces';
 
-export const GEN_VERSION = 1;
+/** Version of the ids this build makes. */
+export const GEN_VERSION = 2;
+/** Versions this build reads. */
+export type GenVersion = 1 | 2;
 export const GEN_PREFIX = 'gen:';
 export const MAX_GEN_ID_LENGTH = 900;
 
@@ -32,10 +40,11 @@ export interface GenOptions {
 
 export const DEFAULT_OPTIONS: GenOptions = { length: 'm', difficulty: 3, style: 'x', theme: 0 };
 
-export type ParsedGenId =
+export type ParsedGenId = { version: GenVersion } & (
   | { kind: 'daily'; ymd: number; seed: number; options: GenOptions }
   | { kind: 'seeded'; seedCode: string; seed: number; options: GenOptions }
-  | { kind: 'custom'; header: TrailHeader; pieces: Piece[] };
+  | { kind: 'custom'; header: TrailHeader; pieces: Piece[] }
+);
 
 const LENGTHS: TrailLength[] = ['s', 'm', 'l'];
 const STYLES: TrailStyle[] = ['f', 'j', 't', 'x'];
@@ -93,12 +102,12 @@ export function dailySeed(ymd: number): number {
   return (h >>> 2) >>> 0;
 }
 
-export function formatDailyId(ymd: number): `gen:${string}` {
-  return `gen:${GEN_VERSION}.d${ymd}`;
+export function formatDailyId(ymd: number, version: GenVersion = GEN_VERSION): `gen:${string}` {
+  return `gen:${version}.d${ymd}`;
 }
 
-export function formatSeededId(seedCode: string, o: GenOptions): `gen:${string}` {
-  return `gen:${GEN_VERSION}.s${seedCode}.${o.length}${o.difficulty}${o.style}${o.theme}`;
+export function formatSeededId(seedCode: string, o: GenOptions, version: GenVersion = GEN_VERSION): `gen:${string}` {
+  return `gen:${version}.s${seedCode}.${o.length}${o.difficulty}${o.style}${o.theme}`;
 }
 
 export function packPieces(pieces: readonly Piece[]): string {
@@ -112,16 +121,17 @@ export function packPieces(pieces: readonly Piece[]): string {
   return s;
 }
 
-export function formatCustomId(header: TrailHeader, pieces: readonly Piece[]): `gen:${string}` {
-  return `gen:${GEN_VERSION}.c${header.theme + 1}${header.width}${header.slope}.${packPieces(pieces)}`;
+export function formatCustomId(header: TrailHeader, pieces: readonly Piece[], version: GenVersion = GEN_VERSION): `gen:${string}` {
+  return `gen:${version}.c${header.theme + 1}${header.width}${header.slope}.${packPieces(pieces)}`;
 }
 
-function unpackPieces(s: string): Piece[] | null {
+function unpackPieces(s: string, version: GenVersion): Piece[] | null {
   const out: Piece[] = [];
   let i = 0;
   while (i < s.length) {
     const k = s[i++];
     if (!isPieceKind(k)) return null;
+    if (version === 1 && !V1_KINDS.includes(k)) return null;
     const spec = PIECE_SPECS[k];
     const n = pieceArity(k);
     if (i + n > s.length) return null;
@@ -150,7 +160,8 @@ export function parseGenId(id: unknown): ParsedGenId | null {
   const dot = rest.indexOf('.');
   if (dot < 1 || dot > 4) return null;
   const ver = rest.slice(0, dot);
-  if (!/^[1-9][0-9]{0,3}$/.test(ver) || Number(ver) !== GEN_VERSION) return null;
+  if (ver !== '1' && ver !== '2') return null;
+  const version: GenVersion = ver === '1' ? 1 : 2;
   const body = rest.slice(dot + 1);
 
   let m = DAILY_RE.exec(body);
@@ -158,11 +169,12 @@ export function parseGenId(id: unknown): ParsedGenId | null {
     const ymd = Number(m[1]);
     if (!validDate(ymd)) return null;
     const seed = dailySeed(ymd);
-    return { kind: 'daily', ymd, seed, options: dailyOptions(ymd, seed) };
+    return { version, kind: 'daily', ymd, seed, options: dailyOptions(ymd, seed) };
   }
   m = SEEDED_RE.exec(body);
   if (m) {
     return {
+      version,
       kind: 'seeded',
       seedCode: m[1],
       seed: seedFromCode(m[1]),
@@ -171,9 +183,9 @@ export function parseGenId(id: unknown): ParsedGenId | null {
   }
   m = CUSTOM_RE.exec(body);
   if (m) {
-    const pieces = unpackPieces(m[4]);
+    const pieces = unpackPieces(m[4], version);
     if (!pieces || pieces.length === 0) return null;
-    return { kind: 'custom', header: { theme: Number(m[1]) - 1, width: Number(m[2]), slope: Number(m[3]) }, pieces };
+    return { version, kind: 'custom', header: { theme: Number(m[1]) - 1, width: Number(m[2]), slope: Number(m[3]) }, pieces };
   }
   return null;
 }

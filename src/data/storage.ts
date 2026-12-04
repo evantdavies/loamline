@@ -2,10 +2,7 @@ import { BIKES, getBikeById } from './bikes';
 import { BikeUpgrades, GameSettings, LiveryConfig, PlayerProfile, SavedReplay } from '../types';
 import { cleanDifficulty } from '../physics/Difficulty';
 import { cleanLevelRecords } from './levelRecords';
-
-const PROFILE_KEY = 'loamline_profile_v3';
-const LEGACY_PROFILE_KEY = 'loamline_profile_v2';
-const REPLAYS_KEY = 'loamline_replays_v2';
+import { DATA_EPOCH, LEGACY_PROFILE_KEY, migrateProfile, migrateSideStores, needsMigration, PROFILE_KEY, REPLAYS_KEY, StorageLike } from './migration';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   cameraMode: 'first_person',
@@ -42,25 +39,56 @@ export function createDefaultProfile(): PlayerProfile {
     bestSplits: {},
     collectedTags: {},
     settings: { ...DEFAULT_SETTINGS },
+    dataEpoch: DATA_EPOCH,
   };
 }
 
-export function loadProfile(): PlayerProfile {
+/**
+ * Load the profile. The first load after the realism overhaul migrates saved data once (see
+ * src/data/migration.ts) and saves the result, so the migration never runs twice.
+ */
+export function loadProfile(storage?: StorageLike): PlayerProfile {
+  let migrated = false;
+  let profile: PlayerProfile;
+  let store: StorageLike | null = null;
   try {
-    const raw = localStorage.getItem(PROFILE_KEY);
+    store = storage ?? localStorage;
+    profile = readProfile(store, () => {
+      migrated = true;
+    });
+  } catch {
+    profile = createDefaultProfile();
+  }
+  if (migrated && store) {
+    migrateSideStores(store);
+    try {
+      store.setItem(PROFILE_KEY, JSON.stringify(profile));
+    } catch {
+      // storage full or blocked: the migration runs again next time (it is idempotent)
+    }
+  }
+  return profile;
+}
+
+function readProfile(store: StorageLike, onMigrate: () => void): PlayerProfile {
+  try {
+    const raw = store.getItem(PROFILE_KEY);
     if (!raw) {
       // The trails were rebuilt from scratch: old times and tasks no longer apply, but credits,
       // bikes, upgrades and liveries carry over.
       const def = createDefaultProfile();
       try {
-        const old = JSON.parse(localStorage.getItem(LEGACY_PROFILE_KEY) ?? 'null') as Partial<PlayerProfile> | null;
-        if (old) {
+        const old = JSON.parse(store.getItem(LEGACY_PROFILE_KEY) ?? 'null') as Partial<PlayerProfile> | null;
+        if (old && typeof old === 'object') {
           def.mudCoins = Math.max(def.mudCoins, old.mudCoins ?? 0);
           if (old.unlockedBikes?.length) def.unlockedBikes = old.unlockedBikes.filter((id) => BIKES.some((b) => b.id === id));
           if (!def.unlockedBikes.length) def.unlockedBikes = [BIKES[0].id];
           if (old.selectedBikeId && def.unlockedBikes.includes(old.selectedBikeId)) def.selectedBikeId = old.selectedBikeId;
           def.upgrades = { ...def.upgrades, ...(old.upgrades ?? {}) };
           // Bikes were redesigned, so liveries reset to the new defaults.
+          // A returning player from before the overhaul: same migration, same notice.
+          onMigrate();
+          return migrateProfile(def, createDefaultProfile());
         }
       } catch {
         // ignore unreadable legacy data
@@ -89,6 +117,10 @@ export function loadProfile(): PlayerProfile {
     else delete merged.levelRecords;
     if (!merged.unlockedBikes.includes(merged.selectedBikeId)) {
       merged.selectedBikeId = merged.unlockedBikes[0];
+    }
+    if (needsMigration(parsed)) {
+      onMigrate();
+      return migrateProfile(merged, def);
     }
     return merged;
   } catch {

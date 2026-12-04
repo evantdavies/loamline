@@ -8,9 +8,9 @@ import { getZoneMeta } from '../data/zones';
 import type { GameEngine } from '../engine/GameEngine';
 import type { GeneratedZoneId } from '../types';
 import { formatCustomId, parseGenId } from '../world/gen/codec';
+import { compileTrail2 } from '../world/gen/compile2';
 import {
   checkLayout,
-  compileTrail,
   CompiledTrail,
   defaultPiece,
   MAX_PIECES,
@@ -22,7 +22,6 @@ import {
   THEME_LABELS,
   TrailHeader,
 } from '../world/gen/pieces';
-import { paceRun } from '../world/gen/pace';
 import { builderWarnings } from '../world/gen/warnings';
 import { customDifficulty, isGenZoneId } from '../world/TrailGen';
 import { drawTrailMap } from './trailMap';
@@ -68,7 +67,7 @@ const STARTER: Piece[] = [
 ];
 
 const PIECE_ICON: Record<PieceKind, string> = {
-  S: '│', L: '↰', R: '↱', O: '∿', A: '⌓', G: '⌒', D: '⌐', K: '⁂', T: '≋', M: '≈', W: '▬', B: '╤', J: '⟋', P: 'Y', C: '⚑',
+  S: '│', L: '↰', R: '↱', O: '∿', A: '⌓', G: '⌒', D: '⌐', K: '⁂', T: '≋', M: '≈', W: '▬', B: '╤', J: '⟋', P: 'Y', C: '⚑', H: '⇣',
 };
 
 export interface BuilderOptions {
@@ -89,7 +88,7 @@ class TrailBuilder {
   private header: TrailHeader = { theme: 2, width: 1, slope: 0 };
   private pieces: Piece[] = [];
   private selected = -1;
-  private compiled: CompiledTrail | null = null;
+  private compiled: (CompiledTrail & { est?: { time: number } }) | null = null;
   private msg = '';
   private showSaved = false;
   private onResize = (): void => this.drawMap();
@@ -142,14 +141,16 @@ class TrailBuilder {
   private render(): void {
     const id = this.id;
     try {
-      this.compiled = compileTrail(this.header, this.pieces);
+      // The builder makes version-2 trails (src/world/gen/compile2.ts).
+      this.compiled = compileTrail2(this.header, this.pieces);
     } catch {
       this.compiled = null;
     }
     const meta = id ? getZoneMeta(id) : null;
     const warnings = this.compiled ? builderWarnings(this.header, this.pieces, this.compiled) : [];
     const finish = this.compiled ? Math.round(this.compiled.finishS) : 0;
-    const est = this.compiled ? paceRun(this.compiled.trail, this.compiled.finishS, 11).time : 0;
+    // A rider coasting off the brakes, as the compiler estimated it while laying the trail.
+    const est = this.compiled?.est ? this.compiled.est.time : 0;
     const errors = warnings.filter((w) => w.level === 'error').length;
     const listScroll = (this.el.querySelector('.tb-list') as HTMLElement | null)?.scrollTop ?? 0;
 

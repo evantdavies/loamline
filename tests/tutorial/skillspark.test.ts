@@ -274,6 +274,11 @@ test('physics: every station can be passed with scripted input (starter bike)', 
     return Math.max(-1, Math.min(1, err * 2.6));
   };
   type Mem = { fast?: boolean; b?: boolean };
+  /** Trail distance of the lip of the jump in a station. */
+  const lipOf = (st: SkillStation): number => {
+    const f = trail.feats.find((x) => x.lipAt !== undefined && x.s0 >= st.zoneStart - 0.5 && x.s0 < st.zoneEnd);
+    return f ? f.s0 + (f.lipAt ?? 0) : st.zoneStart;
+  };
   const policy: Record<string, (s: BikePhysicsState, st: SkillStation, m: Mem) => Partial<InputState>> = {
     pedal: (s, _st, m) => {
       if (!m.fast && s.speed < 5) return { throttle: 1 };
@@ -290,7 +295,13 @@ test('physics: every station can be passed with scripted input (starter bike)', 
     manual: (s, st) => (s.trailS < st.zoneStart ? {} : { pitch: s.pivotMode !== 'rear' || s.balance < 0.8 ? 1 : 0 }),
     stoppie: (s, st) => (s.trailS < st.zoneStart ? { throttle: s.speed < 7 ? 1 : 0 } : { pitch: -1, brake: 1 }),
     jump: () => ({}),
-    whip: (s) => (!s.grounded && s.airTime < 0.35 ? { lean: -1 } : {}),
+    // As the card teaches it: lean on the last of the lip, let go at about the top of the jump. (The
+    // whip builds through the first half of the air and comes back through the second; it is only
+    // banked once landed straight.)
+    whip: (s, st) => {
+      const toLip = (lipOf(st) - s.trailS) / Math.max(1, s.speed);
+      return (s.grounded && toLip > 0 && toLip < 0.25) || (!s.grounded && s.airTime < 0.45) ? { lean: -1 } : {};
+    },
     tabletop: (s) => (!s.grounded && s.airTime > 0.05 && s.airTime < 0.45 ? { tabletopHeld: true } : {}),
     barspin: (s, _st, m) => {
       if (!s.grounded && s.airTime > 0.04 && !m.b) {
@@ -312,14 +323,20 @@ test('physics: every station can be passed with scripted input (starter bike)', 
     tut.practice(st.id);
     const m: Mem = {};
     let t = 0;
+    let air = 0;
     while (t < 30 && !tut.isLearned(st.id)) {
       const s = physics.state;
       const inp = { ...blank, steer: steerTo(s), ...(s.crashed ? {} : pol(s, st, m)) };
       physics.step(1 / 120, inp, world);
       tut.update(1 / 120);
       t += 1 / 120;
+      if (!physics.state.grounded) air = Math.max(air, physics.state.airTime);
     }
-    results.push(`${st.id}:${tut.isLearned(st.id) ? 'ok' : 'FAIL'}(${t.toFixed(1)}s, misses ${tut.missesAt(st.id)})`);
+    results.push(`${st.id}:${tut.isLearned(st.id) ? 'ok' : 'FAIL'}(${t.toFixed(1)}s, misses ${tut.missesAt(st.id)}${air > 0.3 ? `, air ${air.toFixed(2)} s` : ''})`);
+    // Room for the move: the trick jumps give the air the trick needs (a whip about 0.75 s with the
+    // lean set up on the lip, a tabletop 0.8 s to lay flat and stand back up), the big ones more.
+    const need = st.id === 'jump' ? 0.6 : st.id === 'spin' || st.id === 'backflip' ? 1.15 : st.id === 'whip' || st.id === 'tabletop' || st.id === 'barspin' || st.id === 'nohander' ? 0.85 : 0;
+    if (need > 0) assert.ok(air >= need, `${st.id}: ${air.toFixed(2)} s of air, wants ${need} s`);
   }
   console.log(results.join('  '));
   for (const r of results) assert.match(r, /:ok/, r);

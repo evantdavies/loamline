@@ -1,0 +1,45 @@
+/* One-time "trails rebuilt" notice at the top of the main menu (src/ui/RebuildNotice.ts). */
+
+.rb-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(230, 185, 76, 0.45);
+  background: rgba(36, 30, 14, 0.86);
+  color: var(--text);
+  font-family: var(--m-sans);
+}
+
+.rb-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rb-notice-text strong {
+  font-family: var(--m-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--accent-gold);
+}
+
+.rb-notice-text span {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: rgba(245, 244, 240, 0.82);
+}
+
+.rb-notice-ok {
+  flex: none;
+  min-height: 36px;
+}
+
+@media (max-width: 480px) {
+  .rb-notice {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

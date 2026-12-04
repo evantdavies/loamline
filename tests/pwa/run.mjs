@@ -290,7 +290,8 @@ try {
   check('offline: finish card shown', await page.evaluate(() => !!document.querySelector('.fin-time')));
   const daily = await page.evaluate(() => {
     const d = new Date();
-    return `gen:1.d${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
+    // Today's trail is a version-2 id since the realism overhaul (src/world/gen/codec.ts).
+    return `gen:2.d${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
   });
   const r2 = await rideToFinish(page, daily);
   check(`offline: full ride on today's trail (${daily})`, r2.finished, r2);

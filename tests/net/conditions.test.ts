@@ -53,7 +53,7 @@ test('conditions: room snapshots validate the condition code', () => {
   for (const bad of ['', '1', '13000', '130000', '200000', '100100', 'x', 12, null, { a: 1 }, '1222000']) {
     assert.equal(parseRoom({ ...base, cd: bad }), null, `rejects ${JSON.stringify(bad)}`);
   }
-  assert.equal(NET_PROTOCOL, 3, 'conditions bumped the wire protocol');
+  assert.ok(NET_PROTOCOL >= 3, 'conditions bumped the wire protocol');
 });
 
 test('rider levels: the host picks one, everyone sees it, the countdown carries it, a late joiner gets it', async () => {
@@ -103,5 +103,6 @@ test('rider levels: a room snapshot reads a missing or unreadable level as Easy 
   for (const bad of ['', 'EXPERT', 'hard', 3, null, { a: 1 }, ['expert'], '__proto__']) {
     assert.equal(parseRoom({ ...base, dl: bad })?.dl, 'easy', `reads ${JSON.stringify(bad)} as Easy`);
   }
-  assert.equal(NET_PROTOCOL, 3, 'levels ride as an optional field: no protocol bump');
+  // Levels alone rode as an optional field (no bump); the realism overhaul (rebuilt trails) made it 4.
+  assert.equal(NET_PROTOCOL, 4, 'levels ride as an optional field: only the overhaul bumped the protocol');
 });

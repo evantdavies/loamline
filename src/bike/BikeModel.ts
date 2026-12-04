@@ -3,6 +3,7 @@ import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig } from '../types
 import { BikeMaterials, BikeRig, buildBike, createBikeMaterials, poseRear, poseSteer } from './bikeParts';
 import { J, Rider, RiderPose, RideInput, createRideInput, fillHandContacts } from './Rider';
 import { ModelDetail, clamp, lerp, num, smoothstep } from './geo';
+import { WHIP_MAX, tabletopSide } from './whipStyle';
 
 /**
  * Loamline bike + rider.
@@ -373,23 +374,31 @@ export class BikeModel {
     this.root.rotation.set(0, num(s.yaw) + (crashed ? 0 : num(s.spinAngle)), 0);
 
     // ---- Pitch / whip / roll about the active pivot --------------------------------
-    const whipFrac = crashed || !!s.grounded ? 0 : clamp(Math.abs(whip) / 1.57, 0, 1.05) * this.air;
-    // Anchor airborne whips forward near the front triangle so the rear wheel swings out in a
-    // wide 90° arc while the bars stay planted under the rider's chest.
+    const whipFrac = crashed || !!s.grounded ? 0 : clamp(Math.abs(whip) / WHIP_MAX, 0, 1.05) * this.air;
     let pivotY = this.pivotY;
-    let pivotZ = this.pivotZ + 0.26 * whipFrac;
-    const whipPitchDip = 0.34 * whipFrac * (1 - this.flipTuck);
-    // Note: in airborne whips rollIn is already driven to ~-1.04 * sign(whip), laying the bike flat
-    // onto its inside flank while yaw swings a full 1.0x up to 90°+ (1.64 rad).
-    _euler.set(-pitch + whipPitchDip, whip, rollIn + tabletop * 0.95, 'YXZ');
+    let pivotZ = this.pivotZ;
+    // A whip brings the rear end up as well as round: the nose drops a little as the bike lays over.
+    const whipPitchDip = 0.3 * whipFrac * (1 - this.flipTuck);
+    // Yaw, then pitch, then roll about the bike's own long axis: the bike lays over toward the side
+    // its nose has turned to (the physics drives roll with the whip angle, and a tabletop adds to
+    // it), so from behind the rider sees the top of the bike and the wheels swing out ahead.
+    // (A tabletop lays the bike the way it is already going, and the two together stop short of upside down.)
+    const ttSide = tabletopSide(whip);
+    const rollAll = tabletop > 0.001 ? clamp(rollIn + ttSide * tabletop * 0.95, -STYLE_ROLL_MAX, STYLE_ROLL_MAX) : rollIn;
+    _euler.set(-pitch + whipPitchDip, whip, rollAll, 'YXZ');
     this.wheelPivot.quaternion.setFromEuler(_euler);
+    // The bike does not hinge about its middle. The rider's hands hold the front end roughly on
+    // the line of flight, under the chest, while hips and legs swing the rear out: the whip's yaw
+    // turns about a point near the steering axis. (Pitch and roll stay about the centre of mass.)
+    const yawFwd = (crashed ? 0 : this.air) * WHIP_PIVOT_FWD * rig.crown.z;
+    const yawOffX = -yawFwd * Math.sin(whip);
+    const yawOffZ = yawFwd * (1 - Math.cos(whip));
     let lift = 0;
-    // Style: the bars are turned into a tabletop (front wheel laid flat) and strongly
-    // counter-steered against a 90° Goldstone whip so the front wheel points down the landing.
-    // In first-person POV we moderate the bar counter-rotation slightly so the rider clearly sees
-    // the bars & front triangle swing sideways underneath the helmet cam.
-    const whipBarK = this.firstPerson ? 0.34 : 0.66;
-    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-tabletop * 0.42 - whip * whipBarK, -1.08, 1.08) * this.air;
+    // Style: the bars are turned into a tabletop (front wheel laid flat), and turned back against a
+    // whip, toward the direction of travel, so the front wheel keeps pointing at the landing.
+    // (A little less in helmet view, so the bars are seen to swing out under the rider.)
+    const whipBarK = this.firstPerson ? 0.45 : 0.62;
+    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-ttSide * tabletop * 0.42 - whip * whipBarK, -1.08, 1.08) * this.air;
     let steer = steerIn + barspin + styleSteer;
     if (crashed) {
       // The bike lets go of whatever attitude it had and topples onto its side.
@@ -405,7 +414,7 @@ export class BikeModel {
       lift = 0.1 * Math.sin(Math.min(Math.PI, ct * 5.5)) + 0.028 * settle;
       steer = lerp(wrapPi(steer), this.fallDir * -0.62, smoothstep(0.05, 0.5, ct));
     }
-    this.wheelPivot.position.set(0, pivotY, pivotZ);
+    this.wheelPivot.position.set(yawOffX, pivotY, pivotZ + yawOffZ);
     this.bikeBody.position.set(0, -pivotY + lift, -pivotZ);
 
     // ---- Suspension: wheels stay put, the chassis sinks and pitches ------------------
@@ -465,7 +474,7 @@ export class BikeModel {
 
     // ---- Rider ---------------------------------------------------------------------------
     if (!crashed || !this.haveRidePose) {
-      this.fillRideInput(s, steerIn + barspin + styleSteer, pitch, rollIn, whip, tabletop, rig.travelRear * rc);
+      this.fillRideInput(s, steerIn + barspin + styleSteer, pitch, rollAll, whip, ttSide * tabletop, rig.travelRear * rc);
       this.rider.solveRide(inp, this.poseLocal);
       // The first-person point follows the upper body, but only part of the way:
       // a full-range dip would bury the camera behind the bars in a deep crouch.
@@ -491,11 +500,11 @@ export class BikeModel {
       cam.addScaledVector(_v1, clamp(lead - cam.dot(_v1), 0, 0.14) * flipFade);
       this.poseRide.copy(this.poseLocal).transform(this.chassisMatrix, this.chassisQuat);
       if (this.firstPerson && whipFrac > 0.01) {
-        // Lift the helmet cam to true goggle height above the arms & stem in root space so you
-        // look cleanly down at the handlebars, hands, front wheel, and frame kicked 90° sideways!
+        // Helmet view of a whip: the eye stays on the line of flight, a little above and behind
+        // the bars, so the bars, front wheel and frame are seen to swing out underneath.
         this.poseRide.cam.x = lerp(this.poseRide.cam.x, 0, 0.9 * whipFrac);
-        this.poseRide.cam.y = lerp(this.poseRide.cam.y, this.camRest.y + 0.22, 0.88 * whipFrac);
-        this.poseRide.cam.z = lerp(this.poseRide.cam.z, 0.06, 0.85 * whipFrac);
+        this.poseRide.cam.y = lerp(this.poseRide.cam.y, this.camRest.y + 0.14, 0.88 * whipFrac);
+        this.poseRide.cam.z = lerp(this.poseRide.cam.z, this.camRest.z - 0.06, 0.85 * whipFrac);
       }
       this.haveRidePose = true;
     }
@@ -533,13 +542,14 @@ export class BikeModel {
     inp.crouch = inp.shift = inp.lean = inp.pedal = inp.crankAngle = 0;
     inp.handsOff = inp.armsOut = inp.airExtend = inp.airTuck = inp.heave = 0;
     inp.pitchComp = inp.rollComp = inp.yawComp = inp.steer = 0;
-    inp.spinLead = inp.flipTuck = inp.flipLook = inp.style = inp.pop = 0;
+    inp.spinLead = inp.flipTuck = inp.flipLook = inp.style = inp.pop = inp.square = 0;
     inp.tilt.identity();
     fillHandContacts(inp, rig, 0, 0);
     this.rider.solveRide(inp, this.poseLocal);
     this.camRest.copy(this.poseLocal.cam);
   }
 
+  /** `roll` is the bike's whole lay-over (tabletop included); `tabletop` is signed (+ = laid to the right). */
   private fillRideInput(
     s: ModelState,
     steer: number,
@@ -610,12 +620,19 @@ export class BikeModel {
     const p = wrapPi(pitch);
     const pitchFade = 1 - smoothstep(0.9, 1.5, Math.abs(p));
     inp.pitchComp = clamp(p, -0.8, 0.8) * (p < 0 ? 0.7 : 0.5) * pitchFade;
-    const airRoll = roll + tabletop * 0.95;
+    const airRoll = roll;
     inp.rollComp = -(airRoll * 0.58);
     inp.yawComp = -(whip * 0.52);
+    // Whip / tabletop: shoulders and head stay square to the trail while the bike goes sideways.
+    inp.square = air * (1 - this.flipTuck) * smoothstep(0, 1, Math.max(Math.abs(whip) / 0.9, Math.abs(airRoll) / 0.75));
     inp.tilt.copy(this.chassisQuat);
   }
 }
+
+/** Where a whip's yaw turns about: this share of the way from the middle of the wheelbase to the fork crown. */
+const WHIP_PIVOT_FWD = 0.9;
+/** The most a whip and a tabletop together lay the bike over (rad). */
+const STYLE_ROLL_MAX = 1.32;
 
 /** How much of the upper body's travel the first-person point follows (per chassis axis). */
 const FP_FOLLOW_X = 0.6;

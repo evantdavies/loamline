@@ -12,7 +12,10 @@ import type { GameEngine } from '../engine/GameEngine';
 import type { GeneratedZoneId, ZoneId, ZoneMeta } from '../types';
 import { GenOptions, idFromUserText, MAX_GEN_ID_LENGTH, parseGenId, STYLE_CHOICES } from '../world/gen/codec';
 import { THEME_LABELS } from '../world/gen/pieces';
-import { compileGen, dailyZoneId, formatYmd, genOptionsOf, genSeedCode, genToCustomId, isGenZoneId, randomZoneId, utcYmd } from '../world/TrailGen';
+import { compileGen, dailyZoneId, formatYmd, genOptionsOf, genSeedCode, genToCustomId, isGenZoneId, isLegacyGenId, randomZoneId, utcYmd } from '../world/TrailGen';
+
+/** One line on the card of a trail made before the realism overhaul (a `gen:1` id). */
+const LEGACY_TRAIL_NOTE = 'Made for the old physics, before the trails were rebuilt: it rides the old layout, and its jumps were sized for pedalling speed.';
 import { drawTrailMap } from './trailMap';
 import { DAILY_REWARD, DAILY_STREAK_BONUS, DAILY_STREAK_BONUS_MAX, genState, liveStreak, recordDailyFinish, touchGenTrail } from './trailsStore';
 import { dailyConditionHtml, endlessOptionHtml, pickerHtml } from './ConditionsUI';
@@ -153,7 +156,7 @@ export class TrailsUI {
       this.linkError = '';
     } else {
       this.linkId = null;
-      this.linkError = parseGenId(id) === null && /^gen:([2-9]|\d{2,})\./.test(id)
+      this.linkError = parseGenId(id) === null && /^gen:([3-9]|\d{2,})\./.test(id)
         ? 'That trail was made with a newer version of Loamline. Reload the page to update, then try the link again.'
         : 'That trail link is broken or incomplete. Ask for the link again.';
     }
@@ -269,6 +272,7 @@ export class TrailsUI {
       </div>
       <canvas class="tg-map" data-tg-map="${esc(id)}" aria-label="Map of ${esc(meta.name)}"></canvas>
       <p class="tg-desc">${esc(meta.description)}</p>
+      ${isLegacyGenId(id) ? `<p class="tg-old">${LEGACY_TRAIL_NOTE}</p>` : ''}
       <div class="tg-medals">
         <span><i class="h2-medal gold"></i>${formatTime(mt.gold)}</span>
         <span><i class="h2-medal silver"></i>${formatTime(mt.silver)}</span>

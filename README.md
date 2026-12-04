@@ -4,6 +4,9 @@ A first-person, physics-driven mountain bike game for the browser. Nine trails, 
 flat-shaded worlds. TypeScript + Vite + Three.js, no assets — every mesh, sound and trail is generated
 in code.
 
+Speed comes from the hill, as on a real bike: the trails are steep, and every jump, berm and set of
+rollers is built for the speed a rider carries into it off the brakes. See [Speed and the hill](#speed-and-the-hill).
+
 **Play:** https://evantdavies.github.io/loamline/
 
 ```bash
@@ -14,17 +17,20 @@ npm run build    # type-check + production build into dist/
 
 ## Trails
 
+All nine were rebuilt for the realism overhaul: each is benched into a real hillside and drops 80 to
+200 m from top to bottom.
+
 | Trail | What it is |
 | --- | --- |
-| **Honey Run** | Golden-hour meadow flow trail. Logs to hop, rollers to pump, small tabletops, one drop. |
-| **Red Mesa** | Desert jump line at sunset: tabletops, gap jumps, a step-down. |
-| **Mossback** | Tight forest singletrack: roots, rock gardens, mud, timber ladder bridges. |
-| **Tinderbox** | Fast autumn flow: rhythm rollers, linked berms, a river bridge. |
-| **Headland** | Cliff-top coastal trail above the sea. |
-| **Slate Works** | Quarry freeride: big drops, a scaffold kicker, 13 hidden cowbells. |
-| **Night Shift** | A lantern-lit jump park under a full moon, with a lamp on the bars. |
-| **Whiteout** | A snowbound forest descent. |
-| **First Light** | A kilometre of alpine ridge at dawn. Everything at once, faster. |
+| **Honey Run** | Green meadow flow trail zig-zagging down a hillside: logs to hop, rollers to pump, linked berms, small tables, a step-down and a hip. |
+| **Red Mesa** | Machine-built desert jump line: medium tables, a step-down, a hip off a berm and a gap with a chicken line, linked by big berms. |
+| **Mossback** | Technical singletrack in old-growth forest: roots, rock gardens with a fast and a safe line, tight flat corners, off-camber traverses, short chutes. |
+| **Tinderbox** | The fastest trail: long sweeping berms through autumn woods, fast tables, pump rollers and a big step-down. Carrying speed, and controlling it, is the challenge. |
+| **Headland** | Cliff-top flow above the sea: exposed traverses, linked berms, rock-ledge drops and a fast final straight. The wind matters here. |
+| **Slate Works** | Steep technical descent down the benches of an old quarry: a long chute, a rock roll, an off-camber ledge walk, 13 hidden cowbells. |
+| **Night Shift** | A lantern-lit jump park with the biggest jumps in the game: large tables and gaps, a step-up, a rhythm section, a lamp on the bars. |
+| **Whiteout** | Technical descent in a snowbound forest: steep chutes and rock rolls, wooden drops, switchbacks, and benches to recover on. |
+| **First Light** | The finale: the longest and hardest descent, along an alpine ridge at dawn. Scree chutes, big slabs, steep switchbacks, drops and a big jump near the bottom. |
 
 Each trail has bronze / silver / gold times, split times against your personal best, and a task list.
 
@@ -36,6 +42,14 @@ scores more, and riding it cleanly pays a bonus.
 new at 00:00 UTC, with a day streak), **Random trail** (pick length, difficulty, style and scenery;
 every trail has a short code to share) and a **Trail builder** (stack pieces, test-ride, copy a link).
 A trail link is `…/?trail=<id>`: the id carries the whole trail, so nothing is stored on a server.
+Generated trails are built like the hand-made ones: benched into a hillside, at real grades, with
+every jump, berm and roller sized for the speed a rider rolls into it (the generator works that speed
+out as it lays the trail, so a trail can be built from its id on any device). Harder trails get
+bigger jumps with steeper run-ins, gaps (with a filled-in strip down one side to roll), step-downs
+and, on technical trails, steep chutes. Ids made now start `gen:2`. A link from before the overhaul
+(`gen:1…`) still opens exactly the trail it always did, with a one-line note on its card that it was
+made for the old physics. Tests: `node tests/trailgen/run.mjs`; rides of many generated trails with
+the reference riders: `node tools/sim/run.mjs tests/trailgen/gen2-ride.ts --seeds 4`.
 
 **Skills Park** (main menu, and offered on the first-ride briefing) is a wide practice trail that teaches
 one move per station: pedal and brake, berm, bunny hop, pump, manual, stoppie, a jump, whip, tabletop,
@@ -52,18 +66,49 @@ the map (left to right on a phone held sideways), so a left-hand bend bends left
 turns it off. In a race on a phone held sideways there is no room for it and the markers on the
 progress bar stand in. Code: `src/ui/MiniMap.ts`; tests: `npm run test:map`.
 
+## Speed and the hill
+
+- **The hill makes the speed.** Gravity (9.81 m/s²) pulls you down the slope; rolling resistance
+  (more on grass and mud, less on timber) and air drag hold you back, so the bike settles at the speed
+  the slope gives. Flow trails roll at about 9-13 m/s (30-45 km/h) and faster on open straights;
+  technical sections are ridden at 3-8 m/s; a steep chute runs away with you if you let go of the
+  brakes. Bikes differ by about a tenth in how fast they roll.
+- **Pedalling** gets you going from a standstill and over flat bits, and fades out as you spin out
+  at about 8-9 m/s. It is not a way to hold top speed.
+- **Brakes** are only as good as the tyres. Grab a full handful on a steep face and you go over the
+  bars: shift your hips back, or feather them (a trigger on a pad).
+- **Corners have a speed limit.** Berms carry speed; flat and off-camber corners need braking before
+  them; go in too hot and the bike slides wide or washes out.
+- **Jumps are built for rolling speed.** Roll in off the brakes and you land on the downslope past the
+  knuckle: the sweet spot. Drag the brakes and you come up short onto the deck (a gap's floor, if it
+  is a gap); pedal in, or ride a faster bike, and you overshoot onto the flat. The sweet spot is a few
+  m/s wide: 3-4 on green jumps, narrower on black ones.
+- **Whips** build from the lip and come back before you land; how far the bike gets sideways depends
+  on how long you are in the air and how you set it up.
+- **Stuck?** Stop in a gap's floor or a hole and stop making progress, and after a few seconds the
+  banner says how to rewind (**R**, pad **RB**, the ↺ button on touch). In a solo run you are put back
+  up the trail automatically a few seconds later, sooner on Easy. In multiplayer only the hint shows.
+
 ## Rider levels
 
-Pick how forgiving the bike is: **Easy** (the handling the game has always had, and the default),
-**Normal** or **Expert**. The picker sits at the top of the trail select screen, with a line on what
-each level does, and in Settings. A new level applies from your next start or restart.
+Pick how much help you get: **Easy** (the default), **Normal** or **Expert**. The picker sits at the
+top of the trail select screen, with a line on what each level does, and in Settings. A new level
+applies from your next start or restart. The hill, the bike, the trail and the flight through the air
+are the same at every level; what changes is the margin for error and the help.
 
-- **Normal:** overshoot a jump onto the flat and it costs speed, or crashes you if it is bad; the
-  ground beside the trail is rough and slow.
-- **Expert:** land on the downslope or crash; trees and rocks stop you sooner; leave the trail and the
-  run is over.
+- **Expert:** the real thing, no aids. Land on the downslope or crash; ask too much of the tyres and the
+  front washes out; a full brake on a steep face throws you over the bars; trees and rocks stop you
+  sooner; leave the trail and the run is over.
+- **Normal:** real speeds and real jumps, with wider margins: a bad landing costs speed before it
+  costs the run, a little more grip, more room off the trail. No aids.
+- **Easy:** rider aids on, so a child can finish every trail and it is still the same sport: forgiving
+  landings, extra grip, brakes that never throw you, and help with speed. Before a jump it trims your
+  speed toward the middle of the sweet spot, it brakes you into corners, and it holds you back on
+  steep chutes; the ground beside the trail is forgiving.
 - The trail, the gates, the clock and the medal times are the same at every level: judging your speed
   into the jumps costs almost no time, so a medal on Expert is the same time earned the hard way.
+- Medal times come from reference rides on the starter bike on Expert: gold is the faster of a clean,
+  judged ride; silver about 9 % slower; bronze a careful ride. Coasting on Easy earns silver or bronze.
 - On Normal and Expert a landing that was nearly a crash shows **HEAVY LANDING** and costs speed.
   Drops are judged more gently than jumps, because how hard a drop lands does not depend on speed.
 - **Records:** each level keeps its own best time, splits, score, medals and ghost on every trail (and
@@ -216,6 +261,21 @@ Ride with up to eight friends live, on desktop or phone.
   host changes, hostile peers); `tests/e2e/multiplayer.mjs` races two real pages, including a Trick
   Jam round and a rider joining mid-race to watch.
 
+## Saved data and the overhaul
+
+The realism overhaul changed the physics and rebuilt every trail, so times set before it describe
+rides that can no longer happen. The first time you load this version, once:
+
+- **Kept:** credits, bikes, upgrades and paint, settings (rider level included), finished tasks (their
+  credits were paid), cowbells found, the first-ride briefing and skills-park progress, your rider
+  name, the trail-of-the-day streak and your conditions picks.
+- **Reset:** best times, scores, medals and split times on every trail (built-in and generated), the
+  records at every level and in every condition, your own ghosts, saved rival ghosts, and saved
+  replays of the built-in trails (replays of generated trails are kept: those trails did not change).
+- A short notice in the main menu says so the first time, until you tap **Got it**. Nothing is shown
+  to a new player. Odd or damaged saved data is repaired, never trusted, and never stops the game
+  loading. Code: `src/data/migration.ts`; tests: `npm run test:migration`.
+
 ## Ghost links
 
 Your best run on each trail rides beside you as a pale ghost. You can also send a run to a friend
@@ -232,7 +292,8 @@ as a link, with no server or account: the whole run is packed into the link itse
   "You beat … by …" or "… behind …", with **Send it back**.
 - Ghosts are not shown in multiplayer races.
 - A ghost only rides on the trail layout it was recorded on. If a trail changes, your old ghost
-  and best split times are dropped (the best time stays), and an older rival link says so.
+  and best split times are dropped (the best time stays), and an older rival link says so: a link
+  recorded before the trails were rebuilt is refused with a note that the trail has changed since.
 - **Times in links are not verified.** Anyone can edit a link, so this is for racing friends, not a
   leaderboard.
 - The run sits in the `#g=` part of the address, which browsers never send to a web server. If a
@@ -242,20 +303,30 @@ as a link, with no server or account: the whole run is packed into the link itse
 ## How it works
 
 - **`src/world/Trail.ts`** — trails are written as short scripts (segments with a grade and a turn,
-  plus sculpted features: rollers, tabletops, gaps, drops, rock gardens). The result is an analytic
+  plus sculpted features). The speed-designed pieces (tabletop, gap, step-down, step-up, hip, drop,
+  rhythm, pump rollers, chute, rock roll, rock garden, root lattice, off-camber, berm, flat corner,
+  switchback; maths in `TrailDesign.ts`) are each sized from a speed. The result is an analytic
   height function, so what you see and what the physics rides on are the same surface.
+- **`tools/trailcheck/`** — rides a trail in Node with reference riders (`tools/sim/rider.ts`: rolling
+  off the brakes, careful, clean, flat out) and reports every jump, corner and technical piece; its
+  `--fit` mode sizes a hand-built trail's pieces for the rolling speed it measures. See its README.
+- **`src/world/gen/`** — generated trails: `generator2.ts` picks the pieces, `compile2.ts` lays them
+  with the trail kit, sizing each from a rolling-speed estimate (`speed2.ts`); the version-1 files
+  still build every `gen:1` id exactly as before.
   `split()` opens the trail into two lanes round a planted island: a signed hard line (gap, drop,
   skinny, rock line) beside a safer one. Ride the hard line cleanly for a bonus.
 - **`src/world/Terrain.ts`** — the hillside is fitted around the trail, meshed as a jittered triangle
   grid, with a finer ribbon mesh carrying the tread, berms and jumps.
-- **`src/physics/BikePhysics.ts`** — speed lives along the surface; the chassis is a sprung mass, so
-  lips, crests and drops launch the bike without scripted triggers. Pitch is an inverted pendulum
+- **`src/physics/BikePhysics.ts`** — speed lives along the surface and comes from the hill: gravity
+  along the slope, rolling resistance by surface, air drag set per bike, pedalling that fades out by
+  8-9 m/s, brakes and corners limited by tyre grip. The chassis is a sprung mass, so lips, crests
+  and drops launch the bike without scripted triggers, and the flight is ballistic. Pitch is an inverted pendulum
   about whichever wheel is on the ground, which makes manuals and stoppies a balance game.
 - **`src/bike/`** — the bike is built in code from its spec and a per-bike design (`bikeDesign.ts`:
   angles, tube shapes, suspension layout, tyres), with a four-bar linkage that moves through its
   travel; the rider is an IK puppet. Both come in two detail levels: hero for your own bike,
   standard for other riders and ghosts.
-- **`src/world/Zones.ts`**, **`ZonesExtra.ts`** — the trail scripts. **`src/world/Themes.ts`** — palettes, light, scenery.
+- **`src/world/Zones.ts`**, **`src/world/trails/`** — the trail scripts. **`src/world/Themes.ts`** — palettes, light, scenery.
 - **`src/audio/`** — all sound is synthesised. `SoundEngine.ts` plays the effects; `Music.ts` drives a
   generated soundtrack (one style per trail theme, seeded by the trail id) that builds with speed,
   opens up in the air, stumbles on a crash and resolves at the finish. Music Volume in Settings;

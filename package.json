@@ -13,7 +13,10 @@
     "test:nav": "node tests/nav/run.mjs",
     "test:pwa": "node tests/pwa/run.mjs",
     "test:difficulty": "node tests/difficulty/run.mjs",
+    "test:trailkit": "node tests/trailkit/run.mjs",
+    "test:whips": "node tests/whips/run.mjs",
     "test:map": "node tests/minimap/run.mjs",
+    "test:migration": "node tests/migration/run.mjs",
     "icons": "node tools/icons/render.mjs"
   },
   "dependencies": {

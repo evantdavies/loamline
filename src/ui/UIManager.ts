@@ -15,6 +15,7 @@ import { bindLevelSetting, LevelsUI, levelPickerHtml, levelSettingRowHtml, level
 import { bestAt, medalTimesAt, selectedLevel } from './levelsStore';
 import { bindMusicSetting, musicSettingRowHtml } from '../audio/MusicSettings';
 import { bindInstall, installNavHtml } from '../pwa/pwa';
+import { bindRebuildNotice, rebuildNoticeHtml } from './RebuildNotice';
 import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
 
 type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings' | 'intro';
@@ -269,6 +270,7 @@ export class UIManager {
         </header>
 
         <nav class="menu-nav" aria-label="Main menu">
+          ${rebuildNoticeHtml(profile)}
           <button class="nav-btn primary" data-action="open-zones">
             <div class="nav-btn-main">
               <span class="nav-title">Ride</span>
@@ -313,8 +315,8 @@ export class UIManager {
           <div class="menu-controls-strip">
             ${
               this.touchActive()
-                ? '<span><b>Left stick</b> Steer, Manual &amp; 90° Whip</span><span class="m-dot">·</span><span><b>Right pad</b> Pedal, Brake, Hop &amp; Pump</span>'
-                : '<span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Ride &amp; Steer</span><span class="m-dot">·</span><span><kbd>←</kbd><kbd>→</kbd> Lean &amp; 90° Whip</span><span class="m-dot">·</span><span><kbd>↓</kbd><kbd>↑</kbd> Manual / Flip</span><span class="m-dot">·</span><span><kbd>Space</kbd> Hop</span><span class="m-dot">·</span><span><kbd>Shift</kbd> Pump</span>'
+                ? '<span><b>Left stick</b> Steer, Manual &amp; Whip</span><span class="m-dot">·</span><span><b>Right pad</b> Pedal, Brake, Hop &amp; Pump</span>'
+                : '<span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Ride &amp; Steer</span><span class="m-dot">·</span><span><kbd>←</kbd><kbd>→</kbd> Lean &amp; Whip</span><span class="m-dot">·</span><span><kbd>↓</kbd><kbd>↑</kbd> Manual / Flip</span><span class="m-dot">·</span><span><kbd>Space</kbd> Hop</span><span class="m-dot">·</span><span><kbd>Shift</kbd> Pump</span>'
             }
           </div>
         </footer>
@@ -326,6 +328,7 @@ export class UIManager {
     this.bindMenuEvents();
     this.mp.mountMenu(this.root);
     this.tutorialUi.mountMenu(this.root);
+    bindRebuildNotice(this.root, profile, () => this.render());
   }
 
   private buildZonesModalHtml(): string {
@@ -447,14 +450,14 @@ export class UIManager {
           <div class="panel-body">
             ${
               this.touchActive()
-                ? row('<kbd>STICK</kbd>', 'Left thumb steers', 'Slide sideways to carve smoothly. Pull down to lift into a manual, push up while braking to stoppie. In the air, kick out a 90° whip and release to bring it back.') +
+                ? row('<kbd>STICK</kbd>', 'Left thumb steers', 'Slide sideways to carve smoothly. Pull down to lift into a manual, push up while braking to stoppie. For a whip, slide it sideways as you leave a lip and let go at the top: the bike swings out and comes back before you land.') +
                   row('<kbd>PEDAL</kbd><kbd>BRAKE</kbd>', 'Right thumb rides', 'Rest your thumb on PEDAL. Slide between buttons without lifting.') +
                   row('<kbd>HOP</kbd>', 'Hop', 'Hold to crouch, release to pop — over logs, or off a lip for extra height.') +
                   row('<kbd>PUMP</kbd>', 'Pump', 'Hold down the back of rollers and landings for free speed.') +
                   row('<kbd>SPIN</kbd><kbd>TABLE</kbd><kbd>HANDS</kbd>', 'Mid-air tricks', 'Tap SPIN for a barspin, hold TABLE or HANDS for a tabletop or no-hander. Push the stick hard left or right to spin a 360.') +
                   row('<kbd>↺</kbd>', 'Rewind', 'Crashed, or want another hit at that jump? Rewind puts you back up the trail, rolling.')
                 : row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake, and smoothly carve the bars.') +
-                  row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into berms with ← →. Hold ↓ to manual, ↑ + S to stoppie. In the air, hold ← or → to throw a 90° whip and release to snap it back.') +
+                  row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into berms with ← →. Hold ↓ to manual, ↑ + S to stoppie. For a whip, lean ← or → as you leave a lip and let go at the top: the bike swings out and comes back before you land.') +
                   row('<kbd>Space</kbd>', 'Hop', 'Hold to crouch, release to pop — over logs, or off a lip for extra height.') +
                   row('<kbd>Shift</kbd>', 'Pump', 'Hold down the back of rollers and landings for free speed.') +
                   row('<kbd>F</kbd><kbd>G</kbd><kbd>H</kbd>', 'Mid-air tricks', 'F barspin, hold G tabletop, hold H no-hander. Steer + lean the same way (A + ← or D + →) to spin a 360.') +
@@ -541,7 +544,7 @@ export class UIManager {
                 <div class="bind-row"><span>Steer Left / Right</span><span class="bind-key">A / D</span></div>
                 <div class="bind-row"><span>Manual (Ground) · Backflip (Air)</span><span class="bind-key">↓ / K</span></div>
                 <div class="bind-row"><span>Stoppie (Ground) · Frontflip (Air)</span><span class="bind-key">↑ / I</span></div>
-                <div class="bind-row"><span>Carve Lean · 90° Whip (Hold Air)</span><span class="bind-key">← → / J L</span></div>
+                <div class="bind-row"><span>Carve Lean · Whip (Off the Lip)</span><span class="bind-key">← → / J L</span></div>
                 <div class="bind-row"><span>Bunny Hop (Hold &amp; Release)</span><span class="bind-key">Space</span></div>
                 <div class="bind-row"><span>Pump Rollers / Crouch</span><span class="bind-key">Shift</span></div>
                 <div class="bind-row"><span>Barspin (Mid-Air)</span><span class="bind-key">F</span></div>
@@ -561,7 +564,7 @@ export class UIManager {
                 <div class="bind-row"><span>Brake / Skid</span><span class="bind-key">LT / L2</span></div>
                 <div class="bind-row"><span>Manual · Backflip</span><span class="bind-key">Right Stick ↓</span></div>
                 <div class="bind-row"><span>Stoppie · Frontflip</span><span class="bind-key">Right Stick ↑</span></div>
-                <div class="bind-row"><span>Carve · 90° Whip</span><span class="bind-key">Right Stick ← →</span></div>
+                <div class="bind-row"><span>Carve · Whip</span><span class="bind-key">Right Stick ← →</span></div>
                 <div class="bind-row"><span>Bunny Hop</span><span class="bind-key">A / Cross</span></div>
                 <div class="bind-row"><span>Pump / Crouch</span><span class="bind-key">LB / L1</span></div>
                 <div class="bind-row"><span>Barspin · Tabletop</span><span class="bind-key">X / B</span></div>
@@ -572,7 +575,7 @@ export class UIManager {
 
               <div class="control-card">
                 <h3>Touch &amp; Riding Guide</h3>
-                <div class="bind-row"><span>Steer &amp; 90° Whip</span><span class="bind-key">Left stick ◄ ►</span></div>
+                <div class="bind-row"><span>Steer &amp; Whip</span><span class="bind-key">Left stick ◄ ►</span></div>
                 <div class="bind-row"><span>Manual · Stoppie · Flips</span><span class="bind-key">Left stick ▼ ▲</span></div>
                 <div class="bind-row"><span>Pedal, Brake, Hop, Pump</span><span class="bind-key">Right pad</span></div>
                 <div class="bind-row"><span>Barspin · Tabletop · Hands</span><span class="bind-key">SPIN / TABLE / HANDS</span></div>
@@ -582,12 +585,12 @@ export class UIManager {
                   ${
                     this.touchActive()
                       ? `
-                  <p><strong>90° Whips:</strong> Slide the stick sideways in the air to lay the bike flat and kick the tail 90° out — let go before landing to snap it back straight.</p>
+                  <p><strong>Whips:</strong> Slide the stick sideways as you leave the lip. The bike swings out through the first half of the air; let go at the top and it comes back straight before you land. More air, bigger whip.</p>
                   <p><strong>Manual &amp; Stoppie:</strong> Pull <kbd>▼</kbd> to manual and feather the green zone; push <kbd>▲</kbd> + <kbd>BRAKE</kbd> for a rolling stoppie.</p>
                   <p><strong>Flow:</strong> Ease into berms, hold <kbd>PUMP</kbd> down backsides, and <kbd>HOP</kbd> off lips for extra air.</p>
                   `
                       : `
-                  <p><strong>90° Whips:</strong> Hold <kbd>←</kbd> or <kbd>→</kbd> in the air to lay the bike flat and kick the rear wheel a full 90° sideways — release before touchdown to snap it back inline.</p>
+                  <p><strong>Whips:</strong> Lean <kbd>←</kbd> or <kbd>→</kbd> as you leave the lip. The bike swings out through the first half of the air; let go at the top and it comes back straight before you land. More air, bigger whip.</p>
                   <p><strong>Manual &amp; Stoppie:</strong> Hold <kbd>↓</kbd> and feather the balance zone; hold <kbd>↑</kbd> + <kbd>S</kbd> for rolling stoppies.</p>
                   <p><strong>Flow:</strong> Smoothly carve berms with <kbd>A</kbd>/<kbd>D</kbd> + <kbd>←</kbd>/<kbd>→</kbd>, hold <kbd>Shift</kbd> down backsides, and pop <kbd>Space</kbd> off lips.</p>
                   `
@@ -1488,6 +1491,10 @@ ${musicSettingRowHtml(s)}
     } else if (e.wrongWay) {
       banner = 'WRONG WAY';
       bannerCls = 'crash';
+    } else if (e.stuck.hint) {
+      // Stuck rule (src/engine/StuckWatch.ts): the rewind key, then the automatic rewind countdown.
+      const auto = e.stuck.rewindIn !== null ? ` · back up the trail in ${Math.ceil(e.stuck.rewindIn)}` : '';
+      banner = `STUCK?<small>${this.touchHud ? 'Tap ↺ to rewind' : 'R to rewind'}${auto}</small>`;
     }
     this.setHtml('banner', r.banner, banner);
     if (r.banner && this.hudCache.bannerCls !== bannerCls) {
@@ -1534,7 +1541,7 @@ ${musicSettingRowHtml(s)}
   private buildTrickListHtml(): string {
     const touch = this.touchActive();
     const tricks: [string, string, string][] = [
-      ['90° Whip', 'Hold ← or → in air, release to snap back', 'Stick ◄ ► in air, release to snap back'],
+      ['Whip', 'Lean ← or → off the lip, let go at the top', 'Stick ◄ ► off the lip, let go at the top'],
       ['Manual', '↓ on the ground, feather balance', 'Stick ▼ on the ground'],
       ['Stoppie', '↑ + S on the ground', 'Stick ▲ + BRAKE'],
       ['Barspin', 'F in the air', 'Tap SPIN in the air'],
@@ -1616,7 +1623,7 @@ ${musicSettingRowHtml(s)}
               <div><span>Longest manual</span><strong>${st.maxManualTime.toFixed(1)} s</strong></div>
               <div><span>Tasks</span><strong>${doneCount}/${meta.challenges.length}</strong></div>
             </div>
-            <div class="fin-tricks"><span class="fin-tricks-lbl">Tricks</span>${trickLine || '<span class="none">None — throw a 90° whip off the next lip</span>'}</div>
+            <div class="fin-tricks"><span class="fin-tricks-lbl">Tricks</span>${trickLine || '<span class="none">None — lean into a whip off the next lip</span>'}</div>
             ${this.ghostShare.finishHtml(st)}
             ${this.trails.finishExtraHtml(st.zoneId)}
           </div>
@@ -1786,7 +1793,7 @@ ${musicSettingRowHtml(s)}
         knob.style.transform = `translate(${dx}px, ${dy}px)`;
         const nx = dx / maxR;
         const ny = dy / maxR;
-        // Sideways steers on the ground, and in the air throws a full 90° whip cleanly.
+        // Sideways steers on the ground (and sets up a whip on a lip); in the air it swings the whip out.
         // Holding right against the outer rim starts a 360 spin when there is big air.
         const hardOver = Math.abs(nx) > SPIN_RIM;
         const airborne = !this.engine.physics.state.grounded;

@@ -5,8 +5,11 @@
  * the same id builds the same trail on every device. Keep this module pure (no three.js, no DOM,
  * no localStorage): the multiplayer tests load it in Node.
  *
- * Id format: see `gen/codec.ts`. Generator rules: `gen/generator.ts`. Piece language and compiler
- * (shared with the builder): `gen/pieces.ts`. Medal times: `gen/pace.ts`.
+ * Id format: see `gen/codec.ts`. Two versions are read: `gen:1` (made before the realism overhaul:
+ * generator `gen/generator.ts`, compiler `compileTrail` in `gen/pieces.ts`, medal times `gen/pace.ts`)
+ * builds exactly what it always did; `gen:2` (everything made now: generator `gen/generator2.ts`,
+ * compiler `gen/compile2.ts`, built on a hillside with the speed-designed trail kit, medal times from
+ * the compiler's rolling-speed estimate). The piece language is shared (`gen/pieces.ts`).
  */
 import type { ChallengeDef, GeneratedZoneId, ZoneMeta } from '../types';
 import type { Trail } from './Trail';
@@ -18,11 +21,14 @@ import {
   formatDailyId,
   formatSeededId,
   GenOptions,
+  GenVersion,
   parseGenId,
   ParsedGenId,
   seedCodeFor,
 } from './gen/codec';
 import { generatePlan, Plan } from './gen/generator';
+import { generatePlan2 } from './gen/generator2';
+import { compileTrail2, estimateDrop2, type Gen2Estimate } from './gen/compile2';
 import { trailName } from './gen/names';
 import { paceRun } from './gen/pace';
 import { checkLayout, compileTrail, CompiledTrail, estimateDrop, Piece, THEME_ACCENTS, THEME_IDS, THEME_LABELS } from './gen/pieces';
@@ -43,6 +49,11 @@ const SILVER_CAP = 11;
 const GOLD_K = 1.02;
 const SILVER_K = 1.03;
 const BRONZE_K = 1.2;
+// Version 2: medal times relative to the compiler's coasting-rider estimate. Measured over 120
+// generated trails (tests/trailgen/gen2-ride.ts): the clean rider takes 1.04x the estimate (1.02-1.06),
+// the careful one 1.12x (1.07-1.19). Gold is the clean rider, silver 9 % slower, bronze the careful one.
+const GEN2_GOLD_K = 1.04;
+const GEN2_BRONZE_K = 1.22;
 
 const parseCache = new Map<string, ParsedGenId | null>();
 function parseCached(id: string): ParsedGenId | null {
@@ -71,6 +82,8 @@ export interface GenTrailInfo {
   attempt: number;
   startY: number;
   seed: number;
+  /** Id version: 1 = made before the realism overhaul (old physics), 2 = now. */
+  version: GenVersion;
 }
 
 const planCache = new Map<string, GenTrailInfo>();
@@ -83,29 +96,43 @@ function planFor(id: GeneratedZoneId): GenTrailInfo | null {
   let plan: Plan;
   let attempt = -1;
   let seed: number;
+  const v = parsed.version;
   if (parsed.kind === 'custom') {
     plan = { header: parsed.header, pieces: parsed.pieces };
     seed = hashString(id);
   } else {
     seed = parsed.seed;
-    plan = generatePlan(seed, parsed.options, 0);
+    const gen = v === 1 ? generatePlan : generatePlan2;
+    plan = gen(seed, parsed.options, 0);
     attempt = 0;
-    let ok = layoutOk(plan);
+    let ok = layoutOk(plan, v);
     for (let a = 1; !ok && a < MAX_ATTEMPTS + 8; a++) {
-      plan = a < MAX_ATTEMPTS ? generatePlan(seed, parsed.options, a) : generatePlan(seed, parsed.options, a, true);
+      plan = a < MAX_ATTEMPTS ? gen(seed, parsed.options, a) : gen(seed, parsed.options, a, true);
       attempt = a;
-      ok = layoutOk(plan);
+      ok = layoutOk(plan, v);
     }
   }
-  const info: GenTrailInfo = { id, parsed, plan, attempt, startY: Math.round(30 + estimateDrop(plan.pieces)), seed };
+  const drop = v === 1 ? estimateDrop(plan.pieces) : estimateDrop2(plan.pieces);
+  const info: GenTrailInfo = { id, parsed, plan, attempt, startY: Math.round(30 + drop), seed, version: v };
   if (planCache.size > 40) planCache.clear();
   planCache.set(id, info);
   return info;
 }
 
-function layoutOk(plan: Plan): boolean {
-  const c = compileTrail(plan.header, plan.pieces);
+function layoutOk(plan: Plan, version: GenVersion): boolean {
+  const c = version === 1 ? compileTrail(plan.header, plan.pieces) : compileTrail2(plan.header, plan.pieces);
   return checkLayout(c.trail, LAYOUT_CLEARANCE).clashes.length === 0;
+}
+
+/** Compile a plan with its version's compiler. */
+function compileInfo(info: GenTrailInfo): CompiledTrail & { est?: Gen2Estimate } {
+  return info.version === 1 ? compileTrail(info.plan.header, info.plan.pieces, info.startY) : compileTrail2(info.plan.header, info.plan.pieces, info.startY);
+}
+
+/** True for a generated id made before the realism overhaul (`gen:1`): it builds the old layout for the old physics. */
+export function isLegacyGenId(id: string): boolean {
+  const p = parseCached(id);
+  return !!p && p.version === 1;
 }
 
 /** Everything known about a generated id (plan, options, seed), or null if it cannot be read. */
@@ -119,10 +146,10 @@ export function genTrailInfo(id: string): GenTrailInfo | null {
 }
 
 /** Build the trail for an id (fresh each call: the world builder owns the result). */
-export function compileGen(id: GeneratedZoneId): CompiledTrail | null {
+export function compileGen(id: GeneratedZoneId): (CompiledTrail & { est?: Gen2Estimate }) | null {
   const info = genTrailInfo(id);
   if (!info) return null;
-  return compileTrail(info.plan.header, info.plan.pieces, info.startY);
+  return compileInfo(info);
 }
 
 /** Trail script, theme and scenery seed for a generated id, or null if the id cannot be read. */
@@ -132,7 +159,9 @@ export function genZoneDesign(id: GeneratedZoneId): ZoneDesign | null {
   return {
     theme: THEME_IDS[info.plan.header.theme] ?? 'meadow',
     seed: 200 + (mix32(info.seed) % 797),
-    build: (): Trail => compileTrail(info.plan.header, info.plan.pieces, info.startY).trail,
+    build: (): Trail => compileInfo(info).trail,
+    // Version 2 trails are benched into a hillside, like the hand-built ones.
+    ...(info.version === 2 ? { hill: true } : {}),
   };
 }
 
@@ -164,8 +193,17 @@ export interface GenMedalEstimate {
   paceSilver: number;
 }
 
-/** Medal times for a compiled trail. */
-export function medalTimes(c: CompiledTrail): GenMedalEstimate {
+/** Medal times for a compiled trail (version 2: from the compiler's coasting-rider estimate). */
+export function medalTimes(c: CompiledTrail & { est?: Gen2Estimate }): GenMedalEstimate {
+  if (c.est) {
+    // Fitted against the reference riders on generated trails (tests/trailgen/gen2-ride.ts): gold is
+    // the clean rider (judged lines, pedalling where it can), bronze about the careful one.
+    const roll = c.est.time;
+    const gold = Math.round(roll * GEN2_GOLD_K);
+    const silver = Math.max(gold + 2, Math.round(gold * 1.09));
+    const bronze = Math.max(silver + 3, Math.round(roll * GEN2_BRONZE_K));
+    return { gold, silver, bronze, paceGold: roll * GEN2_GOLD_K, paceSilver: gold * 1.09 };
+  }
   const g = paceRun(c.trail, c.finishS, GOLD_CAP).time;
   const s = paceRun(c.trail, c.finishS, SILVER_CAP).time;
   const gold = Math.round(g * GOLD_K);
@@ -174,7 +212,7 @@ export function medalTimes(c: CompiledTrail): GenMedalEstimate {
   return { gold, silver, bronze, paceGold: g, paceSilver: s };
 }
 
-function describe(pieces: Piece[], lengthM: number, scenePhrase: string, style: string): string {
+function describe(pieces: Piece[], lengthM: number, scenePhrase: string, style: string, version: GenVersion): string {
   const count = (k: string): number => pieces.filter((p) => p.k === k).length;
   const parts: string[] = [];
   const n = (c: number, one: string, many: string): void => {
@@ -183,8 +221,10 @@ function describe(pieces: Piece[], lengthM: number, scenePhrase: string, style: 
   };
   n(count('A'), 'tabletop', 'tabletops');
   n(count('G'), 'gap jump', 'gap jumps');
-  n(count('J'), 'wooden kicker', 'wooden kickers');
+  if (version === 1) n(count('J'), 'wooden kicker', 'wooden kickers');
+  else n(count('J'), 'step-down', 'step-downs');
   n(count('D'), 'drop', 'drops');
+  n(count('H'), 'steep chute', 'steep chutes');
   n(count('O'), 'roller section', 'roller sections');
   n(count('K'), 'rock garden', 'rock gardens');
   n(count('T'), 'root web', 'root webs');
@@ -219,7 +259,7 @@ export function genZoneMeta(id: GeneratedZoneId): ZoneMeta | null {
 function buildMeta(id: GeneratedZoneId): ZoneMeta | null {
   const info = genTrailInfo(id);
   if (!info) return null;
-  const c = compileTrail(info.plan.header, info.plan.pieces, info.startY);
+  const c = compileInfo(info);
   const medals = medalTimes(c);
   const themeLabel = THEME_LABELS[info.plan.header.theme] ?? 'Meadow';
   const p = info.parsed;
@@ -256,7 +296,7 @@ function buildMeta(id: GeneratedZoneId): ZoneMeta | null {
     subtitle,
     difficulty,
     accent: THEME_ACCENTS[info.plan.header.theme] ?? '#ffb347',
-    description: describe(info.plan.pieces, c.finishS, SCENE_PHRASE[info.plan.header.theme] ?? 'down the hill', styleLabel),
+    description: describe(info.plan.pieces, c.finishS, SCENE_PHRASE[info.plan.header.theme] ?? 'down the hill', styleLabel, info.version),
     parTime: medals.silver,
     medals: { gold: medals.gold, silver: medals.silver, bronze: medals.bronze },
     challenges,
@@ -276,6 +316,7 @@ export function customDifficulty(pieces: Piece[]): number {
     if (p.k === 'B' && p.b) d = Math.max(d, 3);
     if (p.k === 'W') d = Math.max(d, p.a);
     if (p.k === 'P') d = Math.max(d, [1, 2, 2, 3, 3][p.a - 1] ?? 1);
+    if (p.k === 'H') d = Math.max(d, p.a + 2);
   }
   return Math.max(1, Math.min(5, d));
 }
@@ -318,7 +359,9 @@ export function genOptionsOf(id: string): GenOptions | null {
 export function genToCustomId(id: string): GeneratedZoneId | null {
   const info = genTrailInfo(id);
   if (!info) return null;
-  const out = formatCustomId(info.plan.header, info.plan.pieces);
+  // A copy of an old (`gen:1`) trail stays `gen:1` so it builds the same; editing it in the builder
+  // saves it as a version-2 trail.
+  const out = formatCustomId(info.plan.header, info.plan.pieces, info.version);
   return isGenZoneId(out) ? out : null;
 }
 

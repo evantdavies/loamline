@@ -26,7 +26,7 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   const design = getZoneDesign(zoneId);
   const theme = THEMES[design.theme];
   const trail = design.build();
-  const terrain = buildTerrain(trail, theme, design.seed);
+  const terrain = buildTerrain(trail, theme, design.seed, design.hill);
   const group = new THREE.Group();
   group.add(terrain.mesh, terrain.ribbon, terrain.farMesh);
 
