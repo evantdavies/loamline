@@ -764,6 +764,11 @@ export class GameEngine {
     return this.remotes.count;
   }
 
+  /** Where your own best-run ghost is right now, for the course map; null when it is not running. */
+  public ghostMapPos(): { x: number; z: number } | null {
+    return this.mode === 'riding' ? this.ghost.mapPos() : null;
+  }
+
   /** Test hook: where the remote riders are drawn. */
   public debugRemotes(): RemoteRiderInfo[] {
     return this.remotes.list();

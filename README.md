@@ -43,6 +43,15 @@ barspin, no-hander, 360, an optional backflip, then rewind. Miss a move and you 
 again; after three tries you can skip. Learned moves are saved and any station can be replayed from the
 list. It keeps no times, ghosts or medals. Tests: `node tests/tutorial/run.mjs`.
 
+## Course map
+
+A small map of the whole trail sits under the HUD buttons while riding: the part already ridden in
+the trail's colour, jumps and drops as thicker beads, checkpoints and the finish as bars, an arrow
+for you, a ring for your ghost and dots for a rival or the other riders in a race. Forward runs up
+the map (left to right on a phone held sideways), so a left-hand bend bends left. **M** or Settings
+turns it off. In a race on a phone held sideways there is no room for it and the markers on the
+progress bar stand in. Code: `src/ui/MiniMap.ts`; tests: `npm run test:map`.
+
 ## Rider levels
 
 Pick how forgiving the bike is: **Easy** (the handling the game has always had, and the default),

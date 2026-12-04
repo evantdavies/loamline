@@ -270,6 +270,8 @@ export class Ghost {
   private tagTex: THREE.CanvasTexture | null = null;
   private prevX = 0;
   private prevZ = 0;
+  /** True while the ghost is being replayed (even when faded out next to the rider). */
+  private live = false;
   private _v = new THREE.Vector3();
 
   constructor(spec: BikeSpec, upgrades: BikeUpgrades, livery: LiveryConfig, template: BikePhysicsState, style: GhostStyle = { kind: 'own' }) {
@@ -399,7 +401,13 @@ export class Ghost {
     return this.data ? this.data.time : null;
   }
 
+  /** Where the ghost is on the ground right now, for the course map; null when it is not running. */
+  public mapPos(): { x: number; z: number } | null {
+    return this.live ? { x: this.state.x, z: this.state.z } : null;
+  }
+
   public hide(): void {
+    this.live = false;
     this.model.root.visible = false;
     if (this.tag) this.tag.visible = false;
   }
@@ -435,6 +443,7 @@ export class Ghost {
     s.x = lerp(0);
     s.y = lerp(1);
     s.z = lerp(2);
+    this.live = true;
     s.yaw = lerpA(3);
     s.pitch = lerpA(4);
     s.roll = lerpA(5);

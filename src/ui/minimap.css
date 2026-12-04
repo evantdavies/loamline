@@ -1,0 +1,67 @@
+/* The course map on the ride HUD (src/ui/MiniMap.ts). --mm-w / --mm-h are the largest box the map may
+   take on this screen; the script shrinks the box to the trail's own shape. */
+:root {
+  --mm-w: 132px;
+  --mm-h: clamp(130px, 30vh, 230px);
+  --mm-gutter: clamp(10px, 1.8vw, 22px);
+  /* Under the row of HUD buttons. */
+  --mm-top: calc(var(--mm-gutter) + 34px + 10px);
+}
+.h2-map {
+  position: absolute;
+  top: var(--mm-top);
+  right: max(var(--mm-gutter), env(safe-area-inset-right));
+  width: var(--mm-w);
+  height: var(--mm-h);
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(10, 14, 20, 0.36);
+  pointer-events: none;
+  overflow: hidden;
+}
+.h2-map canvas {
+  display: block;
+}
+.touch-on .h2-map {
+  --mm-top: calc(var(--mm-gutter) + 40px + 10px);
+}
+
+/* In a race on a full-size screen the notices move below the map and the bell below those. */
+@media (min-width: 721px) and (min-height: 521px) {
+  .h2-root.has-map ~ .mp-layer .mp-notices {
+    top: calc(var(--mm-gutter) + 46px + var(--mm-used-h, var(--mm-h)) + 14px);
+  }
+  .h2-root.has-map ~ .mp-layer .mp-bellwrap {
+    top: 56%;
+  }
+}
+
+/* Upright phone: the race standings sit under the buttons, so in a race the map goes to the left edge,
+   below the timer and the trick feed. */
+@media (max-width: 720px) {
+  :root {
+    --mm-w: 104px;
+    --mm-h: 150px;
+  }
+  .h2-root.mp-race .h2-map {
+    right: auto;
+    left: max(10px, env(safe-area-inset-left));
+    top: 236px;
+  }
+}
+
+/* Phone held sideways: a low, wide box between the buttons and the touch pad (the trail runs left to right). */
+@media (max-height: 520px) {
+  :root {
+    --mm-w: 136px;
+    --mm-h: clamp(48px, calc(100vh - 306px), 92px);
+    --mm-top: calc(var(--mm-gutter) + 34px + 8px);
+  }
+  .touch-on .h2-map {
+    --mm-top: calc(var(--mm-gutter) + 40px + 8px);
+  }
+  /* No room beside the standings, notices and touch pad: the markers on the progress bar do the job. */
+  .h2-root.mp-race .h2-map {
+    display: none;
+  }
+}

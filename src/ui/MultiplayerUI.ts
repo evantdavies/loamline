@@ -1077,6 +1077,19 @@ export class MultiplayerUI {
     return this.inRoom() ? `<div class="mp-marks" id="mp-marks"></div>` : '';
   }
 
+  /** The other riders in the race, by distance down the trail, for the course map. */
+  public mapRiders(): { s: number; color: string }[] {
+    const st = this.state;
+    if (st.status !== 'in_room') return [];
+    const finishS = this.finishDistance();
+    const out: { s: number; color: string }[] = [];
+    for (const p of st.players) {
+      if (p.self || p.left || p.retired || !p.inRace) continue;
+      out.push({ s: p.finished ? finishS : Math.max(0, Math.min(finishS, p.progress)), color: safeColor(p.identity.livery?.primaryColor) });
+    }
+    return out;
+  }
+
   /** The line under the timer: replaces the solo medal target in a race. */
   public targetHtml(): string {
     return `<span id="mp-target"></span>`;

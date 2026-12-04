@@ -1,3 +1,5 @@
+import { MiniMap, type MapDot } from './MiniMap';
+import './minimap.css';
 import { BIKES, getBikeById, getEffectiveBikeSpec, LIVERY_PRESETS, UPGRADE_COSTS } from '../data/bikes';
 import { getBikeLivery, getBikeUpgrades, saveProfile } from '../data/storage';
 import { getZoneMeta, ZONES } from '../data/zones';
@@ -58,6 +60,9 @@ export class UIManager {
   private conditions: ConditionsUI;
   /** Rider levels: trail-select picker, settings row, tags, results nudge (see LevelsUI). */
   private levels: LevelsUI;
+  private miniMap = new MiniMap();
+  /** Last known distance down the trail, for the map while the rider is off it. */
+  private mapLastS = 0;
   /** A trail is building behind the loading card: nothing may redraw over it. */
   private loading = false;
   // Cached HUD element refs; values are diffed so the DOM is only touched on change.
@@ -106,6 +111,17 @@ export class UIManager {
       if (this.engine.mode === 'menu') this.render();
     });
     this.levels = new LevelsUI(engine, () => this.render());
+    // M shows or hides the course map while riding.
+    window.addEventListener('keydown', (ev) => {
+      if (ev.code !== 'KeyM' || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (this.engine.mode !== 'riding' || this.engine.paused || this.finishModalData || this.loading) return;
+      const t = ev.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      const st = this.engine.profile.settings;
+      st.miniMap = st.miniMap === false;
+      this.engine.applySettings();
+      this.render();
+    });
     this.mp.checkInviteLink();
     // Trail first: it stands down while a ghost is in the address, and the ghost check then clears the address.
     this.trails.checkTrailLink();
@@ -533,6 +549,7 @@ export class UIManager {
                 <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">H</span></div>
                 <div class="bind-row"><span>360 Spin (Hold Both, Mid-Air)</span><span class="bind-key">A + ← / D + →</span></div>
                 <div class="bind-row"><span>Cycle Camera</span><span class="bind-key">C</span></div>
+                <div class="bind-row"><span>Course Map On / Off</span><span class="bind-key">M</span></div>
                 <div class="bind-row"><span>Rewind · Restart Run</span><span class="bind-key">R / Backspace</span></div>
                 <div class="bind-row"><span>Session Marker Set / Warp</span><span class="bind-key">T / Y</span></div>
               </div>
@@ -701,6 +718,14 @@ ${musicSettingRowHtml(s)}
                 <div class="setting-sub">Show contextual trail &amp; trick hints at bottom of HUD</div>
               </div>
               <span class="ui-switch"><input id="set-hints" type="checkbox" ${s.showKeyHints ? 'checked' : ''} /><i></i></span>
+            </label>
+
+            <label class="setting-row clickable">
+              <div>
+                <div class="setting-label">Course Map</div>
+                <div class="setting-sub">Small map of the trail in the corner while riding (M)</div>
+              </div>
+              <span class="ui-switch"><input id="set-map" type="checkbox" ${s.miniMap !== false ? 'checked' : ''} /><i></i></span>
             </label>
 
             <label class="setting-row clickable">
@@ -902,6 +927,13 @@ ${musicSettingRowHtml(s)}
     if (hints) {
       hints.addEventListener('change', () => {
         s.showKeyHints = hints.checked;
+        this.engine.applySettings();
+      });
+    }
+    const map = this.root.querySelector<HTMLInputElement>('#set-map');
+    if (map) {
+      map.addEventListener('change', () => {
+        s.miniMap = map.checked;
         this.engine.applySettings();
       });
     }
@@ -1194,10 +1226,11 @@ ${musicSettingRowHtml(s)}
     const targetHtml = !this.engine.conditionHome ? this.conditions.hudTargetHtml() :
       (next ? `<span class="h2-medal ${next}"></span>${next.toUpperCase()} ${formatTime(lvMedals[next])}` : `<span class="h2-medal gold"></span>GOLD`) +
       (best !== undefined ? `<span class="h2-sep">·</span>BEST ${formatTime(best)}` : '');
+    const showMap = settings.miniMap !== false && !!world;
     const camLabel = (): string => (settings.cameraMode === 'first_person' ? 'HELMET' : settings.cameraMode === 'chase' ? 'CHASE' : 'LOW');
 
     this.root.innerHTML = `
-      <div class="h2-root${showTouch ? ' touch-on' : ''}${inRace ? ' mp-race' : ''}">
+      <div class="h2-root${showTouch ? ' touch-on' : ''}${inRace ? ' mp-race' : ''}${showMap ? ' has-map' : ''}">
         <div class="h2-top">
           <div class="h2-left pointer-auto" id="h2-tasks-toggle">
             <div class="h2-zone" style="--zone:${meta.accent}">
@@ -1229,6 +1262,7 @@ ${musicSettingRowHtml(s)}
         </div>
 
         <div class="h2-banner" id="h2-banner"></div>
+        ${showMap ? this.miniMap.html() : ''}
 
         <div class="h2-bottom">
           <div class="h2-score">
@@ -1298,6 +1332,7 @@ ${musicSettingRowHtml(s)}
     if (showTouch && !this.engine.paused && !this.finishModalData && !raceDone) this.bindTouchControls();
     this.bindPauseAndFinishEvents();
     this.ghostShare.bind(this.root);
+    this.miniMap.bind(this.root, this.root, meta.accent);
     this.mp.bindRiding(this.root);
   }
 
@@ -1353,6 +1388,22 @@ ${musicSettingRowHtml(s)}
         r.prog.style.width = `${(p * 100).toFixed(1)}%`;
         r.dot.style.left = `${(p * 100).toFixed(1)}%`;
       }
+    }
+    if (world && settings.miniMap !== false) {
+      const dots: MapDot[] = [];
+      if (e.net.state.status === 'in_room') {
+        dots.push(...this.mp.mapRiders());
+      } else {
+        const ghost = e.ghostMapPos();
+        if (ghost) dots.push({ ...ghost, color: '#cfeaff', ring: true });
+        const rival = this.ghostShare.race.ghostPos();
+        if (rival) dots.push({ ...rival, color: '#ffa23a' });
+      }
+      const finishS = world.checkpoints[world.checkpoints.length - 1].s;
+      // Off the trail the ridden part stays where it was; past the line it is the whole trail.
+      const mapS = e.runStats.finished ? finishS : s.trailS >= 0 ? s.trailS : this.mapLastS;
+      this.mapLastS = mapS;
+      this.miniMap.update(world.trail, finishS, { x: s.x, z: s.z, yaw: s.yaw, s: mapS }, dots);
     }
 
     this.setText('score', r.score, Math.round(rs.score).toLocaleString());

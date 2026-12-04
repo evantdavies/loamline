@@ -85,6 +85,8 @@ export interface GameSettings {
   soundtrack?: 'auto' | 'generated' | 'recorded';
   units: 'kmh' | 'mph';
   showKeyHints: boolean;
+  /** The small course map on the ride HUD; absent = shown. */
+  miniMap?: boolean;
   /** Rider level for solo runs (src/physics/Difficulty.ts); absent = Easy. Applies from the next start. */
   difficulty?: import('./physics/Difficulty').Difficulty;
 }

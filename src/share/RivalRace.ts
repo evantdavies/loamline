@@ -186,6 +186,11 @@ export class RivalRace {
     g.update(e.runStats.elapsedTime, dt, on, s.x, s.z, e.view.camera);
   }
 
+  /** Where the rival's ghost is right now, for the course map; null when it is not running. */
+  public ghostPos(): { x: number; z: number } | null {
+    return this.active ? (this.ghost?.mapPos() ?? null) : null;
+  }
+
   /** Run time at which the rival first reached distance `s`, or null if they never did. */
   public rivalTimeAt(s: number): number | null {
     const r = this.rival;
