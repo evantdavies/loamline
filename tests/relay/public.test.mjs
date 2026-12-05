@@ -81,8 +81,10 @@ function join(port, room, { origin, xff } = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/room/${room}?id=${newId()}`, { origin, headers });
   return new Promise((resolve) => {
     const t = setTimeout(() => resolve({ ws, timeout: true }), 4000);
+    let errorCode;
     ws.on('message', (raw) => {
       const f = JSON.parse(raw.toString());
+      if (f.t === 'error') errorCode = f.code;
       if (f.t === 'welcome') {
         clearTimeout(t);
         resolve({ ws, welcome: true });
@@ -90,7 +92,7 @@ function join(port, room, { origin, xff } = {}) {
     });
     ws.on('close', (code, reason) => {
       clearTimeout(t);
-      resolve({ ws, closed: code, reason: reason.toString() });
+      resolve({ ws, closed: code, reason: reason.toString(), errorCode });
     });
     ws.on('unexpected-response', (_req, res) => {
       clearTimeout(t);
@@ -134,6 +136,7 @@ try {
   check('one device: eight rooms', a.every((r) => r.welcome), a.map((r) => r.closed ?? r.welcome));
   const ninth = await join(pub.port, 'CAPA8', { origin, xff: '198.51.100.1' });
   check('one device: the ninth room is refused', ninth.closed === 4003, ninth);
+  check('a refusal also carries its code in the error frame (proxies can drop close codes)', ninth.errorCode === 4003, ninth);
   const spoofed = await join(pub.port, 'CAPA9', { origin, xff: '203.0.113.50, 198.51.100.1' });
   check('a made-up address in front of the real one changes nothing', spoofed.closed === 4003, spoofed);
   const b = await join(pub.port, 'CAPB0', { origin, xff: '198.51.100.2' });

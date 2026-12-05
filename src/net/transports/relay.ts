@@ -8,9 +8,10 @@
 //                      {"t":"welcome","self":<id>,"peers":[<id>...]}   on every (re)connect
 //                      {"t":"join","id":<id>}  {"t":"leave","id":<id>}
 //                      {"t":"msg","from":<id>,"d":<data>}
-//                      {"t":"error","reason":<text>}                  followed by a close for fatal ones
+//                      {"t":"error","reason":<text>,"code"?:<n>}       followed by a close for fatal ones
 // Close codes 4000-4099 from the server are final (room full, bad request, sending too fast...):
-// the close reason is shown to the player and we don't reconnect.
+// the close reason is shown to the player and we don't reconnect. Hosting proxies can strip the
+// close code and reason, so an error frame carrying such a code counts as final too.
 import { PeerId, Transport, TransportEvents } from '../types';
 import { EventGate, PEER_ID_RE, PeerSet, makePeerId } from './common';
 
@@ -33,7 +34,7 @@ type ServerFrame =
   | { t: 'welcome'; self: PeerId; peers: PeerId[] }
   | { t: 'join' | 'leave'; id: PeerId }
   | { t: 'msg'; from: PeerId; d: unknown }
-  | { t: 'error'; reason: string };
+  | { t: 'error'; reason: string; code?: number };
 
 export class RelayTransport implements Transport {
   readonly selfId: PeerId = makePeerId();
@@ -48,6 +49,8 @@ export class RelayTransport implements Transport {
   private connected = false;
   private left = false;
   private inRoom = false; // welcome received on the current socket
+  /** Set by an error frame announcing a final refusal; the close that follows is then final too. */
+  private finalReason: string | null = null;
   private everOpened = false;
   private attempt = 0;
   private downSince = 0; // performance.now() when we last lost (or started without) the room
@@ -115,6 +118,7 @@ export class RelayTransport implements Transport {
     }
     this.ws = ws;
     this.inRoom = false;
+    this.finalReason = null;
     this.lastFrameAt = performance.now();
     ws.onopen = () => {
       this.lastFrameAt = performance.now();
@@ -180,6 +184,7 @@ export class RelayTransport implements Transport {
         return;
       case 'error':
         console.warn('[net] relay:', f.reason);
+        if (isFinalCode(f.code)) this.finalReason = typeof f.reason === 'string' && f.reason ? f.reason : '';
         return;
     }
   }
@@ -191,8 +196,8 @@ export class RelayTransport implements Transport {
     }
     this.ws = null;
     if (this.left) return;
-    if (code >= 4000 && code < 4100) {
-      this.fail(reason || 'The multiplayer server closed the connection.');
+    if (isFinalCode(code) || this.finalReason !== null) {
+      this.fail(reason || this.finalReason || 'The multiplayer server closed the connection.');
       return;
     }
     if (this.inRoom) {
@@ -297,6 +302,10 @@ export class RelayTransport implements Transport {
     }
     this.peers?.clear();
   }
+}
+
+function isFinalCode(code: unknown): boolean {
+  return typeof code === 'number' && code >= 4000 && code < 4100;
 }
 
 function isId(v: unknown): v is PeerId {

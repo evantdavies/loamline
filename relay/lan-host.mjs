@@ -21,8 +21,9 @@
 //             (k: random per connection attempt series; only the same k may take over a live id)
 //   c -> s    "ping" | {"t":"msg","d":<data>,"to"?:<peerId>}
 //   s -> c    "pong" | {"t":"welcome","self","peers":[...]} | {"t":"join","id"} | {"t":"leave","id"}
-//             | {"t":"msg","from","d"} | {"t":"error","reason"}
-//   Close codes 4000-4099 are final; the close reason is meant for the player.
+//             | {"t":"msg","from","d"} | {"t":"error","reason","code"?}
+//   Close codes 4000-4099 are final; the close reason is meant for the player. A refusal also sends
+//   {"t":"error","reason","code":40xx} just before closing, because some proxies drop close codes.
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -374,7 +375,8 @@ function originAllowed(req) {
 }
 
 function reject(ws, code, reason) {
-  sendJson(ws, { t: 'error', reason });
+  // The code rides in the frame too: some hosting proxies drop the close code and reason.
+  sendJson(ws, { t: 'error', reason, code });
   ws.close(code, reason);
 }
 
