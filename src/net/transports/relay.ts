@@ -208,7 +208,9 @@ export class RelayTransport implements Transport {
     const down = performance.now() - this.downSince;
     if (!this.everOpened && down > FIRST_CONNECT_GIVE_UP_MS) {
       this.fail(
-        `Couldn't reach the multiplayer server (${hostOf(this.baseUrl)}). Check that it's running and that you're on the same network.`,
+        this.baseUrl.startsWith('wss://')
+          ? "Couldn't reach the multiplayer server. Check your internet connection and try again."
+          : `Couldn't reach the multiplayer server (${hostOf(this.baseUrl)}). Check that it's running and that you're on the same network.`,
       );
       return;
     }

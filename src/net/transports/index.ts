@@ -6,11 +6,16 @@
 //   ?net=p2p                        WebRTC mesh, even if a relay is configured
 //   ?relay=ws://host:port           relay at that address (also wss://)
 //   <meta name="loamline-relay">    page was served by relay/lan-host.mjs: relay on the same origin
-//   VITE_RELAY_URL (build time)     relay at that address
+//   VITE_RELAY_URL (build time)     relay at that address (.env.production sets the public one), if
+//                                   it answers a quick status check; otherwise the WebRTC mesh
 //   otherwise                       WebRTC mesh (public signalling, no account needed)
 import { Transport } from '../types';
 
-export type TransportChoice = { kind: 'local' } | { kind: 'p2p' } | { kind: 'relay'; url: string };
+/** `fallback`: the relay came from the build, not from the player, so if it's down use the mesh. */
+export type TransportChoice = { kind: 'local' } | { kind: 'p2p' } | { kind: 'relay'; url: string; fallback?: boolean };
+
+/** How long the status check may take before the relay counts as down. */
+const RELAY_CHECK_MS = 5000;
 
 export function chooseTransport(): TransportChoice {
   const params = new URLSearchParams(location.search);
@@ -27,7 +32,7 @@ export function chooseTransport(): TransportChoice {
   }
   const fromBuild = import.meta.env.VITE_RELAY_URL;
   if (typeof fromBuild === 'string' && fromBuild.trim()) {
-    return { kind: 'relay', url: normaliseRelayUrl(fromBuild.trim()) };
+    return { kind: 'relay', url: normaliseRelayUrl(fromBuild.trim()), fallback: true };
   }
   return { kind: 'p2p' };
 }
@@ -48,6 +53,11 @@ export async function createTransport(): Promise<Transport> {
       return new LocalTransport();
     }
     case 'relay': {
+      if (choice.fallback && !(await relayAnswers(choice.url))) {
+        console.warn('[net] multiplayer server not answering; connecting peer-to-peer instead');
+        const { P2PTransport } = await import('./p2p');
+        return new P2PTransport();
+      }
       const { RelayTransport } = await import('./relay');
       return new RelayTransport(choice.url);
     }
@@ -55,5 +65,21 @@ export async function createTransport(): Promise<Transport> {
       const { P2PTransport } = await import('./p2p');
       return new P2PTransport();
     }
+  }
+}
+
+/** True when the relay's status page answers in time (relay/lan-host.mjs `/relay-info`). */
+async function relayAnswers(wsUrl: string): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), RELAY_CHECK_MS);
+  try {
+    const res = await fetch(`${wsUrl.replace(/^ws/i, 'http')}/relay-info`, { cache: 'no-store', signal: ctrl.signal });
+    if (!res.ok) return false;
+    const info = (await res.json()) as { loamlineRelay?: unknown };
+    return info.loamlineRelay === 1;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }

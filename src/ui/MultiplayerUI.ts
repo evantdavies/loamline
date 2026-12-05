@@ -3,6 +3,7 @@ import { saveProfile } from '../data/storage';
 import { getZoneMeta, isZoneId, ZONES } from '../data/zones';
 import type { EngineMode, GameEngine } from '../engine/GameEngine';
 import { MODE_BLURBS, MODE_NAMES } from '../net/series';
+import { chooseTransport } from '../net/transports';
 import {
   EMOTES,
   GAME_MODES,
@@ -1619,6 +1620,11 @@ export class MultiplayerUI {
     for (const k of ['relay', 'net']) {
       const v = u.searchParams.get(k);
       if (v !== null) keep.push([k, v]);
+    }
+    // The online server didn't answer when this room was made, so it went peer-to-peer: send the
+    // friend the same way, or they'd look for the room on the server.
+    if (!keep.length && this.engine.net.state.transport === 'p2p' && chooseTransport().kind === 'relay') {
+      keep.push(['net', 'p2p']);
     }
     u.search = '';
     u.hash = '';

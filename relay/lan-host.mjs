@@ -13,8 +13,8 @@
 //                  scheme and host name (any port), e.g. "https://example.github.io,http://localhost"
 //   TRUST_PROXY    how many reverse proxies sit in front of us (default 0). Behind a proxy every
 //                  socket comes from the proxy, so the per-device caps use X-Forwarded-For instead.
-//   RELAY_SHOW_FORWARDING=1  makes /relay-info also show the caller its own forwarding headers and
-//                  the address the caps would use, to find the right TRUST_PROXY on a new host.
+//   RELAY_SHOW_FORWARDING=1  makes /relay-info and the welcome frame also show the caller its own
+//                  forwarding headers and the address the caps use, to find TRUST_PROXY on a new host.
 //
 // Relay protocol (see src/net/transports/relay.ts for the client):
 //   connect   ws://host:port/room/<room>?id=<peerId>&k=<secret>
@@ -395,8 +395,9 @@ function onUpgrade(req, socket, head) {
     return;
   }
   const ip = ipOf(req);
+  const via = showForwarding ? { forwardedFor: req.headers['x-forwarded-for'] ?? null, socket: req.socket.remoteAddress, countedAs: ip } : null;
   wss.handleUpgrade(req, socket, head, (ws) =>
-    onConnection(ws, decodeURIComponentSafe(m[1]), url.searchParams.get('id') || '', url.searchParams.get('k') || '', ip),
+    onConnection(ws, decodeURIComponentSafe(m[1]), url.searchParams.get('id') || '', url.searchParams.get('k') || '', ip, via),
   );
 }
 
@@ -408,7 +409,7 @@ function decodeURIComponentSafe(s) {
   }
 }
 
-function onConnection(ws, roomName, id, key, ip) {
+function onConnection(ws, roomName, id, key, ip, via) {
   ws.on('error', () => {});
   if (!ROOM_RE.test(roomName)) return reject(ws, 4002, 'That room code is not valid.');
   if (!PEER_ID_RE.test(id)) return reject(ws, 4002, 'Bad connection request.');
@@ -446,7 +447,7 @@ function onConnection(ws, roomName, id, key, ip) {
     replacing.terminate();
   }
   room.set(id, ws);
-  sendJson(ws, { t: 'welcome', self: id, peers: [...room.keys()].filter((p) => p !== id) });
+  sendJson(ws, { t: 'welcome', self: id, peers: [...room.keys()].filter((p) => p !== id), ...(via ? { via } : {}) });
   if (!replacing) broadcast(room, id, JSON.stringify({ t: 'join', id }));
 
   ws.on('message', (raw, isBinary) => onClientFrame(ws, raw, isBinary));
