@@ -8,6 +8,14 @@
 // distDir defaults to ../dist next to this file. Without a distDir that exists it runs the relay
 // only (handy with `vite` plus ?relay=ws://localhost:8787).
 //
+// Hosted on the internet (relay only, behind the host's proxy), two environment variables matter:
+//   RELAY_ORIGINS  comma-separated pages allowed to connect besides this machine's own, matched on
+//                  scheme and host name (any port), e.g. "https://example.github.io,http://localhost"
+//   TRUST_PROXY    how many reverse proxies sit in front of us (default 0). Behind a proxy every
+//                  socket comes from the proxy, so the per-device caps use X-Forwarded-For instead.
+//   RELAY_SHOW_FORWARDING=1  makes /relay-info also show the caller its own forwarding headers and
+//                  the address the caps would use, to find the right TRUST_PROXY on a new host.
+//
 // Relay protocol (see src/net/transports/relay.ts for the client):
 //   connect   ws://host:port/room/<room>?id=<peerId>&k=<secret>
 //             (k: random per connection attempt series; only the same k may take over a live id)
@@ -68,6 +76,13 @@ for (let i = 0; i < args.length; i++) {
 }
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('--port needs a number from 1 to 65535.');
+  process.exit(2);
+}
+const extraOrigins = parseOrigins(process.env.RELAY_ORIGINS || '');
+const trustProxy = Number(process.env.TRUST_PROXY || 0);
+const showForwarding = process.env.RELAY_SHOW_FORWARDING === '1';
+if (!Number.isInteger(trustProxy) || trustProxy < 0 || trustProxy > 5) {
+  console.error('TRUST_PROXY needs a whole number from 0 to 5.');
   process.exit(2);
 }
 const distDir = distArg ? path.resolve(distArg) : path.resolve(here, '../dist');
@@ -190,8 +205,26 @@ function onHttp(req, res) {
     return;
   }
   if (url.pathname === '/relay-info') {
-    res.writeHead(200, { ...BASE_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-cache' });
-    res.end(JSON.stringify({ loamlineRelay: 1, rooms: rooms.size, maxPeersPerRoom: MAX_PEERS_PER_ROOM }));
+    // Readable from any page: the game checks the relay is up before choosing it, and this holds
+    // nothing private.
+    res.writeHead(200, {
+      ...BASE_HEADERS,
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      'access-control-allow-origin': '*',
+    });
+    res.end(
+      req.method === 'HEAD'
+        ? undefined
+        : JSON.stringify({
+            loamlineRelay: 1,
+            rooms: rooms.size,
+            maxPeersPerRoom: MAX_PEERS_PER_ROOM,
+            ...(showForwarding
+              ? { forwardedFor: req.headers['x-forwarded-for'] ?? null, socket: req.socket.remoteAddress, countedAs: ipOf(req) }
+              : {}),
+          }),
+    );
     return;
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -243,7 +276,17 @@ const rooms = new Map();
 const perIp = new Map();
 
 function ipOf(req) {
-  return (req.socket.remoteAddress || '?').replace(/^::ffff:/, '');
+  const socketIp = (req.socket.remoteAddress || '?').replace(/^::ffff:/, '');
+  if (trustProxy === 0) return socketIp;
+  // Each proxy appends the address it heard from, so the client is `trustProxy` entries from the
+  // end. Anything further left was written by the client and can't be trusted.
+  const raw = req.headers['x-forwarded-for'];
+  const chain = (Array.isArray(raw) ? raw.join(',') : raw || '')
+    .split(',')
+    .map((a) => a.trim())
+    .filter(Boolean);
+  const ip = chain[chain.length - trustProxy];
+  return ip ? ip.replace(/^::ffff:/, '').toLowerCase() : socketIp;
 }
 
 /**
@@ -290,10 +333,30 @@ function localHostnames() {
   return names;
 }
 
+/** `RELAY_ORIGINS` -> list of { protocol, hostname }. Exits on an entry that isn't an http(s) origin. */
+function parseOrigins(list) {
+  const out = [];
+  for (const entry of list.split(',').map((e) => e.trim()).filter(Boolean)) {
+    let u;
+    try {
+      u = new URL(entry);
+    } catch {
+      u = null;
+    }
+    if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) {
+      console.error(`RELAY_ORIGINS: "${entry}" is not an http(s) origin like https://example.github.io`);
+      process.exit(2);
+    }
+    out.push({ protocol: u.protocol, hostname: u.hostname.toLowerCase() });
+  }
+  return out;
+}
+
 /**
  * Browsers always send Origin on a WebSocket upgrade; non-browser clients (test scripts) don't and
  * are allowed. A browser page is allowed only if it was loaded from this machine (any port, so a
- * `vite` dev server on localhost works too) - not from some web page on the internet.
+ * `vite` dev server on localhost works too) or from a site listed in RELAY_ORIGINS - not from any
+ * other web page on the internet.
  */
 function originAllowed(req) {
   const origin = req.headers.origin;
@@ -305,7 +368,9 @@ function originAllowed(req) {
     return false;
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  return localHostnames().has(u.hostname.toLowerCase());
+  const host = u.hostname.toLowerCase();
+  if (extraOrigins.some((o) => o.protocol === u.protocol && o.hostname === host)) return true;
+  return localHostnames().has(host);
 }
 
 function reject(ws, code, reason) {
@@ -481,6 +546,10 @@ server.listen(port, bindHost, () => {
     for (const a of list || []) if (a.family === 'IPv4' && !a.internal) addrs.push(a.address);
   }
   console.log(serveStatic ? `Loamline LAN host: serving ${distDir}` : `Loamline relay only (no game files at ${distDir})`);
+  if (extraOrigins.length) {
+    console.log(`  also accepting pages from: ${extraOrigins.map((o) => `${o.protocol}//${o.hostname}`).join(', ')}`);
+  }
+  if (trustProxy) console.log(`  behind ${trustProxy} proxy hop(s): device caps use X-Forwarded-For`);
   if (bindHost === '0.0.0.0' || bindHost === '::') {
     console.log(`  listening on ALL network interfaces (Wi-Fi, Ethernet, VPN...). Use --host <address> to limit it.`);
   } else console.log(`  listening on ${bindHost} only`);

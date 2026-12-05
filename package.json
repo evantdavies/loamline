@@ -17,6 +17,7 @@
     "test:whips": "node tests/whips/run.mjs",
     "test:map": "node tests/minimap/run.mjs",
     "test:migration": "node tests/migration/run.mjs",
+    "test:relay": "node tests/relay/public.test.mjs",
     "icons": "node tools/icons/render.mjs"
   },
   "dependencies": {
