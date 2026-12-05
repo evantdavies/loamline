@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { clamp, fbm, hash2, makeRng } from './noise';
-import { Terrain } from './Terrain';
+import { clamp, fbm, hash2, lerp, makeRng, smoothstep } from './noise';
+import { corridorWeights, Terrain } from './Terrain';
 import { PropKind, ZoneTheme } from './Themes';
 import { Trail } from './Trail';
 import type { SolidObstacle } from './ZoneStructures';
@@ -173,8 +173,8 @@ function shadeY(g: THREE.BufferGeometry, y0: number, y1: number, v0: number, v1:
 }
 
 /** A leaf clump: lumpy icosahedron, lit from above in its vertex colours. */
-function blob(r: number, seed: number, x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, vTop: number, lump = 0.2): THREE.BufferGeometry {
-  const g = part(jitter(new THREE.IcosahedronGeometry(r, 1), r * lump, seed), 0xffffff, xf(x, y, z, 0, yaw, 0, sx, sy, sz));
+function blob(r: number, seed: number, x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, vTop: number, lump = 0.2, detail = 1): THREE.BufferGeometry {
+  const g = part(jitter(new THREE.IcosahedronGeometry(r, detail), r * lump, seed), 0xffffff, xf(x, y, z, 0, yaw, 0, sx, sy, sz));
   return shadeY(g, y - r * sy * 0.9, y + r * sy * 0.9, vTop * 0.64, vTop);
 }
 
@@ -448,6 +448,112 @@ function buildPropFar(kind: PropKind): PropGeo {
   return buildProp(kind, true);
 }
 
+/**
+ * Conifers for the edge of a singletrack: old growth with the crown lifted well above a rider's head
+ * (shade kills the low limbs in a close forest), a few short dead twigs down the bole. Birch and snag
+ * are used as they are; kinds with foliage at head height (juniper) and the plants have no edge version.
+ */
+function buildPropNear(kind: PropKind): PropGeo | null {
+  const tall = (g: PropGeo, baseR: number, trunkH: number, seed: number): PropGeo => {
+    const t = new Soup(new THREE.Color(kind === 'larch' ? LARCH.bark : kind === 'pine' ? PINE.bark : FIR.bark));
+    for (let k = 0; k < 6; k++) {
+      const a = hash2(seed + k, 13.7) * TAU;
+      const y = 1.3 + (k / 6) * (trunkH * 0.5 - 1.3) + hash2(seed + k, 17.1) * 0.5;
+      const r0 = baseR * 0.12 * (1 - y / (trunkH * 1.6));
+      // Short: these stick out at head height, and the trunk can stand 0.6 m from the tread.
+      const len = 0.22 + hash2(seed + k, 19.3) * 0.3;
+      t.spike([Math.sin(a) * r0, y, Math.cos(a) * r0], [Math.sin(a) * (r0 + len), y - len * 0.25, Math.cos(a) * (r0 + len)], 0.028, 0.8, 0.95, 4, k);
+    }
+    const bole = g.trunk!;
+    bole.deleteAttribute('normal');
+    return { ...g, trunk: merge([bole, t.geo()]) };
+  };
+  switch (kind) {
+    case 'fir':
+      return tall(conifer(7, 2.1, 19, 8.2, 0.4, 29, { ...FIR, stubs: 6, trunkTo: 0.42 }), 2.1, 8.2, 29);
+    case 'pine':
+      return tall(conifer(6, 2.2, 15.5, 6.6, 0.2, 17, { ...PINE, stubs: 6, trunkTo: 0.45 }), 2.2, 6.6, 17);
+    case 'larch':
+      return tall(conifer(7, 1.7, 13.5, 4.8, 0.1, 43, { ...LARCH, stubs: 4 }), 1.7, 4.8, 43);
+    default:
+      return null;
+  }
+}
+
+/**
+ * A low bough reaching out from an edge tree: a twig along +z (length 1) carrying flattened clumps
+ * that droop toward the tip. Tinted per instance with the tree's foliage colour.
+ */
+function sprayGeo(): THREE.BufferGeometry {
+  const t = new Soup(new THREE.Color(0.55, 0.45, 0.36));
+  t.spike([0, 0.02, -0.06], [0.02, -0.16, 1.04], 0.035, 0.6, 0.85, 4);
+  const clumps: [number, number, number, number][] = [
+    [0.02, -0.02, 0.36, 0.2],
+    [-0.07, -0.06, 0.56, 0.25],
+    [0.08, -0.1, 0.76, 0.23],
+    [-0.02, -0.15, 0.96, 0.17],
+  ];
+  const parts = clumps.map(([x, y, z, r], i) => blob(r, 131 + i * 7, x, y, z, i * 0.9, 1.7, 0.45, 1.3, 0.8 + i * 0.05, 0.3, 0));
+  return merge([...parts, t.geo()]);
+}
+
+/** Surface root along +z (length 1, radius 1): wanders a little and arches out of the soil, its ends buried. */
+function rootGeo(): THREE.BufferGeometry {
+  const s = new Soup(new THREE.Color(0x6a4a2c));
+  // Built up the y axis with tube(), then laid down along +z: ring centres are [wobble, along, -height].
+  const rings: { c: P3; r: number; v: number }[] = [];
+  for (let k = 0; k <= 5; k++) {
+    const u = k / 5;
+    rings.push({ c: [Math.sin(u * 5.1) * 0.5, u, -(Math.sin(u * Math.PI) * 1.3 - 0.75 + Math.sin(u * 9.3) * 0.15)], r: 1 - u * 0.55, v: 0.7 + 0.3 * Math.sin(u * Math.PI) });
+  }
+  s.tube(rings, 6, 0.4);
+  const g = s.geo();
+  g.rotateX(Math.PI / 2);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** One link of a root laid in a chain along the ground (`rootChain`): along +z, length 1, radius 1 tapering a little. */
+function rootLinkGeo(): THREE.BufferGeometry {
+  const g = part(new THREE.CylinderGeometry(0.88, 1, 1, 6, 1, true), 0x6a4a2c, xf(0, 0, 0.5, Math.PI / 2, 0, 0));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Fallen log along +z (length 1, radius 1): bark, sawn pale ends, and `top` (moss, snow, dust) on its back. */
+function logGeo(top: THREE.Color): THREE.BufferGeometry {
+  const g = part(new THREE.CylinderGeometry(1, 1.06, 1, 8, 2), 0x6b4a2e, xf(0, 0, 0, Math.PI / 2, 0, 0));
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const c = g.attributes.color as THREE.BufferAttribute;
+  const bark = new THREE.Color(0x6b4a2e);
+  const end = new THREE.Color(0xa08262);
+  const k = new THREE.Color();
+  for (let i = 0; i < p.count; i += 3) {
+    const ax = p.getX(i + 1) - p.getX(i);
+    const ay = p.getY(i + 1) - p.getY(i);
+    const az = p.getZ(i + 1) - p.getZ(i);
+    const bx = p.getX(i + 2) - p.getX(i);
+    const by = p.getY(i + 2) - p.getY(i);
+    const bz = p.getZ(i + 2) - p.getZ(i);
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    const up = Math.abs(ny / len);
+    const cap = Math.abs(nz / len) > 0.9;
+    const yMid = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
+    if (cap) k.copy(end);
+    // Only the very top carries moss or snow, so the log still reads as timber from the saddle.
+    else if (yMid > 0.6 && up > 0.6) k.copy(bark).lerp(top, 0.6);
+    else k.copy(bark).multiplyScalar(yMid < -0.3 ? 0.62 : 0.85 + hash2(i, 3.1) * 0.2);
+    for (let j = 0; j < 3; j++) c.setXYZ(i + j, k.r, k.g, k.b);
+  }
+  const stubs = new Soup(bark);
+  stubs.spike([0.6, 0.6, -0.18], [1.9, 1.7, -0.05], 0.22, 0.8, 0.95, 5);
+  stubs.spike([-0.75, 0.4, 0.26], [-2.1, 0.9, 0.36], 0.18, 0.7, 0.9, 5);
+  return merge([g, stubs.geo()]);
+}
+
 /** Angular, bedded rock: a buried dark skirt, stepped geological shoulders, and a weathered crest. */
 function rockGeo(seed: number): THREE.BufferGeometry {
   const s = new Soup();
@@ -582,6 +688,15 @@ class Batch {
     this.count++;
   }
 
+  /** As `add`, with any orientation (a lean toward a given direction, a bough's yaw and droop). */
+  public addRot(x: number, y: number, z: number, q: THREE.Quaternion, sx: number, sy: number, sz: number, color?: THREE.Color): void {
+    M.compose(V.set(x, y, z), q, S.set(sx, sy, sz));
+    for (let i = 0; i < 16; i++) this.mats.push(M.elements[i]);
+    if (color) this.cols.push(color.r, color.g, color.b);
+    else this.cols.push(1, 1, 1);
+    this.count++;
+  }
+
   public build(geo: THREE.BufferGeometry, mat: THREE.Material, cast: boolean, receive: boolean): THREE.InstancedMesh | null {
     if (this.count === 0) return null;
     const mesh = new THREE.InstancedMesh(geo, mat, this.count);
@@ -622,6 +737,764 @@ export interface KeepOut {
   x: number;
   z: number;
   r: number;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Near-field corridor
+// ---------------------------------------------------------------------------------------------
+
+// Where it applies: `corridorWeights` (Terrain.ts), which also shades the forest floor beside it.
+/** Corridor weight from which singletrack has its own course tape, tied to the trees (Life.ts leaves it out). */
+export const CORRIDOR_TAPE = 0.5;
+/** Nothing solid within this of the tread edge (m); the outside of a tight corner gets more. */
+const CORRIDOR_CLEAR = 0.6;
+/** Tree kinds with an edge version (see `buildPropNear`). */
+const EDGE_TREES: PropKind[] = ['fir', 'pine', 'larch', 'birch', 'snag'];
+
+type PropSlot = { geo: PropGeo; batch: { foliage: Batch; trunk: Batch } };
+
+interface CorridorKit {
+  group: THREE.Group;
+  trail: Trail;
+  terrain: Terrain;
+  theme: ZoneTheme;
+  seed: number;
+  obstacles: SolidObstacle[];
+  keepOut: KeepOut[];
+  waterY: number | undefined;
+  /** Plants and saplings go into the shared batches. */
+  place: (kind: PropKind, x: number, y: number, z: number, scale: number, tints: number[], r: number, solid: boolean, far?: boolean) => void;
+  /** An edge tree: `lifted` for the shade-pruned version of a conifer (dense forest), else the forest's own model. */
+  near: (kind: PropKind, lifted: boolean) => PropSlot | null;
+  rocks: Batch[];
+  mats: { foliage: THREE.Material; trunk: THREE.Material; rock: THREE.Material };
+}
+
+/**
+ * The singletrack corridor. Where the tread is narrow the forest comes right up to the line: trunks
+ * 0.6-2.5 m off the edge, some leaning in with boughs at head height; ferns and brush over the verge;
+ * rocks lining the edge; rock, roots and the odd fallen log in an uphill bank; brush and the odd tree
+ * on a fall-away. Trees, logs and the bigger rocks are solid, and nothing solid comes within
+ * CORRIDOR_CLEAR of the tread edge (more on the outside of tight corners), so a rider on the line
+ * never touches it and one who drifts a metre off can. It draws from its own random stream, so the
+ * rest of the scenery is placed exactly as before, and a trail with no narrow tread gets nothing.
+ */
+function dressCorridor(k: CorridorKit): void {
+  const { trail, terrain, theme } = k;
+  const pts = trail.pts;
+  const n = pts.length;
+  const weight = corridorWeights(trail);
+  if (!weight) return;
+  const idx = (s: number): number => clamp(Math.round(s / trail.ds), 0, n - 1);
+  const ground = (x: number, z: number): number => terrain.sample(x, z).height;
+  /** Steepness of the ground as drawn (a bench's cut bank included), rise per metre. */
+  const steep = (x: number, z: number): number =>
+    Math.hypot(ground(x + 0.4, z) - ground(x - 0.4, z), ground(x, z + 0.4) - ground(x, z - 0.4)) / 0.8;
+  // Where riders actually are. Coming out of a split they are still on their lane's line for a while
+  // after the corridor has closed, so the tread counts as wide as it was over the last 14 m.
+  const edge = new Float32Array(n);
+  for (let i = 0; i < n; i++) edge[i] = pts[i].halfW;
+  for (const sp of trail.splits) {
+    for (let i = idx(sp.s0 - 3); i <= idx(sp.end + 14); i++) {
+      for (let j = Math.max(0, i - 14); j <= Math.min(n - 1, i + 3); j++) edge[i] = Math.max(edge[i], pts[j].halfW);
+    }
+  }
+  const edgeAt = (loc: { i: number; t: number }): number => lerp(edge[loc.i], edge[Math.min(n - 1, loc.i + 1)], loc.t);
+  const edgeS = (s: number): number => {
+    const f = clamp(s / trail.ds, 0, n - 1.0001);
+    return edgeAt({ i: Math.floor(f), t: f - Math.floor(f) });
+  };
+  // Roots and rocks on the line kick a bike sideways, and the clean line through them can run along
+  // the very edge (riders move over to it well before the first rock): give the edge more room there.
+  const rough = new Float32Array(n);
+  for (const f of trail.feats) {
+    if (f.kind !== 'rocks' && f.kind !== 'roots') continue;
+    for (let i = idx(f.s0 - 10); i <= idx(f.s0 + f.len + 6); i++) rough[i] = 1;
+  }
+
+  // How the hill runs beside each metre: + where it climbs away from the edge (a cut bank), - where it falls away.
+  const rise = [new Float32Array(n), new Float32Array(n)];
+  for (let i = 0; i < n; i++) {
+    if (weight[i] <= 0) continue;
+    const p = pts[i];
+    for (let k2 = 0; k2 < 2; k2++) {
+      const side = k2 === 0 ? -1 : 1;
+      const e0 = p.halfW + 0.3;
+      const e1 = p.halfW + 2.6;
+      const h0 = ground(p.x + p.rx * side * e0, p.z + p.rz * side * e0);
+      const h1 = ground(p.x + p.rx * side * e1, p.z + p.rz * side * e1);
+      rise[k2][i] = (h1 - h0) / (e1 - e0);
+    }
+  }
+  // Uphill or downhill side: even a gentle cross-slope decides which side gets the bank's roots and
+  // rock and which the fall-away's brush; how much of it grows with the slope.
+  const BANK = 0.07;
+
+  // Signed curvature of the tightest point within 8 m: riders run wide out of a corner as well as in it.
+  const bend = (i: number): number => {
+    let b = 0;
+    for (let j = Math.max(0, i - 8); j <= Math.min(n - 1, i + 8); j++) if (Math.abs(pts[j].curv) > Math.abs(b)) b = pts[j].curv;
+    return b;
+  };
+  /** True when a solid of radius r at (x, z) leaves the line its margin (on every leg of the trail in reach). */
+  const clearOf = (x: number, z: number, r: number): boolean => {
+    const loc = trail.locate(x, z, 16);
+    if (!loc) return true;
+    const b = bend(loc.i);
+    // curv > 0 turns left, so the outside of the corner is on the right (+lat).
+    const outside = b * loc.lat > 0;
+    const need = CORRIDOR_CLEAR + rough[loc.i] * 0.35 + (outside ? clamp((Math.abs(b) - 0.03) * 8, 0, 1.3) : 0);
+    return loc.dist - edgeAt(loc) - r >= need;
+  };
+  /** True when nothing at (x, z) reaches closer than `gap` past the tread edge (plants, small stones). */
+  const offTread = (x: number, z: number, gap: number): boolean => {
+    const loc = trail.locate(x, z, 12);
+    return !loc || loc.dist - edgeAt(loc) >= gap;
+  };
+
+  // Solids already placed (trees, boulders, structures' logs), bucketed, so trunks keep their distance.
+  const CELL = 4;
+  const grid = new Map<number, SolidObstacle[]>();
+  const cellKey = (cx: number, cz: number): number => (cx + 32768) * 65536 + (cz + 32768);
+  const index = (o: SolidObstacle): void => {
+    const key = cellKey(Math.floor(o.x / CELL), Math.floor(o.z / CELL));
+    let a = grid.get(key);
+    if (!a) grid.set(key, (a = []));
+    a.push(o);
+  };
+  for (const o of k.obstacles) index(o);
+  const crowded = (x: number, z: number, r: number): boolean => {
+    const cx = Math.floor(x / CELL);
+    const cz = Math.floor(z / CELL);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        const a = grid.get(cellKey(cx + ox, cz + oz));
+        if (!a) continue;
+        for (const o of a) if (Math.hypot(x - o.x, z - o.z) < o.radius + r) return true;
+      }
+    }
+    return false;
+  };
+  const solid = (o: SolidObstacle): void => {
+    k.obstacles.push(o);
+    index(o);
+  };
+
+  // Timber on the line (a bridge, a kicker) keeps scenery out of a circle as long as itself; beside a
+  // narrow boardwalk the forest only has to stay off the deck and its ramps.
+  const timber = trail.markers
+    .filter((m) => m.kind === 'bridge' || m.kind === 'kicker')
+    .map((m) => ({ m, p: trail.poseAt(m.s, m.lat), r: m.data.len * 0.5 + 2.5 }));
+  const keep = k.keepOut.filter((o) => !timber.some((t) => Math.abs(t.p.x - o.x) < 0.01 && Math.abs(t.p.z - o.z) < 0.01 && Math.abs(t.r - o.r) < 0.01));
+  const blocked = (x: number, z: number, pad: number): boolean => {
+    for (const o of keep) {
+      const r = o.r + pad;
+      if ((x - o.x) * (x - o.x) + (z - o.z) * (z - o.z) < r * r) return true;
+    }
+    if (timber.length === 0) return false;
+    const loc = trail.locate(x, z, 12);
+    if (!loc) return false;
+    for (const t of timber) {
+      if (Math.abs(loc.s - t.m.s) < t.m.data.len / 2 + 1.5 && Math.abs(loc.lat - t.m.lat) < (t.m.data.deckW ?? 2) / 2 + 0.6 + pad) return true;
+    }
+    return false;
+  };
+
+  const rng = makeRng(k.seed * 4813 + 71);
+  const treeK = clamp(theme.treeDensity, 0, 1);
+  const brushK = clamp(theme.understoryDensity, 0, 1);
+  const rockK = clamp(theme.rockDensity, 0, 1);
+  const kinds = theme.trees.filter((d) => EDGE_TREES.includes(d.kind));
+  const open = theme.treeDensity < 0.5;
+  const conifers = theme.trees.filter((d) => d.kind === 'fir' || d.kind === 'pine');
+  const boughs = new Batch();
+  const roots = new Batch();
+  const links = new Batch();
+  const logs = new Batch();
+  const q = new THREE.Quaternion();
+  const qLean = new THREE.Quaternion();
+  const eul = new THREE.Euler(0, 0, 0, 'YXZ');
+  const UP = new THREE.Vector3(0, 1, 0);
+  const axis = new THREE.Vector3();
+  const lastS = trail.length - 2;
+
+  /**
+   * Does a bough from (ax, ay, az), heading `yaw`, drooping `droop` (radians), `len` long and `thick`
+   * (its instance y scale) keep out of a rider's head space? Over 3.4 m above the line it may hang
+   * anywhere (canopy, clear of a rider even off a drop); at head height it stops short of the edge; at
+   * knee height it may brush the very edge.
+   */
+  const boughFits = (ax: number, ay: number, az: number, yaw: number, droop: number, len: number, thick: number): boolean => {
+    for (const u of [0.55, 1]) {
+      const px = ax + Math.sin(yaw) * Math.cos(droop) * len * u;
+      const pz = az + Math.cos(yaw) * Math.cos(droop) * len * u;
+      // The twig sags 0.16 and its clumps hang 0.12 below it, in the bough's own units.
+      const py = ay - Math.sin(droop) * len * u - (0.16 * u + 0.12) * thick;
+      const loc = trail.locate(px, pz, 8);
+      if (!loc) continue;
+      const above = py - trail.poseAt(loc.s).y;
+      const e = edgeAt(loc);
+      const room = above > 3.4 ? -Infinity : above < 0.55 ? e - 0.2 : e + 0.15;
+      if (loc.dist < room) return false;
+    }
+    return true;
+  };
+
+  /** Lay a root from (x, y, z) toward heading `yaw`, `len` long, following the ground and rolled to its cross-slope. */
+  const root = (x: number, y: number, z: number, yaw: number, len: number, r: number, roll: number): void => {
+    const tx = x + Math.sin(yaw) * len;
+    const tz = z + Math.cos(yaw) * len;
+    eul.set(Math.atan2(y - ground(tx, tz), len), yaw, roll);
+    q.setFromEuler(eul);
+    roots.addRot(x, y - r * 0.25, z, q, r, r, len, grey(0.85 + hash2(x, z) * 0.3));
+  };
+  /**
+   * Lay a root along the ground from (ax, az) to (bx, bz) in short straight links that follow it, from
+   * radius r0 to r1: half sunk where it crosses soil, standing out of the ground past `bare` (0..1 of
+   * the way), and running back into it at the end.
+   */
+  const rootChain = (ax: number, az: number, bx: number, bz: number, r0: number, r1: number, bare: number): void => {
+    const d = Math.hypot(bx - ax, bz - az);
+    if (d < 0.2) return;
+    const n = Math.max(2, Math.ceil(d / 0.42));
+    const nx = -(bz - az) / d;
+    const nz = (bx - ax) / d;
+    const tone = grey(0.85 + hash2(ax, az) * 0.3).clone();
+    let px = ax;
+    let pz = az;
+    let py = ground(ax, az) - r0 * 0.3;
+    for (let i = 1; i <= n; i++) {
+      const f = i / n;
+      // A gentle wander, none at either end.
+      const w = (hash2(ax * 7.1 + i * 1.3, az * 3.7 - i) - 0.5) * 0.22 * Math.sin(f * Math.PI);
+      const x = ax + (bx - ax) * f + nx * w;
+      const z = az + (bz - az) * f + nz * w;
+      const r = lerp(r0, r1, f);
+      const lift = i === n ? -0.7 : lerp(-0.25, 0.4, smoothstep(bare - 0.12, bare + 0.08, f));
+      const y = ground(x, z) + r * lift;
+      const h = Math.hypot(x - px, z - pz);
+      eul.set(Math.atan2(py - y, h), Math.atan2(x - px, z - pz), 0);
+      q.setFromEuler(eul);
+      const rs = lerp(r0, r1, (i - 0.5) / n);
+      links.addRot(px, py, pz, q, rs, rs, Math.hypot(h, y - py) + rs * 0.6, tone);
+      px = x;
+      py = y;
+      pz = z;
+    }
+  };
+
+  /** The nearest tree standing on the bank above a face `out` metres from the centreline, within reach of it. */
+  const treeAbove = (pose: { x: number; z: number; rx: number; rz: number; yaw: number }, side: number, out: number): SolidObstacle | null => {
+    const fx = pose.x + pose.rx * side * out;
+    const fz = pose.z + pose.rz * side * out;
+    const fwdX = Math.sin(pose.yaw);
+    const fwdZ = Math.cos(pose.yaw);
+    let best: SolidObstacle | null = null;
+    let bestD = 4.6;
+    const cx = Math.floor(fx / CELL);
+    const cz = Math.floor(fz / CELL);
+    for (let ox = -2; ox <= 2; ox++) {
+      for (let oz = -2; oz <= 2; oz++) {
+        const a = grid.get(cellKey(cx + ox, cz + oz));
+        if (!a) continue;
+        for (const o of a) {
+          if (o.label !== 'a tree' && o.label !== 'a dead tree') continue;
+          const lat = ((o.x - pose.x) * pose.rx + (o.z - pose.z) * pose.rz) * side;
+          const along = (o.x - pose.x) * fwdX + (o.z - pose.z) * fwdZ;
+          if (lat < out + o.radius + 0.5 || Math.abs(along) > 3) continue;
+          const d = Math.hypot(o.x - fx, o.z - fz);
+          if (d < bestD) {
+            bestD = d;
+            best = o;
+          }
+        }
+      }
+    }
+    return best;
+  };
+
+  for (const side of [-1, 1] as const) {
+    const si = side < 0 ? 0 : 1;
+
+    // ---- the odd fallen log along the edge, on a bank or the flat (it would have rolled off a fall-away).
+    // First, while the edge is empty: a log needs several metres of it.
+    if (treeK > 0.3) {
+      const gap = 30 / treeK;
+      for (let s = 8 + rng() * gap; s < lastS - 8; s += gap * (0.5 + rng())) {
+        const i = idx(s);
+        const bank = rise[si][i];
+        const r1 = rng();
+        const len = 3 + rng() * 3.5;
+        const r = 0.13 + rng() * 0.13;
+        const extra = rng() * 0.6;
+        const roll = (rng() - 0.5) * 0.6;
+        if (bank < -BANK || r1 > weight[i] * (bank > BANK ? 1 : 0.5)) continue;
+        const a = trail.poseAt(s);
+        const b = trail.poseAt(s + len);
+        const off = Math.max(edgeS(s), edgeS(s + len)) + CORRIDOR_CLEAR + r + 0.1 + extra;
+        const ax = a.x + a.rx * side * off;
+        const az = a.z + a.rz * side * off;
+        const bx = b.x + b.rx * side * off;
+        const bz = b.z + b.rz * side * off;
+        let ok = true;
+        for (let u = 0; u <= 1.001 && ok; u += 0.25) {
+          const px = lerp(ax, bx, u);
+          const pz = lerp(az, bz, u);
+          ok = clearOf(px, pz, r + 0.1) && !blocked(px, pz, 0.4) && !crowded(px, pz, r + 0.15);
+        }
+        if (!ok) continue;
+        const ya = ground(ax, az);
+        const yb = ground(bx, bz);
+        const flat = Math.hypot(bx - ax, bz - az);
+        eul.set(Math.atan2(ya - yb, flat), Math.atan2(bx - ax, bz - az), roll);
+        q.setFromEuler(eul);
+        logs.addRot((ax + bx) / 2, (ya + yb) / 2 + r * 0.7, (az + bz) / 2, q, r, r, Math.hypot(flat, yb - ya));
+        const steps = Math.ceil(flat / 0.6);
+        for (let j = 0; j <= steps; j++) {
+          const u = j / steps;
+          const y = lerp(ya, yb, u);
+          solid({ x: lerp(ax, bx, u), z: lerp(az, bz, u), radius: r + 0.1, minY: y - 0.5, maxY: y + r * 1.8, label: 'a log' });
+        }
+      }
+    }
+
+    // ---- trees: trunks just off the edge, irregular, some leaning in with low boughs --------------
+    if (kinds.length && treeK > 0.05) {
+      const gap = 3.6 / Math.max(0.15, treeK);
+      for (let s = 4 + rng() * gap; s < lastS; s += gap * (0.4 + rng() * 1.2)) {
+        const i = idx(s);
+        const bank = rise[si][i];
+        const r1 = rng();
+        const r2 = rng();
+        const r3 = rng();
+        const r4 = rng();
+        const r5 = rng();
+        const r6 = rng();
+        const r7 = rng();
+        // Fewer on a fall-away: the hill drops out of sight there and the view should open.
+        if (r1 > weight[i] * (bank < -BANK ? 0.55 : 1)) continue;
+        const def = weighted(kinds, r2);
+        const conifer = def.kind === 'fir' || def.kind === 'pine' || def.kind === 'larch';
+        // In a close forest the low limbs die off in the shade, so edge conifers have their crowns lifted
+        // over a rider's head. In open country they keep their skirts: young, smaller trees, set back
+        // so the skirt (not the trunk) stops short of the edge.
+        const lifted = conifer && !open;
+        const prop = k.near(def.kind, lifted);
+        if (!prop) continue;
+        const scale = lifted || !conifer ? 0.8 + r3 * 0.45 : 0.42 + r3 * 0.3;
+        const rad = prop.geo.radius * scale;
+        const skirt = conifer && !lifted ? (def.kind === 'fir' ? 1.8 : def.kind === 'pine' ? 2.0 : 1.5) * 1.25 * scale : 0;
+        const pose = trail.poseAt(s);
+        const hw = edgeS(s);
+        // Toward the trail, then lean: trees on a cut bank lean out over the tread.
+        const dx = -side * pose.rx;
+        const dz = -side * pose.rz;
+        const leanP = bank > BANK ? 0.5 : bank < -BANK ? 0.12 : 0.3;
+        const lean = r5 < leanP && def.kind !== 'snag' && !skirt ? 0.04 + r6 * 0.09 : r6 * 0.025;
+        let ok = false;
+        let x = 0;
+        let z = 0;
+        let ox = 0;
+        let oz = 0;
+        for (let tryN = 0; tryN < 3 && !ok; tryN++) {
+          const off = Math.max(hw + CORRIDOR_CLEAR + rad, hw + 0.3 + skirt) + Math.pow(r4, 1.3) * 1.9 + tryN * 0.45;
+          x = pose.x + pose.rx * side * off;
+          z = pose.z + pose.rz * side * off;
+          // Where the bole is at handlebar height, which is what a rider hits.
+          ox = x + dx * Math.sin(lean) * 0.9;
+          oz = z + dz * Math.sin(lean) * 0.9;
+          ok = clearOf(ox, oz, rad) && clearOf(x, z, rad);
+        }
+        if (!ok || blocked(x, z, 0.8) || crowded(x, z, rad + 0.7)) continue;
+        // On a slope the trunk goes in at the uphill side of its foot.
+        const y = ground(x, z) - Math.min(0.4, steep(x, z) * rad);
+        if (k.waterY !== undefined && y < k.waterY + 0.5) continue;
+        if (terrain.snowLine !== undefined && y > terrain.snowLine + 26) continue;
+        axis.set(dz, 0, -dx).normalize();
+        qLean.setFromAxisAngle(axis, lean);
+        q.setFromAxisAngle(UP, r7 * TAU);
+        q.premultiply(qLean);
+        const sy = scale * (0.9 + hash2(x, z) * 0.25);
+        if (prop.geo.foliage) prop.batch.foliage.addRot(x, y - 0.12, z, q, scale, sy, scale, pickTint(def.tint, r2, 0.12));
+        if (prop.geo.trunk) prop.batch.trunk.addRot(x, y - 0.12, z, q, scale, sy, scale);
+        solid({ x: ox, z: oz, radius: rad, minY: y - 0.5, maxY: y + prop.geo.height * sy, label: def.kind === 'snag' ? 'a dead tree' : 'a tree' });
+
+        // Low boughs toward the line, cut back where they would reach into a rider's head space.
+        const nb = def.kind === 'snag' || skirt ? 0 : Math.floor(rng() * (lean > 0.04 ? 3.6 : 2.4));
+        for (let b = 0; b < nb; b++) {
+          const h = 1.3 + rng() * 2.1;
+          const yawB = Math.atan2(dx, dz) + (rng() - 0.5) * 1.7;
+          const droop = -0.05 + rng() * 0.35;
+          const wide = 0.8 + rng() * 0.5;
+          const ax = x + dx * Math.sin(lean) * h + Math.sin(yawB) * rad * 0.7;
+          const az = z + dz * Math.sin(lean) * h + Math.cos(yawB) * rad * 0.7;
+          const ay = y - 0.12 + h * Math.cos(lean);
+          let len = 0.9 + rng() * 1.1;
+          const tintB = pickTint(def.tint, rng(), 0.15).clone();
+          while (len >= 0.5 && !boughFits(ax, ay, az, yawB, droop, len, wide)) len *= 0.8;
+          if (len < 0.5) continue;
+          eul.set(droop, yawB, (rng() - 0.5) * 0.6);
+          q.setFromEuler(eul);
+          boughs.addRot(ax, ay, az, q, wide, wide, len, tintB);
+        }
+
+        // Limbs from the bottom of the crown reaching out over the gap the trail makes in the canopy:
+        // they close it overhead and throw moving shade on the tread.
+        const crownBase = lifted ? (def.kind === 'fir' ? 8.2 : def.kind === 'pine' ? 6.6 : 4.8) * sy : def.kind === 'birch' ? 3.6 * sy : 0;
+        if (crownBase > 0 && rng() < 0.6) {
+          const nc = 1 + Math.floor(rng() * 1.8);
+          for (let c = 0; c < nc; c++) {
+            const h = crownBase * (0.9 + rng() * 0.2);
+            const yawC = Math.atan2(dx, dz) + (rng() - 0.5) * 1.1;
+            const droop = -0.05 + rng() * 0.25;
+            let len = 2.4 + rng() * 1.8;
+            const wide = 2 + rng() * 1.2;
+            const roll = (rng() - 0.5) * 0.4;
+            const tintC = pickTint(def.tint, rng(), 0.15).clone();
+            const cx = x + dx * Math.sin(lean) * h;
+            const cz = z + dz * Math.sin(lean) * h;
+            const cy = y - 0.12 + h * Math.cos(lean);
+            while (len >= 1.2 && !boughFits(cx, cy, cz, yawC, droop, len, wide * 0.8)) len *= 0.8;
+            if (len < 1.2) continue;
+            eul.set(droop, yawC, roll);
+            q.setFromEuler(eul);
+            boughs.addRot(cx, cy, cz, q, wide, wide * 0.8, len, tintC);
+          }
+        }
+
+        // Surface roots from the foot of the trunk toward the tread, stopping at its edge.
+        if (bank < 0.6 && def.kind !== 'birch') {
+          const nr = 1 + Math.floor(rng() * 2.4);
+          for (let j = 0; j < nr; j++) {
+            const yawR = Math.atan2(dx, dz) + (rng() - 0.5) * 2.2;
+            const rr = (0.05 + rng() * 0.04) * scale;
+            let len = 0.8 + rng() * 1.1;
+            for (; len >= 0.4; len *= 0.8) if (offTread(x + Math.sin(yawR) * (len + rad), z + Math.cos(yawR) * (len + rad), 0.05)) break;
+            if (len < 0.4) continue;
+            const bx = x + Math.sin(yawR) * rad * 0.6;
+            const bz = z + Math.cos(yawR) * rad * 0.6;
+            root(bx, ground(bx, bz), bz, yawR, len + rad * 0.5, rr, 0);
+          }
+        }
+      }
+    }
+
+    // ---- saplings: young conifers at eye level in the gaps (bend out of the way: not solid) --------
+    if (conifers.length && treeK > 0.3) {
+      const gap = 7 / treeK;
+      for (let s = 3 + rng() * gap; s < lastS; s += gap * (0.4 + rng() * 1.2)) {
+        const i = idx(s);
+        const r1 = rng();
+        const r2 = rng();
+        const r3 = rng();
+        const r4 = rng();
+        if (r1 > weight[i]) continue;
+        const def = weighted(conifers, r2);
+        const scale = 0.14 + r3 * 0.12;
+        const crown = 1.8 * scale;
+        const pose = trail.poseAt(s);
+        const hw = edgeS(s);
+        const off = hw + 0.35 + crown + r4 * 1.6;
+        const x = pose.x + pose.rx * side * off;
+        const z = pose.z + pose.rz * side * off;
+        if (!offTread(x, z, 0.3 + crown) || blocked(x, z, 0.3) || crowded(x, z, crown)) continue;
+        const y = ground(x, z);
+        if (k.waterY !== undefined && y < k.waterY + 0.3) continue;
+        k.place(def.kind, x, y - 0.05, z, scale, def.tint, r2, false, true);
+      }
+    }
+
+    // ---- brush: the theme's ferns and bushes over the verge, brushing the edge of the tread ---------
+    if (theme.understory.length && brushK > 0.05) {
+      const gap = 0.85 / Math.max(0.15, brushK);
+      for (let s = 2 + rng(); s < lastS; s += gap * (0.4 + rng() * 1.2)) {
+        const i = idx(s);
+        const r1 = rng();
+        const r2 = rng();
+        const r3 = rng();
+        const r4 = rng();
+        const r5 = rng();
+        if (r1 > weight[i]) continue;
+        const fall = rise[si][i] < -BANK;
+        const def = weighted(theme.understory, r2);
+        // Bushes stay low at the edge (a big one reads as a green boulder); everything grows on a fall-away.
+        const scale = (def.kind === 'bush' ? (open ? 0.4 + r3 * 0.35 : 0.5 + r3 * 0.45) : 0.7 + r3 * 0.7) * (fall ? 1.25 : 1);
+        const spread = def.kind === 'fern' ? 0.95 : def.kind === 'bush' ? 0.95 : def.kind === 'yucca' ? 0.75 : 0.55;
+        const reach = spread * scale;
+        const ss = s + (r5 - 0.5) * 0.6;
+        const pose = trail.poseAt(ss);
+        const hw = edgeS(ss);
+        // Overhang the verge and brush the edge; never reach far into the tread.
+        const off = Math.max(hw + 0.15 + Math.pow(r4, 1.6) * 2.4, hw + reach - 0.4);
+        const x = pose.x + pose.rx * side * off;
+        const z = pose.z + pose.rz * side * off;
+        if (!offTread(x, z, reach - 0.45) || blocked(x, z, 0.2) || crowded(x, z, 0.1)) continue;
+        const y = ground(x, z);
+        if (k.waterY !== undefined && y < k.waterY + 0.3) continue;
+        // A round bush cannot sit on a cut face (half of it would hang in the air); ferns can, sunk into it.
+        const slope = steep(x, z);
+        if (def.kind === 'bush' && slope > 0.9) continue;
+        k.place(def.kind, x, y - 0.04 - Math.min(0.5, slope * reach * 0.3), z, scale, def.tint, r5, false);
+      }
+    }
+
+    // ---- rocks lining the edge: small ones just off the tread, bigger ones set back and solid ------
+    if (rockK > 0.05) {
+      const gap = 2.2 / Math.max(0.15, rockK);
+      for (let s = 2 + rng() * gap; s < lastS; s += gap * (0.35 + rng() * 1.3)) {
+        const i = idx(s);
+        const r1 = rng();
+        const r2 = rng();
+        const r3 = rng();
+        const r4 = rng();
+        const r5 = rng();
+        const r6 = rng();
+        if (r1 > weight[i]) continue;
+        // Rocky country (scree, a quarry) lines its trails with bigger stones.
+        const sc = 0.1 + r2 * r3 * 0.55 + clamp((rockK - 0.5) * 2, 0, 1) * r2 * 0.22;
+        const big = sc > 0.25;
+        const pose = trail.poseAt(s);
+        const hw = edgeS(s);
+        let off = hw + 0.05 + sc * 1.15 + r4 * 0.7;
+        if (big) off = Math.max(off, hw + CORRIDOR_CLEAR + sc * 1.1);
+        let x = 0;
+        let z = 0;
+        let ok = false;
+        for (let tryN = 0; tryN < 3 && !ok; tryN++) {
+          x = pose.x + pose.rx * side * (off + tryN * 0.4);
+          z = pose.z + pose.rz * side * (off + tryN * 0.4);
+          ok = big ? clearOf(x, z, sc * 1.1) : offTread(x, z, sc * 1.15 - 0.05);
+        }
+        if (!ok || blocked(x, z, 0.3) || crowded(x, z, sc)) continue;
+        const y = ground(x, z);
+        if (k.waterY !== undefined && y < k.waterY) continue;
+        const v = Math.floor(r5 * 3);
+        k.rocks[v].add(x, y - sc * 0.3, z, r6 * TAU, sc * (0.85 + hash2(x, 3.3) * 0.3), sc * (0.6 + hash2(z, 5.1) * 0.4), sc * 0.9, pickTint(theme.rockTint, r6, 0.1));
+        if (big) solid({ x, z, radius: sc * 1.1, minY: y - 0.5, maxY: y + sc * 0.65, label: 'a rock' });
+      }
+    }
+
+    // ---- the uphill bank: rock and roots in its face, stones at its foot ---------------------------
+    for (let s = 2 + rng() * 2; s < lastS; s += 1.7 * (0.5 + rng())) {
+      const i = idx(s);
+      const bank = rise[si][i];
+      const r1 = rng();
+      const r2 = rng();
+      const r3 = rng();
+      const r4 = rng();
+      const r5 = rng();
+      if (bank < BANK || r1 > weight[i] * clamp(bank * 3, 0.35, 1)) continue;
+      const pose = trail.poseAt(s);
+      const hw = edgeS(s);
+      // The face: the steepest stretch of ground within 3 m of the edge (however the bench was cut).
+      let face = 0.6;
+      let slope = bank;
+      {
+        let prev = ground(pose.x + pose.rx * side * (hw + 0.1), pose.z + pose.rz * side * (hw + 0.1));
+        for (let d = 0.35; d <= 3.1; d += 0.25) {
+          const h = ground(pose.x + pose.rx * side * (hw + d), pose.z + pose.rz * side * (hw + d));
+          if ((h - prev) / 0.25 > slope) {
+            slope = (h - prev) / 0.25;
+            face = d - 0.125;
+          }
+          prev = h;
+        }
+      }
+      // Lean things set in the face back into it: its outward normal points at the trail.
+      axis.set(pose.rz * side, 0, -pose.rx * side).multiplyScalar(-1);
+      qLean.setFromAxisAngle(axis, Math.atan(slope) * 0.6);
+      // Rock in the face wherever there is rock; roots only where trees grow above the bank.
+      if (r2 < 0.15 + 0.3 * rockK) {
+        // A rock breaking out of the bank face, half buried in it.
+        const sc = 0.3 + r3 * r3 * 0.55;
+        const off = Math.max(hw + CORRIDOR_CLEAR + sc * 1.1, hw + face + (r4 - 0.3) * 0.8);
+        const x = pose.x + pose.rx * side * off;
+        const z = pose.z + pose.rz * side * off;
+        if (!clearOf(x, z, sc * 1.1) || blocked(x, z, 0.3) || crowded(x, z, sc)) continue;
+        const y = ground(x, z);
+        q.setFromAxisAngle(UP, r5 * TAU).premultiply(qLean);
+        k.rocks[Math.floor(r5 * 3)].addRot(x, y - sc * (0.42 + Math.min(0.3, slope * 0.15)), z, q, sc * 1.1, sc * 0.8, sc, pickTint(theme.rockTint, r4, 0.08));
+        solid({ x, z, radius: sc * 1.1, minY: y - 0.5, maxY: y + sc * 0.5, label: 'a rock' });
+      } else if (r2 < 0.15 + 0.3 * rockK + 0.65 * treeK) {
+        // A root bared where the bench was cut. Only below a tree: it runs from the foot of the trunk
+        // over the top of the bank and out down the face toward the trail, thinning as it goes (a root
+        // with no tree to come from reads as a stick lying on the slope).
+        const tree = treeAbove(pose, side, hw + face);
+        if (!tree) continue;
+        const fwdX = Math.sin(pose.yaw);
+        const fwdZ = Math.cos(pose.yaw);
+        const along = (tree.x - pose.x) * fwdX + (tree.z - pose.z) * fwdZ;
+        // Where it comes out of the face: under the tree, give or take, and part way down.
+        const fa = along * 0.6 + (r4 - 0.5) * 1.4;
+        const fl = side * (hw + Math.max(0.25, face - 0.15 + (r3 - 0.5) * 0.3));
+        const fx = pose.x + fwdX * fa + pose.rx * fl;
+        const fz = pose.z + fwdZ * fa + pose.rz * fl;
+        if (!offTread(fx, fz, 0.15) || blocked(fx, fz, 0.2)) continue;
+        let ux = fx - tree.x;
+        let uz = fz - tree.z;
+        const span = Math.hypot(ux, uz);
+        ux /= span;
+        uz /= span;
+        // From inside the foot of the trunk (so it grows out of it), bared where the face was cut.
+        const ax = tree.x + ux * tree.radius * 0.3;
+        const az = tree.z + uz * tree.radius * 0.3;
+        const run = span - tree.radius * 0.3;
+        const lip = clamp((run - 0.55 - (r5 - 0.5) * 0.3) / run, 0.15, 0.85);
+        const rr = 0.06 + r4 * 0.05;
+        rootChain(ax, az, fx, fz, rr, rr * 0.45, lip);
+      } else {
+        // Stones fallen to the foot of the bank.
+        for (let j = 0; j < 3; j++) {
+          const sc = 0.06 + rng() * 0.12;
+          const p = trail.poseAt(s + (rng() - 0.5) * 1.2, side * (hw + 0.05 + sc + rng() * 0.3));
+          if (!offTread(p.x, p.z, sc - 0.02) || blocked(p.x, p.z, 0.2)) continue;
+          k.rocks[j % 3].add(p.x, ground(p.x, p.z) - sc * 0.25, p.z, rng() * TAU, sc * 1.2, sc * 0.7, sc, pickTint(theme.rockTint, rng(), 0.1));
+        }
+      }
+    }
+  }
+
+  // ---- course tape round the outside of the tight corners, tied from trunk to trunk -----------------
+  // On open trails the tape hangs from a line of poles (Life.ts buildCourseTape); here that line would
+  // stand among the trunks, so the tape is tied to them at the far side of the clear strip beside the
+  // tread, with a pole only where there is no tree to tie to. Only the tight corners: the trees line
+  // the rest. Life.ts leaves these stretches out (CORRIDOR_TAPE).
+  {
+    const finishS = trail.markers.find((m) => m.kind === 'finish')?.s ?? trail.length;
+    const onWood = (s: number): boolean => timber.some((t) => Math.abs(t.m.s - s) < t.m.data.len / 2 + 3);
+    const accent = new THREE.Color(theme.accent);
+    const white = new THREE.Color(0xf4f1ea);
+    const poleParts: THREE.BufferGeometry[] = [];
+    const tapePos: number[] = [];
+    const tapeCol: number[] = [];
+    type Anchor = { x: number; y: number; z: number; pole: boolean };
+    let run: Anchor[] = [];
+    let runSide = 0;
+    let tied: SolidObstacle | null = null;
+    let since = 0;
+    const flush = (): void => {
+      if (run.length >= 3) {
+        for (let i = 0; i < run.length; i++) {
+          const p = run[i];
+          if (p.pole) poleParts.push(part(new THREE.CylinderGeometry(0.028, 0.034, 1.25, 6), 0x2b2e33, xf(p.x, p.y + 0.55, p.z)));
+          if (i === 0) continue;
+          const q = run[i - 1];
+          if (Math.hypot(p.x - q.x, p.z - q.z) > 7) continue;
+          // Two bands of tape, sagging a little between the ties.
+          for (const [h, w] of [[1.05, 0.085], [0.62, 0.06]] as const) {
+            const c = (i + (h > 1 ? 0 : 1)) % 2 === 0 ? accent : white;
+            const mx = (p.x + q.x) / 2;
+            const mz = (p.z + q.z) / 2;
+            const my = (p.y + q.y) / 2 + h - 0.07;
+            const quad = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): void => {
+              tapePos.push(ax, ay + w, az, ax, ay - w, az, bx, by + w, bz, bx, by + w, bz, ax, ay - w, az, bx, by - w, bz);
+              for (let v = 0; v < 6; v++) tapeCol.push(c.r, c.g, c.b);
+            };
+            quad(q.x, q.y + h, q.z, mx, my, mz);
+            quad(mx, my, mz, p.x, p.y + h, p.z);
+          }
+        }
+      }
+      run = [];
+      tied = null;
+      since = 4;
+    };
+    /** The nearest trunk on the outside within `reach` of (x, z), standing at least `minLat` from the centreline. */
+    const trunkNear = (x: number, z: number, reach: number, pose: { x: number; z: number; rx: number; rz: number }, side: number, minLat: number): SolidObstacle | null => {
+      let best: SolidObstacle | null = null;
+      let bestD = Infinity;
+      const cx = Math.floor(x / CELL);
+      const cz = Math.floor(z / CELL);
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const a = grid.get(cellKey(cx + ox, cz + oz));
+          if (!a) continue;
+          for (const o of a) {
+            if (o.label !== 'a tree' && o.label !== 'a dead tree') continue;
+            const d = Math.hypot(o.x - x, o.z - z) - o.radius;
+            if (d > reach || d >= bestD) continue;
+            if (((o.x - pose.x) * pose.rx + (o.z - pose.z) * pose.rz) * side < minLat + o.radius) continue;
+            bestD = d;
+            best = o;
+          }
+        }
+      }
+      return best;
+    };
+    flush();
+    for (let s = 20; s < finishS - 14; s += 1) {
+      const i = idx(s);
+      const kc = pts[i].curv;
+      const side = kc > 0 ? 1 : -1;
+      const on = weight[i] >= CORRIDOR_TAPE && Math.abs(kc) >= 0.06 && !onWood(s);
+      if (!on || side !== runSide) flush();
+      if (!on) continue;
+      runSide = side;
+      const pose = trail.poseAt(s);
+      const e = edgeS(s);
+      // The far side of the clear strip on the outside of the corner (as `clearOf` keeps it).
+      const b = bend(i);
+      const clear = CORRIDOR_CLEAR + rough[i] * 0.35 + clamp((Math.abs(b) - 0.03) * 8, 0, 1.3);
+      const lat = side * (e + Math.max(0.55, clear - 0.25));
+      const px = pose.x + pose.rx * lat;
+      const pz = pose.z + pose.rz * lat;
+      const tree = trunkNear(px, pz, 2.4, pose, side, e + 0.45);
+      if (tree && tree !== tied) {
+        // Tied round the trunk on the side facing the trail.
+        const dx = px - tree.x;
+        const dz = pz - tree.z;
+        const d = Math.hypot(dx, dz) || 1;
+        const ax = tree.x + (dx / d) * tree.radius * 0.95;
+        const az = tree.z + (dz / d) * tree.radius * 0.95;
+        run.push({ x: ax, y: ground(ax, az), z: az, pole: false });
+        tied = tree;
+        since = 0;
+      } else if (++since >= 4 && !blocked(px, pz, 0.1) && !crowded(px, pz, 0.12)) {
+        run.push({ x: px, y: ground(px, pz), z: pz, pole: true });
+        since = 0;
+      }
+    }
+    flush();
+    if (poleParts.length) {
+      const m = new THREE.Mesh(merge(poleParts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, flatShading: true }));
+      m.castShadow = true;
+      k.group.add(m);
+    }
+    if (tapePos.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(tapePos, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(tapeCol, 3));
+      geo.computeVertexNormals();
+      const glow = !!theme.night;
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.7,
+        side: THREE.DoubleSide,
+        flatShading: true,
+        emissive: glow ? theme.accent : 0x000000,
+        emissiveIntensity: glow ? 0.5 : 0,
+      });
+      k.group.add(new THREE.Mesh(geo, mat));
+    }
+  }
+
+  if (boughs.count) {
+    const m = boughs.build(sprayGeo(), k.mats.foliage, true, true);
+    if (m) k.group.add(m);
+  }
+  if (roots.count) {
+    const m = roots.build(rootGeo(), k.mats.trunk, false, true);
+    if (m) k.group.add(m);
+  }
+  if (links.count) {
+    const m = links.build(rootLinkGeo(), k.mats.trunk, false, true);
+    if (m) k.group.add(m);
+  }
+  if (logs.count) {
+    const top = new THREE.Color(theme.palette.ground[1] ?? theme.palette.ground[0]);
+    const m = logs.build(logGeo(top), k.mats.rock, true, true);
+    if (m) k.group.add(m);
+  }
 }
 
 export function buildScenery(
@@ -665,6 +1538,20 @@ export function buildScenery(
     let geo = propCache.get(key);
     if (!geo) {
       geo = far ? buildPropFar(kind) : buildProp(kind);
+      propCache.set(key, geo);
+      propBatches.set(key, { foliage: new Batch(), trunk: new Batch() });
+    }
+    return { geo, batch: propBatches.get(key)! };
+  };
+  // Edge trees: birch and snag are the same models as the forest's, so they share its batches.
+  const getNear = (kind: PropKind, lifted: boolean): PropSlot | null => {
+    if (!lifted || kind === 'birch' || kind === 'snag') return getProp(kind, false);
+    const key = `${kind}:near`;
+    let geo = propCache.get(key);
+    if (!geo) {
+      const built = buildPropNear(kind);
+      if (!built) return null;
+      geo = built;
       propCache.set(key, geo);
       propBatches.set(key, { foliage: new Batch(), trunk: new Batch() });
     }
@@ -782,6 +1669,7 @@ export function buildScenery(
   // ---- grass tufts along the trail edge -----------------------------------------------------------
   const grass = new Batch();
   const flowers = new Batch();
+  const shadeGrass = new THREE.Color(theme.palette.ground[0] ?? 0x3b5a2c).lerp(new THREE.Color(theme.palette.dry[0] ?? 0x6b5936), 0.35).multiplyScalar(0.8);
   if (theme.grassDensity > 0) {
     for (let s = 2; s < trail.length - 1; s += 0.9) {
       const pose = trail.poseAt(s);
@@ -797,7 +1685,16 @@ export function buildScenery(
         if (waterY !== undefined && g.height < waterY + 0.1) continue;
         if (blocked(px, pz, 0.2)) continue;
         const sc = 0.65 + rng() * 0.75;
-        grass.add(px, g.height - 0.02, pz, rng() * 6.28, sc, sc * (0.8 + rng() * 0.7), sc, pickTint(theme.grassTint, rng(), 0.14));
+        const yaw = rng() * 6.28;
+        const sy = sc * (0.8 + rng() * 0.7);
+        const col = pickTint(theme.grassTint, rng(), 0.14);
+        // Little grass grows on the shaded floor beside singletrack: the odd tuft, dulled toward moss.
+        const under = terrain.floorAt(px, pz);
+        if (under > 0) {
+          if (hash2(px * 3.1, pz * 2.3) < under * 0.75) continue;
+          col.lerp(shadeGrass, under * 0.55);
+        }
+        grass.add(px, g.height - 0.02, pz, yaw, sc, sy, sc, col);
       }
     }
   }
@@ -828,6 +1725,22 @@ export function buildScenery(
       }
     }
   }
+
+  // ---- singletrack: the forest right up to the line -------------------------------------------------
+  dressCorridor({
+    group,
+    trail,
+    terrain,
+    theme,
+    seed,
+    obstacles,
+    keepOut,
+    waterY,
+    place,
+    near: getNear,
+    rocks: rockBatches,
+    mats: { foliage: foliageMat, trunk: trunkMat, rock: rockMat },
+  });
 
   // ---- build instanced meshes ---------------------------------------------------------------------
   for (const [key, batch] of propBatches) {

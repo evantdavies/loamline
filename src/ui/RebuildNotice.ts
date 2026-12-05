@@ -7,17 +7,20 @@
  */
 import './rebuildNotice.css';
 import type { PlayerProfile } from '../types';
-import { clearRebuildNotice, REBUILD_NOTICE_TEXT, REBUILD_NOTICE_TITLE } from '../data/migration';
+import { clearRebuildNotice, REBUILD_NOTICE_TEXT, REBUILD_NOTICE_TITLE, SINGLETRACK_NOTICE_TEXT, SINGLETRACK_NOTICE_TITLE } from '../data/migration';
 import { saveProfile } from '../data/storage';
 
 /** The card's HTML, or '' when there is nothing to say. */
 export function rebuildNoticeHtml(profile: PlayerProfile): string {
-  if (profile.rebuildNotice !== true) return '';
+  const n = profile.rebuildNotice;
+  if (n !== true && n !== 'singletrack') return '';
+  const title = n === true ? REBUILD_NOTICE_TITLE : SINGLETRACK_NOTICE_TITLE;
+  const text = n === true ? REBUILD_NOTICE_TEXT : SINGLETRACK_NOTICE_TEXT;
   return `
           <div class="rb-notice" role="status">
             <div class="rb-notice-text">
-              <strong>${REBUILD_NOTICE_TITLE}</strong>
-              <span>${REBUILD_NOTICE_TEXT}</span>
+              <strong>${title}</strong>
+              <span>${text}</span>
             </div>
             <button class="btn rb-notice-ok" data-rebuild-ok>Got it</button>
           </div>`;

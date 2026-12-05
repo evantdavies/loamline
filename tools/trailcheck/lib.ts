@@ -12,7 +12,7 @@
  */
 import type { Difficulty } from '../../src/physics/Difficulty';
 import type { BikeSpec } from '../../src/types';
-import type { Trail, TrailCorner, TrailFeature } from '../../src/world/Trail';
+import type { RoughPiece, Trail, TrailCorner, TrailFeature } from '../../src/world/Trail';
 import { cornerSpeeds, rideTrail, type AirSpan, type RideOptions, type RideResult, type SimWorld } from '../sim/rider';
 
 export type Verdict = 'rolled' | 'short' | 'sweet' | 'long' | 'crash';
@@ -130,7 +130,7 @@ export function lipSpeedOf(r: RideResult, lipS: number): number {
 export function rollingOpts(world: SimWorld, o: { cornerG?: number; brakePlan?: number; lane?: RideOptions['lane'] } = {}): RideOptions {
   const trail = world.trail;
   const a = o.brakePlan ?? 4;
-  const limit = techLimits(world, o.cornerG ?? 0.5);
+  const limit = techLimits(world, o.cornerG ?? 0.5, o.lane);
   return {
     policy: 'coast',
     lane: o.lane,
@@ -153,8 +153,11 @@ export function rollingOpts(world: SimWorld, o: { cornerG?: number; brakePlan?: 
   };
 }
 
-/** Per-metre speed limit from corners and technical pieces (Infinity where there is none). */
-export function techLimits(world: SimWorld, cornerG: number): Float64Array {
+/**
+ * Per-metre speed limit from corners and technical pieces (Infinity where there is none). With a lane,
+ * a technical piece in the other lane of a split does not count.
+ */
+export function techLimits(world: SimWorld, cornerG: number, lane?: RideOptions['lane']): Float64Array {
   const trail = world.trail;
   const limit = cornerSpeeds(world, cornerG);
   // A berm built for a speed is meant to be railed at rolling speed: the rolling rider does not
@@ -167,6 +170,7 @@ export function techLimits(world: SimWorld, cornerG: number): Float64Array {
   }
   for (const f of trail.feats) {
     if (f.lipAt !== undefined || f.designSpeed === undefined || f.style === 'pump') continue;
+    if (lane !== undefined && trail.inLane && !trail.inLane(f, lane)) continue;
     const i0 = Math.max(0, Math.floor(f.s0 / trail.ds));
     const i1 = Math.min(limit.length - 1, Math.ceil((f.s0 + f.len) / trail.ds));
     // Enter at the design speed; inside, anything up to the top of its window.
@@ -373,10 +377,10 @@ export function speedStats(r: RideResult, fromS: number, toS: number, bin = 50):
   };
 }
 
-/** Triangles in a built world, by the three terrain meshes and everything else. */
-export function triangleCount(world: { group?: unknown; terrain?: unknown }): { terrain: number; ribbon: number; far: number; scenery: number; total: number } {
+/** Triangles in a built world, by the three terrain meshes, the rocks and roots on the tread, and everything else. */
+export function triangleCount(world: { group?: unknown; terrain?: unknown }): { terrain: number; ribbon: number; far: number; detail: number; scenery: number; total: number } {
   type Geo = { index: { count: number } | null; attributes: { position?: { count: number } } };
-  type Obj = { geometry?: Geo; children?: Obj[]; count?: number; isInstancedMesh?: boolean };
+  type Obj = { geometry?: Geo; children?: Obj[]; count?: number; isInstancedMesh?: boolean; name?: string };
   const tris = (o: Obj | undefined): number => {
     if (!o || !o.geometry) return 0;
     const g = o.geometry;
@@ -385,14 +389,58 @@ export function triangleCount(world: { group?: unknown; terrain?: unknown }): { 
   };
   const t = (world.terrain ?? {}) as { mesh?: Obj; ribbon?: Obj; farMesh?: Obj };
   let total = 0;
+  let detail = 0;
   const walk = (o: Obj | undefined): void => {
     if (!o) return;
     total += tris(o);
+    if (o.name === 'trail-detail') detail += tris(o);
     for (const c of o.children ?? []) walk(c);
   };
   walk(world.group as Obj | undefined);
   const terrain = tris(t.mesh);
   const ribbon = tris(t.ribbon);
   const far = tris(t.farMesh);
-  return { terrain, ribbon, far, scenery: total - terrain - ribbon - far, total };
+  return { terrain, ribbon, far, detail, scenery: total - terrain - ribbon - far - detail, total };
+}
+
+/** How a ride went through one rough piece (`techRocks`, `techRoots`). */
+export interface RoughReport {
+  vin: number;
+  vout: number;
+  /** Rock and root edges met inside the piece, the tallest of them (m), and the speed they cost (m/s). */
+  hits: number;
+  tallest: number;
+  lost: number;
+  /** Share of the piece ridden within 0.3 m of the clean line, and within 0.3 m of the middle. */
+  onClean: number;
+  onStraight: number;
+  crash?: string;
+}
+
+export function roughReport(world: SimWorld, r: RideResult, p: RoughPiece): RoughReport {
+  const trail = world.trail;
+  const s1 = p.s0 + p.len;
+  let n = 0;
+  let clean = 0;
+  let straight = 0;
+  const lane = p.lane === undefined ? 0 : trail.laneLat((p.s0 + s1) / 2, p.lane < 0 ? 'left' : 'right');
+  for (const q of r.samples) {
+    if (q.s < p.s0 || q.s > s1 || !Number.isFinite(q.lat)) continue;
+    n++;
+    const rel = q.lat - lane;
+    if (Math.abs(rel - p.clean(q.s - p.s0)) < 0.3) clean++;
+    if (Math.abs(rel - p.straight) < 0.3) straight++;
+  }
+  const edges = r.edges.filter((e) => e.s >= p.s0 - 1 && e.s <= s1 + 1);
+  const crash = r.crashes.find((c) => c.s >= p.s0 - 1 && c.s <= s1 + 1);
+  return {
+    vin: speedAt(r, p.s0),
+    vout: speedAt(r, s1),
+    hits: edges.length,
+    tallest: edges.reduce((m, e) => Math.max(m, e.height), 0),
+    lost: edges.reduce((m, e) => m + e.loss, 0),
+    onClean: n ? clean / n : NaN,
+    onStraight: n ? straight / n : NaN,
+    crash: crash?.reason,
+  };
 }

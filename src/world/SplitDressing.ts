@@ -21,6 +21,14 @@ const mat4 = (px: number, py: number, pz: number, rx = 0, ry = 0, rz = 0, sx = 1
 /** Trail-grade colours: the hard lane gets a black diamond, the safe lane a blue square. */
 const HARD_BOARD = 0x16181c;
 const SAFE_BOARD = 0x2f6fd6;
+/**
+ * How much wider (half-width, m) than the fork sign's posts stand from its middle the island must be
+ * where they go: the boards reach 0.63 m out past a post at head height, a rider swinging out into a
+ * lane through the opening can still be half a metre inside the island's edge, and their shoulders
+ * (0.2) want half a metre of air beyond the end of the board. (The posts themselves then pass a bike
+ * with 0.8 m to spare.)
+ */
+const SIGN_ROOM = 1.8;
 
 function labelTexture(text: string, hard: boolean): THREE.Texture | null {
   if (typeof document === 'undefined') return null;
@@ -123,7 +131,8 @@ export function buildSplitDressing(
   function dressSplit(sp: TrailSplit): void {
     const hardSide = sp.hard === 'left' ? -1 : 1;
     // ---- signs: a fork sign on the island nose, a lane board at each outer edge -------------------
-    // The fork sign stands where the island is wide enough to hold both posts clear of the lanes.
+    // The island's nose: where it is wide enough to read as a thing to go round (the nose stones and
+    // the planting start from here).
     const ihFull = sp.island / 2;
     const want = Math.min(ihFull, 1.45);
     let noseS = sp.coreStart;
@@ -133,13 +142,34 @@ export function buildSplitDressing(
         break;
       }
     }
-    {
-      const g = trail.splitGeom(sp, noseS);
-      const pose = trail.poseAt(noseS);
-      const postLat = Math.max(0.55, Math.min(0.72, g.ih - 0.62));
-      // Two boards side by side on the nose, each angled a little toward its own lane.
+    // The fork sign stands a little way back from the nose. Through the opening a rider swinging out
+    // into a lane is still running along the island's edge, or just inside it, so the posts wait until
+    // the island has grown SIGN_ROOM wider than they stand from its middle (or is full width).
+    let signS = sp.coreStart;
+    for (let s = noseS; s <= sp.coreStart; s += 0.25) {
+      const ih = trail.splitGeom(sp, s).ih;
+      if (ih >= Math.min(ihFull, Math.max(0.55, Math.min(0.72, ih - 0.62)) + SIGN_ROOM)) {
+        signS = s;
+        break;
+      }
+    }
+    const postLat = Math.max(0.55, Math.min(0.72, trail.splitGeom(sp, signS).ih - 0.62));
+    /**
+     * The island's stones, logs and trees keep off the fork sign: one that would stand on a post (within
+     * `reach` of it, in trail metres) is set down just past the sign instead. Nothing is left out, so the
+     * planting is the same set of things as without the sign.
+     */
+    const pastSign = (s: number, lat: number, reach: number): number => {
       for (const side of [-1, 1]) {
-        const p = trail.poseAt(noseS, side * postLat);
+        if (Math.abs(s - signS) < reach + 0.3 && Math.abs(lat - side * postLat) < reach + 0.3) return signS + reach + 0.3;
+      }
+      return s;
+    };
+    {
+      const pose = trail.poseAt(signS);
+      // Two boards side by side, each angled a little toward its own lane.
+      for (const side of [-1, 1]) {
+        const p = trail.poseAt(signS, side * postLat);
         const name = side < 0 ? sp.names.left : sp.names.right;
         laneBoard(p.x, p.z, pose.yaw - side * 0.18, name, side === hardSide, side, 1.05);
       }
@@ -148,17 +178,23 @@ export function buildSplitDressing(
         const sk = noseS + 1.2 + k * 0.9;
         const ih = trail.splitGeom(sp, sk).ih;
         const off = (rng() - 0.5) * Math.max(0.2, ih - 0.8);
-        const p = trail.poseAt(sk, off);
-        rock(p.x, p.z, Math.min(0.32 + rng() * 0.12, Math.max(0.18, ih - 0.45 - Math.abs(off))), 'the island');
+        const r = Math.min(0.32 + rng() * 0.12, Math.max(0.18, ih - 0.45 - Math.abs(off)));
+        const p = trail.poseAt(pastSign(sk, off, r * 1.4), off);
+        rock(p.x, p.z, r, 'the island');
       }
     }
-    const boardS = sp.s0 - 8; // early warning, on the verges before the corridor opens
-    {
-      const pose = trail.poseAt(boardS);
-      for (const side of [-1, 1]) {
-        const p = trail.poseAt(boardS, side * (pose.halfW + 1.2));
-        laneBoard(p.x, p.z, pose.yaw, side < 0 ? sp.names.left : sp.names.right, side === hardSide, side, 1.1);
+    // Early warning, on the verges before the corridor opens: a little further back where the forest
+    // beside a narrow tread has already put a trunk or a rock on that spot.
+    for (const side of [-1, 1]) {
+      let boardS = sp.s0 - 8;
+      for (let k = 0; k < 12; k++) {
+        const q = trail.poseAt(boardS, side * (trail.poseAt(boardS).halfW + 1.2));
+        if (!obstacles.some((o) => Math.hypot(o.x - q.x, o.z - q.z) < o.radius + 0.4)) break;
+        boardS -= 0.5;
       }
+      const pose = trail.poseAt(boardS);
+      const p = trail.poseAt(boardS, side * (pose.halfW + 1.2));
+      laneBoard(p.x, p.z, pose.yaw, side < 0 ? sp.names.left : sp.names.right, side === hardSide, side, 1.1);
     }
 
     // ---- island planting -----------------------------------------------------------------------
@@ -177,7 +213,8 @@ export function buildSplitDressing(
       if (style === 'logs' && s + 5 < s2 && rng() < 0.6) {
         // A felled log lying along the island, pinned by a stone.
         const len = 3.4 + rng() * 1.6;
-        const a = trail.poseAt(s + len / 2, (rng() - 0.5) * room);
+        const lat = (rng() - 0.5) * room;
+        const a = trail.poseAt(pastSign(s + len / 2, lat, len / 2 + 0.1), lat);
         const y = groundAt(a.x, a.z);
         const r = 0.2 + rng() * 0.08;
         const yaw = a.yaw + (rng() - 0.5) * 0.15;
@@ -190,7 +227,8 @@ export function buildSplitDressing(
         continue;
       }
       if (style === 'trees' && rng() < 0.3) {
-        const p = trail.poseAt(s, (rng() - 0.5) * room);
+        const lat = (rng() - 0.5) * room;
+        const p = trail.poseAt(pastSign(s, lat, 1.2), lat);
         const y = groundAt(p.x, p.z);
         const h = 3.2 + rng() * 2.2;
         solid.push(part(new THREE.CylinderGeometry(0.1, 0.16, h * 0.45, 7), 0x5a3d24, mat4(p.x, y + h * 0.22, p.z)));
@@ -221,8 +259,10 @@ export function buildSplitDressing(
           );
         }
         if (rng() < 0.5) {
-          const p = trail.poseAt(s + 1.5, (rng() - 0.5) * room);
-          rock(p.x, p.z, 0.28 + rng() * 0.2, 'the island');
+          const lat = (rng() - 0.5) * room;
+          const r = 0.28 + rng() * 0.2;
+          const p = trail.poseAt(pastSign(s + 1.5, lat, r * 1.4), lat);
+          rock(p.x, p.z, r, 'the island');
         }
         s += 3;
         continue;
@@ -230,11 +270,14 @@ export function buildSplitDressing(
       // Rocks (and the filler for the other styles): boulders and a scatter of stones. A boulder
       // stays inside the island's crown so it never pokes into a lane.
       const off = (rng() - 0.5) * room * 1.6;
-      const p = trail.poseAt(s, off);
-      rock(p.x, p.z, Math.min(0.3 + rng() * 0.32, Math.max(0.18, g.ih - 0.45 - Math.abs(off))), 'the island rocks');
+      const r = Math.min(0.3 + rng() * 0.32, Math.max(0.18, g.ih - 0.45 - Math.abs(off)));
+      const p = trail.poseAt(pastSign(s, off, r * 1.4), off);
+      rock(p.x, p.z, r, 'the island rocks');
       if (rng() < 0.5) {
-        const q = trail.poseAt(s + 0.8, (rng() - 0.5) * room * 1.8);
-        rock(q.x, q.z, 0.12 + rng() * 0.1, 'the island rocks', false);
+        const lat = (rng() - 0.5) * room * 1.8;
+        const r2 = 0.12 + rng() * 0.1;
+        const q = trail.poseAt(pastSign(s + 0.8, lat, r2 * 1.4), lat);
+        rock(q.x, q.z, r2, 'the island rocks', false);
       }
       s += 2.4 + rng() * 2.2;
     }
@@ -257,7 +300,8 @@ export function buildSplitDressing(
       const side = f.lane;
       const g = trail.splitGeom(sp, f.s0 + f.len / 2);
       const half = (g.hw - g.ih) / 2;
-      if (f.kind === 'rocks') {
+      // (A rough piece's rocks are real ones, drawn with the trail: nothing scattered over them.)
+      if (f.kind === 'rocks' && f.rough === undefined) {
         const count = Math.round(f.len * 1.6);
         for (let i = 0; i < count; i++) {
           const s = f.s0 + 0.8 + rng() * (f.len - 1.6);

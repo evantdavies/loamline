@@ -1,11 +1,13 @@
 // Whiteout: a steep technical descent through a snowbound forest, built with the trail kit on a
 // hillside. Checks the character (drop, 15-25 % grades with 40-70 % chutes and a rock roll, drops
-// including one off a timber deck, switchbacks, slick surfaces, benches), what the tasks count
-// (bells, drops, timber, slush, air), and
-// a handful of real rides through the reference rider: every stock bike on Expert (judged) and on
-// Easy (coasting), the rolling rider the trail was fitted for, and a flat-out rider who should not
-// get away with it. Measured, never hard-coded: medal times and task targets are read from
-// `src/data/zonesExtra.ts` and checked against what the rides actually do.
+// including one off a timber deck, switchbacks, slick surfaces, benches), the singletrack (a packed
+// line under 2.5 m wide benched into the slope, frozen rock gardens and fir roots on the line with a
+// clean line through each, braking bumps into every tight corner and ruts through them), what the
+// tasks count (bells, drops, timber, slush, air), and a handful of real rides through the reference
+// rider: every stock bike on Expert (judged) and on Easy (coasting), the rolling rider the trail was
+// fitted for, and a flat-out rider who should not get away with it. Measured, never hard-coded:
+// medal times and task targets are read from `src/data/zonesExtra.ts` and checked against what the
+// rides actually do.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BIKES, getEffectiveBikeSpec } from '../../src/data/bikes';
@@ -15,7 +17,7 @@ import type { TrailFeature } from '../../src/world/Trail';
 import { buildWorld } from '../../src/world/WorldBuilder';
 import { getZoneDesign } from '../../src/world/Zones';
 import { rideTrail, type RideResult } from '../../tools/sim/rider';
-import { airAt, classify, landingZone, rollingOpts, surfaceY } from '../../tools/trailcheck/lib';
+import { airAt, classify, landingZone, rollingOpts, roughReport, surfaceY } from '../../tools/trailcheck/lib';
 
 const ID = 'whiteout';
 const between = (x: number, lo: number, hi: number, what: string): void => assert.ok(x >= lo && x <= hi, `${what}: ${x.toFixed(2)} is not in ${lo}..${hi}`);
@@ -118,6 +120,81 @@ test('whiteout is a steep technical descent benched into a snowbound hillside', 
   }
 });
 
+test('whiteout is snowbound singletrack: a narrow benched line, frozen rocks and roots on it, bumps into every tight corner', () => {
+  const finish = trail.markers.find((m) => m.kind === 'finish')!.s;
+  // Tread 1.5-2.5 m wherever the trail is not a drop, a chute or rock roll, a split, a bridge, a corner or
+  // the gate and finish apron.
+  const bridges = trail.markers.filter((m) => m.kind === 'bridge');
+  // The technical trail ends at the last jump: from there it opens out into the finish field.
+  const runOut = Math.max(...trail.feats.filter((f) => f.lipAt !== undefined).map((f) => f.s0));
+  const wide = (s: number): boolean =>
+    s < 34 ||
+    s > Math.min(runOut, finish) ||
+    trail.splits.some((sp) => s > sp.s0 - 6 && s < sp.end + 2) ||
+    bridges.some((b) => Math.abs(s - b.s) < (b.data.len ?? 20) / 2 + 3) ||
+    trail.feats.some((f) => (f.lipAt !== undefined || f.style === 'slab' || f.style === 'chute') && s > f.s0 - 3 && s < f.s0 + f.len + 3) ||
+    trail.corners.some((c) => s > c.s0 - 3 && s < c.s1 + 3);
+  const tread = trail.pts.filter((p) => !wide(p.s)).map((p) => p.halfW * 2);
+  assert.ok(tread.length > 300, `${tread.length} m of plain singletrack`);
+  for (const w of tread) between(w, 1.45, 2.55, 'singletrack tread width (m)');
+  const sorted = [...tread].sort((a, b) => a - b);
+  between(sorted[Math.floor(sorted.length / 2)], 1.6, 2.1, 'median tread width (m)');
+  // The drops and the pitches keep the room they need, and no more.
+  for (const f of trail.feats.filter((x) => x.lane === undefined && (x.lipAt !== undefined || x.style === 'chute' || x.style === 'slab'))) {
+    between(trail.poseAt(f.s0 + f.len / 2).halfW * 2, 2.1, 3.1, `${f.label} at ${f.s0.toFixed(0)} m: width (m)`);
+  }
+  // Benched into the slope for most of its length, with a real cut bank above the traverses.
+  assert.ok(trail.pts.filter((p) => p.bench > 0.5).length > trail.pts.length * 0.7, 'benched');
+  assert.ok(trail.pts.filter((p) => Math.abs(p.sideSlope) >= 0.3).length > trail.pts.length * 0.3, 'traverses cut into a steeper slope');
+  // Frozen rock gardens and fir roots, each with its own clean line; real blocks on the straight lines.
+  const det = trail.detail;
+  assert.ok(det, 'no rocks or roots');
+  const rocks = trail.roughs.filter((r) => r.kind === 'rocks');
+  const roots = trail.roughs.filter((r) => r.kind === 'roots');
+  assert.ok(rocks.length >= 4 && roots.length >= 2, `${rocks.length} rock sections, ${roots.length} root sections`);
+  for (const rp of trail.roughs) {
+    const f = trail.feats[rp.feature];
+    assert.ok(f.rough !== undefined && f.designSpeed !== undefined, 'a rough piece says what it was built for');
+    assert.notEqual(trail.cleanLineAt(rp.s0 + rp.len / 2, rp.lane === undefined ? 'safe' : rp.lane < 0 ? 'left' : 'right'), null, 'clean line');
+  }
+  assert.ok(det.rocks.filter((r) => r.h >= 0.2).length >= 10, 'big blocks on the straight lines');
+  assert.ok(det.roots.length > 0, 'roots');
+  // The Ice Garden is the hard lane of the split: its rocks are in that lane only.
+  const sp = trail.splits[0];
+  const garden = rocks.find((r) => r.lane !== undefined);
+  assert.ok(garden && garden.lane === (sp.hard === 'right' ? 1 : -1), 'the Ice Garden is in the hard lane');
+  for (const r of det.rocks.filter((q) => q.s > sp.coreStart && q.s < sp.coreEnd)) assert.ok(r.lat * garden.lane > 0.5, `a rock at lat ${r.lat.toFixed(2)} outside the Ice Garden`);
+  // Braking bumps on the run-in to every switchback and tight flat corner, and ruts through them.
+  const tight = trail.corners.filter((c) => c.kind === 'switchback' || (c.kind === 'flat' && c.radius < 7));
+  assert.ok(tight.length >= 5, `${tight.length} tight corners`);
+  for (const c of tight) {
+    let bumps = 0;
+    for (let s = c.s0 - 14; s < c.s0 + 1; s++) bumps = Math.max(bumps, trail.bumpsAt(s));
+    assert.ok(bumps >= 0.04, `braking bumps before the corner at ${c.s0.toFixed(0)} m`);
+    assert.ok(trail.pts.slice(Math.round(c.s0 / trail.ds), Math.round(c.s1 / trail.ds)).some((p) => p.rut > 0.02), `a rut through the corner at ${c.s0.toFixed(0)} m`);
+  }
+});
+
+test('whiteout: the riders thread the clean lines through rocks and roots, either lane; flat out runs into the rocks', () => {
+  for (const [level, policy, lane] of [['expert', 'judged', 'safe'], ['expert', 'judged', 'hard'], ['easy', 'coast', 'safe'], ['easy', 'coast', 'hard']] as const) {
+    const r = rideTrail(world, SPROUT, level, { policy, lane, sampleEvery: 1 });
+    const who = `${policy} ${level} ${lane}`;
+    assert.ok(r.finished && r.crashes.length === 0, `${who}: ${r.crashes.map((c) => `${c.reason} at ${c.s.toFixed(0)} m`).join(', ')}`);
+    for (const rp of trail.roughs) {
+      if (!trail.inLane(rp, lane)) continue;
+      const q = roughReport(world, r, rp);
+      assert.ok(q.onClean >= 0.7, `${who}: ${(q.onClean * 100).toFixed(0)} % on the clean line at ${rp.s0.toFixed(0)} m`);
+      assert.ok(q.tallest < 0.1, `${who}: a ${(q.tallest * 100).toFixed(0)} cm edge at ${rp.s0.toFixed(0)} m`);
+    }
+  }
+  // Flat out, straight down the middle of every garden: the frozen blocks throw it off or knock it about.
+  const flat = rideTrail(world, SPROUT, 'expert', { policy: 'pedal', sampleEvery: 1 });
+  const inRough = (s: number): boolean => trail.roughs.some((rp) => rp.lane === undefined && s >= rp.s0 - 1 && s <= rp.s0 + rp.len + 1);
+  const roughCrashes = flat.crashes.filter((c) => inRough(c.s)).length;
+  const big = flat.edges.filter((e) => e.height >= 0.15).length;
+  assert.ok(roughCrashes + big >= 3, `flat out: ${roughCrashes} crashes in the rocks and roots, ${big} big hits`);
+});
+
 test('whiteout: the rolling rider lands every jump and drop in the sweet spot; flat out does not get down clean', () => {
   for (const lane of ['safe', 'hard'] as const) {
     const r = rideTrail(world, SPROUT, 'expert', { ...rollingOpts(world, { lane }), lane, sampleEvery: 0 });
@@ -155,6 +232,7 @@ test('whiteout rides clean on every stock bike: Expert judged and Easy coasting'
 
 test('whiteout: medal times and task targets are reachable', () => {
   const safe = rideTrail(world, SPROUT, 'expert', { ...rollingOpts(world, { lane: 'safe' }), lane: 'safe', sampleEvery: 1 });
+  const judged = rideTrail(world, SPROUT, 'expert', { policy: 'judged', lane: 'safe', sampleEvery: 0 });
   const hard = rideTrail(world, SPROUT, 'expert', { policy: 'judged', lane: 'hard', sampleEvery: 1 });
   const fast = rideTrail(world, stock(BIKES[4]), 'expert', { policy: 'judged', sampleEvery: 1 });
   const a = tally(safe);
@@ -162,8 +240,11 @@ test('whiteout: medal times and task targets are reachable', () => {
   const c = tally(fast);
   // Medals: the judged rider makes gold, the rolling rider (off the brakes, no pedalling) does not.
   assert.ok(meta.medals.gold < meta.medals.silver && meta.medals.silver < meta.medals.bronze, 'medal order');
-  assert.ok(hard.time < meta.medals.gold, `judged rider ${hard.time.toFixed(1)} s against gold ${meta.medals.gold} s`);
+  assert.ok(judged.time < meta.medals.gold, `judged rider ${judged.time.toFixed(1)} s against gold ${meta.medals.gold} s`);
   assert.ok(safe.time > meta.medals.gold && safe.time < meta.medals.bronze, `rolling rider ${safe.time.toFixed(1)} s against ${meta.medals.gold}..${meta.medals.bronze} s`);
+  // The Ice Garden is slower than the way round (the rocks need a slower line); its bonus pays for that.
+  assert.ok(hard.time > judged.time && hard.time < meta.medals.silver, `judged through the Ice Garden ${hard.time.toFixed(1)} s against ${judged.time.toFixed(1)} s round it, silver ${meta.medals.silver} s`);
+  assert.ok(trail.splits[0].bonus >= 300, 'the Ice Garden pays a bonus');
   assert.equal(target('finish_time'), meta.medals.silver, 'silver-pace task');
   assert.equal(meta.parTime, meta.medals.silver, 'par time');
   // Task targets against what the rides did (all of them on either lane).

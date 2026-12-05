@@ -2,12 +2,67 @@ import * as THREE from 'three';
 import { SurfaceType } from '../types';
 import { clamp, fbm, hash2, lerp, ridged, smoothstep, valueNoise } from './noise';
 import { ZoneTheme } from './Themes';
-import { Trail, TrailFeature, TrailLocation } from './Trail';
+import { brakeBump, Trail, TrailFeature, TrailLocation } from './Trail';
 
 /** Width of the blend between the sculpted trail and the natural hillside. */
 export const SHOULDER = 3.6;
 /** How far the high-detail trail mesh reaches beyond the trail edge. */
 export const RIBBON_EXT = 4.8;
+/** Cut bank and fill slope beside a tight bench (rise per metre): steeper than the hill they are cut into. */
+const BANK_CUT = 1.5;
+const BANK_FILL = 0.9;
+/** How far beside the tread a tight bench shapes the ground (then the ribbon's outer columns meet the hillside). */
+const BENCH_REACH = RIBBON_EXT - 0.2;
+
+/**
+ * Ground beside a tread benched into a hillside that rises `c` per metre toward the rider's right,
+ * relative to the tread: level for `verge` metres past the edge, then a cut bank up (uphill side) or
+ * a fill slope down (downhill side) until it meets the hillside through the trail's centre.
+ */
+export function benchProfile(lat: number, c: number, hw: number, verge: number): number {
+  const u = Math.abs(lat) - hw - verge;
+  if (u <= 0) return 0;
+  const ac = Math.abs(c);
+  const hill = ac * Math.abs(lat);
+  if (c * lat > 0) return Math.min(Math.max(BANK_CUT, ac + 0.7) * u, hill);
+  return -Math.min(Math.max(BANK_FILL, ac + 0.45) * u, hill);
+}
+
+/** Metres beyond the tread edge where a bench's cut bank (`up`) or fill slope meets the hillside. */
+export function benchMeet(c: number, up: boolean, hw: number, verge: number): number {
+  const ac = Math.abs(c);
+  const S = up ? Math.max(BANK_CUT, ac + 0.7) : Math.max(BANK_FILL, ac + 0.45);
+  return Math.min(3, (S * verge + ac * hw) / (S - ac));
+}
+
+/** Tread half-widths (m) of singletrack: the corridor is full at or below TIGHT and absent at or above OPEN. */
+export const CORRIDOR_TIGHT = 1.2;
+export const CORRIDOR_OPEN = 1.6;
+/** A narrow stretch also counts for the wider pieces within this many metres of it (a rock garden, a switchback). */
+export const CORRIDOR_REACH = 12;
+
+/**
+ * How much each trail point lies in a singletrack corridor (0..1): where the tread is narrow, and for
+ * CORRIDOR_REACH metres either side of it. Null when none of the trail is narrow, so a wide trail's
+ * scenery and colours stay exactly as they were.
+ */
+export function corridorWeights(trail: Trail): Float32Array | null {
+  const pts = trail.pts;
+  const n = pts.length;
+  const narrow = new Float32Array(n);
+  let any = false;
+  for (let i = 0; i < n; i++) {
+    narrow[i] = 1 - smoothstep(CORRIDOR_TIGHT, CORRIDOR_OPEN, pts[i].halfW);
+    if (narrow[i] > 0) any = true;
+  }
+  if (!any) return null;
+  const reach = Math.round(CORRIDOR_REACH / trail.ds);
+  const weight = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    for (let j = Math.max(0, i - reach); j <= Math.min(n - 1, i + reach); j++) weight[i] = Math.max(weight[i], narrow[j]);
+  }
+  return weight;
+}
 
 /** Options for hillside terrain (`ZoneDesign.hill`). All optional: `true` takes the defaults. */
 export interface HillOpts {
@@ -38,10 +93,21 @@ export interface Terrain {
   /** Analytic-exact ground height used by BOTH rendering and physics. */
   sample: (x: number, z: number) => TerrainSample;
   heightAt: (x: number, z: number) => number;
-  /** Natural hillside only (ignores trail sculpting) — for scenery placement. */
+  /**
+   * The ground without the trail's rocks and roots (the smooth tread and everything else): what the
+   * rocks and roots sit on, and what the ground's normal is taken from. Equal to `heightAt` on a trail
+   * without them.
+   */
+  smoothHeightAt: (x: number, z: number) => number;
+  /**
+   * Natural hillside only (ignores trail sculpting) — for scenery placement. Beside a tight bench it is
+   * the bench's verge, cut bank and fall-away, as drawn.
+   */
   naturalHeight: (x: number, z: number) => number;
   slopeAt: (x: number, z: number) => number;
   colorAt: (x: number, z: number, h: number, slope: number, out: THREE.Color) => void;
+  /** 0..1: how much the ground here is shaded forest floor beside singletrack (0 on a trail without any). */
+  floorAt: (x: number, z: number) => number;
   /**
    * Height of the snow line actually used (the theme's, or on a hillside at least 30 m above the top
    * of the trail, so a tall hill keeps its theme's look). Undefined when the theme has no snow.
@@ -178,7 +244,13 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
       // The tread and its verge are cut level: the hill's cross slope only starts beyond them.
       const band = p.halfW + 1.2;
       const tilt = p.sideSlope * Math.sign(lat) * Math.max(0, Math.min(55, Math.abs(lat)) - p.halfW - 1.5);
-      vSum += w * (resid[i] - crossSlope[i] * clamp(lat, -band, band) + tilt);
+      let v = resid[i] - crossSlope[i] * clamp(lat, -band, band) + tilt;
+      if (p.bench > 0) {
+        // A tight bench: the hillside runs on through the trail's centre, cut and filled to a narrow shelf.
+        const lc = clamp(lat, -55, 55);
+        v += (resid[i] - crossSlope[i] * lc + benchProfile(lc, crossSlope[i] + p.sideSlope, p.halfW, p.verge) - v) * p.bench;
+      }
+      vSum += w * v;
       wSum += w;
     });
     const d = wSum > 0 ? dMin : 95;
@@ -231,7 +303,9 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
       const lat = clamp(dx * p.rx + dz * p.rz, -55, 55);
       // Hillside tilt only kicks in beyond the trail edge so the tread itself stays level.
       const tilt = p.sideSlope * Math.sign(lat) * Math.max(0, Math.abs(lat) - p.halfW - 1.5);
-      hSum += w * (p.y + tilt);
+      let v = p.y + tilt;
+      if (p.bench > 0) v += (p.y + benchProfile(lat, p.sideSlope, p.halfW, p.verge) - v) * p.bench;
+      hSum += w * v;
       wSum += w;
     });
 
@@ -261,6 +335,11 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
     return h;
   };
 
+  // Hillside slope across the trail at each point (rise per metre to the rider's right), for the bench.
+  const cross = new Float32Array(pts.length);
+  for (let i = 0; i < pts.length; i++) cross[i] = (hillOn ? crossSlope[i] : 0) + pts[i].sideSlope;
+  const crossAt = (loc: TrailLocation): number => lerp(cross[loc.i], cross[loc.i + 1], loc.t);
+
   // ---- jittered triangle grid ---------------------------------------------------------------
   const cell = 3.2;
   const nx = Math.ceil((maxX - minX) / cell);
@@ -286,7 +365,10 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
       const loc = trail.locate(x, z, 16);
       if (loc) {
         const hw = trail.halfWidthAt(loc);
-        gLow[k] = 0.95 * (1 - smoothstep(hw + 1.4, hw + RIBBON_EXT, loc.dist));
+        // Beside a tight bench the coarse grid holds the uphill bank close to the tread: sink it further
+        // under the ribbon so it never shows through.
+        const sink = trail.hasBench ? 0.95 + 1.6 * Math.abs(crossAt(loc)) * trail.benchAt(loc).bench : 0.95;
+        gLow[k] = sink * (1 - smoothstep(hw + 1.4, hw + RIBBON_EXT, loc.dist));
       }
     }
   }
@@ -344,39 +426,72 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
     return natural(x, z);
   };
 
-  const sampleLoc = (x: number, z: number, loc: TrailLocation | null): TerrainSample => {
+  /** The bench's ground beside the tread (dist > hw): verge, cut bank or fill, easing into the hillside. */
+  const benchGround = (loc: TrailLocation, th: number, nat: number, hw: number, verge: number): number => {
+    const c = crossAt(loc);
+    const lat = loc.lat < 0 ? -loc.dist : loc.dist;
+    const near = th + benchProfile(lat, c, hw, verge);
+    const meet = benchMeet(c, c * lat > 0, hw, verge);
+    return lerp(near, nat, smoothstep(meet + 0.3, Math.min(meet + 2.6, BENCH_REACH - 0.2), loc.dist - hw));
+  };
+  const detail = trail.detail;
+  const sampleLoc = (x: number, z: number, loc: TrailLocation | null, withDetail = true): TerrainSample => {
     const nat = naturalHeight(x, z);
     if (!loc) {
       return { height: nat, surface: theme.offTrailSurface, onTrail: false, trailS: -1, trailLat: 0, trailDist: 99, trailOff: 99 };
     }
     const hw = trail.halfWidthAt(loc);
-    if (loc.dist >= hw + SHOULDER) {
+    const bv = trail.hasBench ? trail.benchAt(loc) : null;
+    const bench = bv ? bv.bench : 0;
+    // Riding off the tread costs from the end of a classic cut's 0.6 m verge; beside a tight bench the
+    // verge is not the line: it costs from the edge of the tread.
+    const vergeFree = bv && bench > 0 ? 0.6 * (1 - bench) : 0.6;
+    // Rocks and roots stand on whatever ground is under them.
+    const det = withDetail && detail ? detail.heightAt(x, z) : 0;
+    if (loc.dist >= hw + (bench > 0 ? Math.max(SHOULDER, BENCH_REACH) : SHOULDER)) {
       return {
-        height: nat,
+        height: det > 0 ? nat + det : nat,
         surface: theme.offTrailSurface,
         onTrail: false,
         trailS: loc.s,
         trailLat: loc.lat,
         trailDist: loc.dist,
-        trailOff: loc.dist - hw - 0.6,
+        trailOff: loc.dist - hw - vergeFree,
       };
     }
     const th = trail.heightAt(loc, x, z);
     const w = smoothstep(hw, hw + SHOULDER, loc.dist);
+    let height = lerp(th, nat, w);
+    if (bv && bench > 0 && loc.dist > hw) height = lerp(height, benchGround(loc, th, nat, hw, bv.verge), bench);
     const on = loc.dist <= hw + 0.25;
     return {
-      height: lerp(th, nat, w),
-      surface: on ? trail.surfaceAt(loc) : theme.offTrailSurface,
+      height: det > 0 ? height + det : height,
+      surface: on ? (withDetail ? trail.surfaceAt(loc, x, z) : trail.surfaceAt(loc)) : theme.offTrailSurface,
       onTrail: on,
       trailS: loc.s,
       trailLat: loc.lat,
       trailDist: loc.dist,
-      trailOff: Math.max(0, loc.dist - hw - 0.6),
+      trailOff: Math.max(0, loc.dist - hw - vergeFree),
     };
   };
 
   const sample = (x: number, z: number): TerrainSample => sampleLoc(x, z, trail.locate(x, z, 12));
   const heightAt = (x: number, z: number): number => sample(x, z).height;
+  const sampleSmooth = detail ? (x: number, z: number): TerrainSample => sampleLoc(x, z, trail.locate(x, z, 12), false) : sample;
+  const smoothHeightAt = detail ? (x: number, z: number): number => sampleSmooth(x, z).height : heightAt;
+  // Scenery stands on the ground as drawn: beside a tight bench that is the bench, not the coarse grid.
+  const naturalOut = trail.hasBench
+    ? (x: number, z: number): number => {
+        const g = naturalHeight(x, z);
+        const loc = trail.locate(x, z, 12);
+        if (!loc) return g;
+        const bv = trail.benchAt(loc);
+        const hw = trail.halfWidthAt(loc);
+        if (bv.bench <= 0 || loc.dist >= hw + BENCH_REACH) return g;
+        const th = trail.heightAt(loc, x, z);
+        return lerp(g, loc.dist > hw ? benchGround(loc, th, g, hw, bv.verge) : th, bv.bench);
+      }
+    : naturalHeight;
 
   const slopeAt = (x: number, z: number): number => {
     const e = 1.6;
@@ -411,6 +526,60 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
   // Bare patches are meant as variety, not as dark blotches: fade them where they would read much
   // darker than the theme's ground (snowfields, pale sand).
   const bareGain = clamp((lumOf(gravel) / Math.max(0.02, lumOf(groundHigh))) * 1.15, 0.25, 1);
+
+  // Forest floor: where singletrack runs through close forest (a theme with a canopy and no snow on
+  // the ground), the ground either side of it is shaded litter (needles and leaves in the theme's dry
+  // tones), moss and dark loam, not open turf. It reaches into the trees about as far as a rider can
+  // see under them; a trail with no narrow tread keeps its colours exactly.
+  const corridor = theme.treeDensity >= 0.5 && lumOf(groundHigh) < 0.35 ? corridorWeights(trail) : null;
+  const FLOOR_CELL = 2;
+  const FLOOR_NEAR = 7;
+  const FLOOR_FAR = 19;
+  let floor: Float32Array | null = null;
+  const fnx = Math.ceil((maxX - minX) / FLOOR_CELL) + 1;
+  const fnz = Math.ceil((maxZ - minZ) / FLOOR_CELL) + 1;
+  if (corridor) {
+    floor = new Float32Array(fnx * fnz);
+    const reach = Math.ceil((FLOOR_FAR + 2) / FLOOR_CELL);
+    for (let i = 0; i < pts.length; i++) {
+      const w = corridor[i];
+      if (w <= 0) continue;
+      const p = pts[i];
+      const cx = Math.round((p.x - minX) / FLOOR_CELL);
+      const cz = Math.round((p.z - minZ) / FLOOR_CELL);
+      for (let oz = -reach; oz <= reach; oz++) {
+        const iz = cz + oz;
+        if (iz < 0 || iz >= fnz) continue;
+        for (let ox = -reach; ox <= reach; ox++) {
+          const ix = cx + ox;
+          if (ix < 0 || ix >= fnx) continue;
+          const d = Math.hypot(minX + ix * FLOOR_CELL - p.x, minZ + iz * FLOOR_CELL - p.z) - p.halfW;
+          const v = w * (1 - smoothstep(FLOOR_NEAR, FLOOR_FAR, d));
+          const k = iz * fnx + ix;
+          if (v > floor[k]) floor[k] = v;
+        }
+      }
+    }
+  }
+  const floorAt = (x: number, z: number): number => {
+    if (!floor) return 0;
+    // A ragged edge where the litter gives way to turf, not a line drawn round the trail.
+    const fx = (x - minX) / FLOOR_CELL + fbm(x + 41, z - 17, 14, 2) * 2.2;
+    const fz = (z - minZ) / FLOOR_CELL + fbm(x - 23, z + 61, 14, 2) * 2.2;
+    const ix = Math.floor(fx);
+    const iz = Math.floor(fz);
+    if (ix < 0 || iz < 0 || ix >= fnx - 1 || iz >= fnz - 1) return 0;
+    const tx = fx - ix;
+    const tz = fz - iz;
+    const k = iz * fnx + ix;
+    return lerp(lerp(floor[k], floor[k + 1], tx), lerp(floor[k + fnx], floor[k + fnx + 1], tx), tz);
+  };
+  const litterC = new THREE.Color();
+  const litterB = new THREE.Color();
+  const mossC = new THREE.Color(pal.ground[Math.min(1, pal.ground.length - 1)] ?? 0x3b6a32).multiplyScalar(0.82);
+  const loamC = new THREE.Color(pal.dirtDark);
+  const dryCols = (pal.dry.length ? pal.dry : [pal.dirt]).map((c) => new THREE.Color(c));
+
   const colorAt = (x: number, z: number, h: number, slope: number, out: THREE.Color): void => {
     const patch = fbm(x + seed * 3, z, 46, 3) * 0.5 + 0.5;
     const fine = hash2(Math.floor(x * 0.7), Math.floor(z * 0.7));
@@ -462,6 +631,19 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
       if (bed - bedId < 0.14) tmpB.multiplyScalar(0.88);
       else if (bandTone > 0.5) tmpB.multiplyScalar(1.08);
       out.lerp(tmpB, rock);
+    }
+
+    // Under the canopy beside singletrack: litter, moss and loam instead of turf (rock faces stay rock).
+    const under = floor ? floorAt(x, z) * (1 - rock * 0.8) : 0;
+    if (under > 0) {
+      const litter = fbm(x * 1.7 + 5, z * 1.7 - seed, 5, 2) * 0.5 + 0.5;
+      const t = clamp(litter * 0.75 + fine * 0.35, 0, 0.9999) * (dryCols.length - 1);
+      const j = Math.floor(t);
+      litterC.copy(dryCols[j]).lerp(dryCols[Math.min(dryCols.length - 1, j + 1)], t - j).multiplyScalar(0.84 + fine * 0.16);
+      // Moss on the humps and over old wood, black damp loam in the hollows.
+      const moss = smoothstep(0.36, 0.6, fbm(x - 13, z + 29, 9, 3) * 0.5 + 0.5) * (0.6 + 0.4 * crest);
+      litterB.copy(litterC).lerp(mossC, moss * 0.85).lerp(loamC, hollow * 0.4 + (fine < 0.1 ? 0.25 : 0));
+      out.lerp(litterB, under * 0.82);
     }
 
     // Snow above the snow line, clinging to flatter ground; lingering patches in hollows below it.
@@ -549,12 +731,12 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
   mesh.matrixAutoUpdate = false;
 
   // ---- trail ribbon: fine mesh that carries the sculpted tread, berms and jumps ----------------
-  const ribbon = buildRibbon(trail, theme, sample, colorAt, slopeAt);
+  const ribbon = buildRibbon(trail, theme, sampleSmooth, colorAt, slopeAt, crossAt, floorAt);
 
   // ---- far terrain: coarse mountains out to the horizon ------------------------------------------
   const farMesh = buildFarTerrain(theme, seed, { minX, maxX, minZ, maxZ }, natural, colorAt);
 
-  return { mesh, ribbon, farMesh, bounds: { minX, maxX, minZ, maxZ }, sample, heightAt, naturalHeight, slopeAt, colorAt, snowLine };
+  return { mesh, ribbon, farMesh, bounds: { minX, maxX, minZ, maxZ }, sample, heightAt, smoothHeightAt, naturalHeight: naturalOut, slopeAt, colorAt, floorAt, snowLine };
 }
 
 interface RibbonRow {
@@ -565,6 +747,14 @@ interface RibbonRow {
   damp: number;
   brake: number;
   roots: TrailFeature | null;
+  /** Tight bench (0..1) and the hill's slope across the trail there (rise per metre to the right). */
+  bench: number;
+  cross: number;
+  /** Inside a rough piece (0..1): rock dust and broken stone over a rock garden, dark loam under roots. */
+  rocky: number;
+  rooty: number;
+  /** Braking bumps here (crest height, m). */
+  bumps: number;
 }
 
 function buildRibbon(
@@ -572,12 +762,16 @@ function buildRibbon(
   theme: ZoneTheme,
   sample: (x: number, z: number) => TerrainSample,
   colorAt: (x: number, z: number, h: number, slope: number, out: THREE.Color) => void,
-  slopeAt: (x: number, z: number) => number
+  slopeAt: (x: number, z: number) => number,
+  crossAt: (loc: TrailLocation) => number,
+  floorAt: (x: number, z: number) => number
 ): THREE.Mesh {
   // Row positions: fine along-trail spacing plus dense subdivision over sculpted jumps/features.
   const rowS: number[] = [];
   for (let s = 0; s <= trail.length; s += 0.78) rowS.push(s);
   rowS.push(trail.length);
+  // Braking bumps are real ground: rows close enough to draw each ripple.
+  for (let s = 0; s <= trail.length; s += 0.16) if (trail.pts[Math.min(trail.pts.length - 1, Math.round(s / trail.ds))].bumps > 0.002) rowS.push(s);
   for (const f of trail.feats) {
     for (const b of f.breaks) rowS.push(clamp(f.s0 + b, 0, trail.length));
     rowS.push(f.s0, f.s0 + f.len);
@@ -596,18 +790,22 @@ function buildRibbon(
   // boundary is ragged. Every vertex still sits exactly on the physics height at its own (x, z).
   // kind: 0 = tread (v = fraction of half-width from the racing line), 1 = tread edge,
   //       2 = verge margin, 3 = fixed metres beyond the edge, 4 = buried skirt.
-  const halfCols: [number, number][] = [
-    [0, 0.14],
-    [0, 0.34],
-    [0, 0.6],
-    [0, 0.82],
-    [1, 0],
-    [2, 0],
-    [3, 1.7],
-    [3, 2.9],
-    [3, RIBBON_EXT],
-    [4, RIBBON_EXT + 1.6],
-  ];
+  // A trail with tight benches gets one more column per side (5 = the top of the cut bank or fill).
+  const benchTrail = trail.hasBench;
+  const halfCols: [number, number][] = benchTrail
+    ? [[0, 0.14], [0, 0.34], [0, 0.6], [0, 0.82], [1, 0], [2, 0], [5, 0], [3, 1.7], [3, 2.9], [3, RIBBON_EXT], [4, RIBBON_EXT + 1.6]]
+    : [
+        [0, 0.14],
+        [0, 0.34],
+        [0, 0.6],
+        [0, 0.82],
+        [1, 0],
+        [2, 0],
+        [3, 1.7],
+        [3, 2.9],
+        [3, RIBBON_EXT],
+        [4, RIBBON_EXT + 1.6],
+      ];
   const colDefs: [number, number, number][] = []; // side, kind, v
   for (let i = halfCols.length - 1; i >= 0; i--) colDefs.push([-1, halfCols[i][0], halfCols[i][1]]);
   colDefs.push([0, 0, 0]);
@@ -623,6 +821,8 @@ function buildRibbon(
   const pz = new Float32Array(nRows * cols);
   const plat = new Float32Array(nRows * cols);
   const rowData: RibbonRow[] = [];
+  const rowLat = new Float64Array(cols);
+  const rowDrop = new Float64Array(cols);
 
   const lipAt = (sRow: number): number => {
     let f = 0;
@@ -636,11 +836,12 @@ function buildRibbon(
   const curvAt = (s: number): number => Math.abs(pts[clamp(Math.round(s / trail.ds), 0, pts.length - 1)].curv);
   const kSpan = Math.max(1, Math.round(5 / trail.ds));
 
-  // Ragged tread edge. Split corridors use the same formula so their tread mesh meets this one.
-  const edgeLat = (s: number, side: number, hw: number): number => {
+  // Ragged tread edge (tighter beside a bench). Split corridors use the same formula so their tread
+  // mesh meets this one.
+  const edgeLat = (s: number, side: number, hw: number, bench = 0): number => {
     const cellS = Math.floor(s / 1.25);
     const j = valueNoise(s * 0.42 + side * 31.7, 5.5 + side) * 0.65 + hash2(cellS * 1.9, side * 3.3) * 0.35;
-    return side * (hw - 0.04 + 0.34 * j);
+    return bench > 0 ? side * lerp(hw - 0.04 + 0.34 * j, hw - 0.03 + 0.1 * j, bench) : side * (hw - 0.04 + 0.34 * j);
   };
   // Rows inside a split corridor: their tread is drawn by the split mesh instead.
   const rowSplit = new Int16Array(nRows).fill(-1);
@@ -654,9 +855,15 @@ function buildRibbon(
     const p = pts[pose.i];
     const hw = pose.halfW;
     const lip = lipAt(s);
+    const rowLoc: TrailLocation = { i: Math.min(pose.i, pts.length - 2), t: clamp(s / trail.ds - pose.i, 0, 1), s, lat: 0, dist: 0 };
+    const bv = benchTrail ? trail.benchAt(rowLoc) : { bench: 0, verge: 1.2 };
+    const rb = bv.bench;
+    const cross = benchTrail ? crossAt(rowLoc) : 0;
 
     // Racing line: wanders gently, rides high on berms, straightens up for take-offs.
-    const line = clamp(fbm(s, 7.7, 38, 2) * 0.3 + clamp(p.berm * 0.22, -0.2, 0.2), -0.36, 0.36) * (1 - lip);
+    let line = clamp(fbm(s, 7.7, 38, 2) * 0.3 + clamp(p.berm * 0.22, -0.2, 0.2), -0.36, 0.36) * (1 - lip);
+    // A rut is the line: centre the tread columns on it so its trough and lips are drawn.
+    if (p.rut > 0.002) line = lerp(line, (0.08 * Math.sin(s * 0.23)) / Math.max(0.3, hw), Math.min(1, p.rut / 0.015));
 
     // Dips in the base profile collect water; a few more damp patches come and go with noise.
     const a = pts[Math.max(0, pose.i - kSpan)];
@@ -681,7 +888,8 @@ function buildRibbon(
       const d = s - f.s0;
       if (d < 0 || d > f.len) continue;
       if (f.kind === 'roots') {
-        roots = f;
+        // (Real roots on a rough piece are their own mesh.)
+        if (f.rough === undefined) roots = f;
         continue;
       }
       if (f.kind === 'rocks' || f.kind === 'mud' || f.kind === 'log' || f.lane !== undefined) continue;
@@ -694,9 +902,18 @@ function buildRibbon(
     }
 
     const cs = sample(pose.x + pose.rx * hw * line, pose.z + pose.rz * hw * line).surface;
-    rowData.push({ s, surface: cs === theme.offTrailSurface ? 'dirt' : cs, lip, land, damp, brake, roots });
+    let rocky = 0;
+    let rooty = 0;
+    for (const rp of trail.roughs) {
+      if (rp.lane !== undefined) continue;
+      const w = smoothstep(rp.s0 - 2, rp.s0 + 1, s) * (1 - smoothstep(rp.s0 + rp.len - 1, rp.s0 + rp.len + 2, s));
+      if (rp.kind === 'rocks') rocky = Math.max(rocky, w);
+      else rooty = Math.max(rooty, w);
+    }
+    rowData.push({ s, surface: cs === theme.offTrailSurface ? 'dirt' : cs, lip, land, damp, brake, roots, bench: rb, cross, rocky, rooty, bumps: p.bumps });
 
     const cellS = Math.floor(s / 1.25);
+    // Beside a bench the margin column is the foot of the bank and column 5 its top.
     for (let k = 0; k < cols; k++) {
       const side = colDefs[k][0];
       const kind = colDefs[k][1];
@@ -707,19 +924,31 @@ function buildRibbon(
         const u = side * v;
         lat = hw * (u + line * (1 - u * u));
       } else if (kind === 1) {
-        lat = edgeLat(s, side, hw);
+        lat = edgeLat(s, side, hw, rb);
       } else if (kind === 2) {
         const j = valueNoise(s * 0.3 + 11, side * 9.1) * 0.6 + hash2(cellS * 0.77, side * 7.9 + 2) * 0.4;
-        lat = side * (hw + 0.5 + 0.55 * j);
+        lat = side * (rb > 0 ? lerp(hw + 0.5 + 0.55 * j, hw + bv.verge, rb) : hw + 0.5 + 0.55 * j);
+      } else if (kind === 5) {
+        lat = side * lerp(hw + 1.35, hw + Math.max(bv.verge + 0.15, benchMeet(cross, cross * side > 0, hw, bv.verge)), rb);
       } else {
         lat = side * (hw + v);
         if (kind === 4) drop = -0.75;
       }
+      rowLat[k] = lat;
+      rowDrop[k] = drop;
+    }
+    if (benchTrail) {
+      // A tall bank pushes its top past the next columns out: keep every column beyond the one inside it.
+      for (let k = mid + 1; k < cols; k++) if (colDefs[k][1] !== 0 && rowLat[k] < rowLat[k - 1] + 0.12) rowLat[k] = rowLat[k - 1] + 0.12;
+      for (let k = mid - 1; k >= 0; k--) if (colDefs[k][1] !== 0 && rowLat[k] > rowLat[k + 1] - 0.12) rowLat[k] = rowLat[k + 1] - 0.12;
+    }
+    for (let k = 0; k < cols; k++) {
+      const lat = rowLat[k];
       const x = pose.x + pose.rx * lat;
       const z = pose.z + pose.rz * lat;
       const idx = r * cols + k;
       px[idx] = x;
-      py[idx] = sample(x, z).height + drop;
+      py[idx] = sample(x, z).height + rowDrop[k];
       pz[idx] = z;
       plat[idx] = lat;
     }
@@ -735,7 +964,10 @@ function buildRibbon(
   const soilC = dirtC.clone().lerp(darkC, 0.6);
   const dampC = mudC.clone().lerp(darkC, 0.5);
   const rootC = lightC.clone().lerp(new THREE.Color(0xb9a078), 0.5);
+  const gravelC = lightC.clone().lerp(rockC, 0.45);
   const sheenC = new THREE.Color(theme.skyHorizon);
+  // Wet black loam between forest roots, so their worn crests stand out against it.
+  const loamC = darkC.clone().multiplyScalar(0.55);
   const tmp = new THREE.Color();
 
   // zone: 0 racing-line core .. 4 loose tread edge, 5 soil margin, 6 worn verge, 7+ natural ground.
@@ -752,8 +984,19 @@ function buildRibbon(
         else if (R.surface === 'rock') tmp.lerp(rockC, 0.35);
         out.lerpColors(tmp, out, n2 > 0.85 ? 0.85 : 0.1 + 0.3 * n);
       } else if (zone === 6) {
-        // Worn, trampled verge.
-        out.lerp(soilC, 0.06 + 0.2 * n * n).lerp(lightC, 0.07);
+        if (R.bench >= 0.5) {
+          if (R.cross * lat > 0) {
+            // The cut bank: raw soil where the hill was dug away, broken rock showing through it.
+            tmp.copy(soilC).lerp(rockC, 0.15 + 0.4 * n2 * n2).multiplyScalar(0.86 + 0.18 * n);
+            out.lerp(tmp, 0.62 + 0.25 * n);
+          } else {
+            // The fill below: loose spoil, already greening over.
+            out.lerp(soilC, 0.22 + 0.25 * n * n).lerp(lightC, 0.05);
+          }
+        } else {
+          // Worn, trampled verge.
+          out.lerp(soilC, 0.06 + 0.2 * n * n).lerp(lightC, 0.07);
+        }
       }
       return;
     }
@@ -800,7 +1043,24 @@ function buildRibbon(
         if (hgt > f.peak * 0.22) out.lerp(rootC, 0.8).multiplyScalar(0.95 + n * 0.16);
         else out.lerp(darkC, 0.34);
       }
+      if (R.rocky > 0) {
+        // A rock garden: the tread is rock dust and broken stone between the blocks.
+        out.lerp(gravelC, R.rocky * (0.35 + 0.2 * n));
+        if (n2 > 0.72) out.lerp(rockC, R.rocky * 0.45);
+      }
+      if (R.rooty > 0) {
+        const under = floorAt(x, z);
+        if (under > 0) out.lerp(loamC, R.rooty * under * (zone <= 2 ? 0.62 : 0.45));
+        else out.lerp(darkC, R.rooty * (zone <= 2 ? 0.3 : 0.18));
+      }
       if (R.damp > 0) out.lerp(dampC, R.damp * (zone <= 2 ? 0.5 : 0.26));
+      if (R.bumps > 0.002 && zone <= 3) {
+        // Braking bumps: scuffed pale crests, dark troughs where the tyres skid.
+        const w = brakeBump(s, lat, pts[clamp(Math.round(s / trail.ds), 0, pts.length - 1)].halfW);
+        const k = Math.min(1, R.bumps / 0.04);
+        if (w < 0.35) out.lerp(darkC, 0.45 * k);
+        else if (w > 0.7) out.lerp(lightC, 0.4 * k);
+      }
       if (R.brake > 0 && zone <= 2) {
         // Braking bumps: dark troughs on the line, pale crests spilling a little wider.
         if (Math.sin(s * 2.513) > 0) {
@@ -826,7 +1086,8 @@ function buildRibbon(
     const cz = (pz[a] + pz[b] + pz[c]) / 3;
     const lat = (plat[a] + plat[b] + plat[c]) / 3;
     const s = (rows[Math.floor(a / cols)] + rows[Math.floor(b / cols)] + rows[Math.floor(c / cols)]) / 3;
-    faceColor(R, zone, cx, cy, cz, lat, s, fc);
+    // A bench trail has one more column per side: away from the bench, the band it adds is still verge.
+    faceColor(R, benchTrail && zone >= 7 && R.bench < 0.5 ? zone - 1 : zone, cx, cy, cz, lat, s, fc);
     const vs = [a, b, c];
     for (let i = 0; i < 3; i++) {
       const v = vs[i];
@@ -902,7 +1163,7 @@ function buildSplitTread(
   rowData: RibbonRow[],
   rowSplit: Int16Array,
   sample: (x: number, z: number) => TerrainSample,
-  edgeLat: (s: number, side: number, hw: number) => number,
+  edgeLat: (s: number, side: number, hw: number, bench?: number) => number,
   faceColor: (R: RibbonRow, zone: number, x: number, y: number, z: number, lat: number, s: number, out: THREE.Color) => void
 ): { pos: number[]; col: number[] } {
   const pos: number[] = [];
@@ -935,11 +1196,11 @@ function buildSplitTread(
       const s = rows[r];
       const g = trail.splitGeom(sp, s);
       geo.push(g);
-      const lats: number[] = [edgeLat(s, -1, g.hw)];
+      const lats: number[] = [edgeLat(s, -1, g.hw, rowData[r].bench)];
       for (const u of laneU) lats.push(-(g.ih + (g.hw - g.ih) * u));
       lats.push(-g.ih * 0.72, -g.ih * 0.36, 0, g.ih * 0.36, g.ih * 0.72);
       for (let k = laneU.length - 1; k >= 0; k--) lats.push(g.ih + (g.hw - g.ih) * laneU[k]);
-      lats.push(edgeLat(s, 1, g.hw));
+      lats.push(edgeLat(s, 1, g.hw, rowData[r].bench));
       const pose = trail.poseAt(s);
       for (const lat of lats) {
         const x = pose.x + pose.rx * lat;
@@ -969,7 +1230,7 @@ function buildSplitTread(
           }
           if (d < 0 || d > f.len) continue;
           if (f.kind === 'roots') {
-            roots = f;
+            if (f.rough === undefined) roots = f;
             continue;
           }
           if (f.kind === 'rocks' || f.kind === 'mud' || f.kind === 'log') continue;
@@ -980,7 +1241,16 @@ function buildSplitTread(
           const fall = (f.height(d0, side * g.c, lp.x, lp.z) - f.height(d1, side * g.c, lp.x, lp.z)) / (d1 - d0);
           land = Math.max(land, smoothstep(0.05, 0.28, fall) * (f.kind === 'rollers' ? 0.5 : 1));
         }
-        pair.push({ s, surface: surf === 'grass' && g.r < 0.3 ? base.surface : surf, lip, land, damp: base.damp * 0.6, brake: 0, roots });
+        // A rough piece in this lane tints this lane's tread.
+        let rocky = 0;
+        let rooty = 0;
+        for (const rp of trail.roughs) {
+          if (rp.lane !== side || rp.split !== sp.index) continue;
+          const w = smoothstep(rp.s0 - 2, rp.s0 + 1, s) * (1 - smoothstep(rp.s0 + rp.len - 1, rp.s0 + rp.len + 2, s));
+          if (rp.kind === 'rocks') rocky = Math.max(rocky, w);
+          else rooty = Math.max(rooty, w);
+        }
+        pair.push({ s, surface: surf === 'grass' && g.r < 0.3 ? base.surface : surf, lip, land, damp: base.damp * 0.6, brake: 0, roots, bench: base.bench, cross: base.cross, rocky, rooty, bumps: 0 });
       }
       laneRows.push([pair[0], pair[1]]);
     }

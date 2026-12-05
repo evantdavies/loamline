@@ -35,9 +35,9 @@ export const EXTRA_ZONES: ZoneMeta[] = [
     difficulty: 4,
     accent: '#b04cff',
     description:
-      'Steep, icy and technical: 129 m down a snowbound fir slope, mostly at 15-25 %. A 55 % frozen chute, a timber deck that ends in a drop, a cornice into a second chute, a slush gully, frozen rock gardens, an ice-glazed off-camber and two switchbacks. Scrub speed on the benches, never on the ice.',
-    parTime: 100,
-    medals: { gold: 92, silver: 100, bronze: 113 },
+      'Steep, icy singletrack: a packed line benched into a snowbound fir slope, 129 m down, mostly at 15-25 %. Frozen rock gardens and fir roots on the line (find the clean line through each), a 55 % frozen chute, a timber deck that ends in a drop, a cornice into a second chute, a slush gully, an ice-glazed off-camber and two switchbacks with braking bumps into them. Scrub speed on the benches, never on the ice.',
+    parTime: 108,
+    medals: { gold: 99, silver: 108, bronze: 121 },
     cargoTagCount: 5,
     challenges: [
       { id: 'wo_bells', title: 'Sleigh bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
@@ -50,7 +50,7 @@ export const EXTRA_ZONES: ZoneMeta[] = [
       { id: 'wo_7', title: 'Snow angel', description: 'Stay airborne for 0.85 seconds', reward: 140, type: 'air_time', target: 0.85 },
       { id: 'wo_8', title: 'Soft landings', description: 'Land cleanly 6 times in one run', reward: 160, type: 'clean_landings', target: 6 },
       { id: 'wo_9', title: 'Whiteout', description: 'Reach the finish arch', reward: 200, type: 'finish_run', target: 1 },
-      { id: 'wo_10', title: 'Before it drifts in', description: 'Finish in under 100 seconds (silver medal pace)', reward: 250, type: 'finish_time', target: 100 },
+      { id: 'wo_10', title: 'Before it drifts in', description: 'Finish in under 108 seconds (silver medal pace)', reward: 250, type: 'finish_time', target: 108 },
       { id: 'wo_11', title: 'Upright in the snow', description: 'Finish without crashing', reward: 320, type: 'no_crash_finish', target: 1 },
     ],
   },

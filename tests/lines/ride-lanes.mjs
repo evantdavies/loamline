@@ -1,6 +1,8 @@
-// Split-line ride test: real BikePhysics, an autopilot that holds one lane through every split.
+// Split-line ride test: real BikePhysics and the game's own autopilot (src/engine/Autopilot.ts, as
+// GameEngine drives it: one decision per 60 Hz frame, two physics half-steps), holding one lane
+// through every split.
 //
-//   node tests/lines/ride-lanes.mjs [zones=all] [cap=12] [bike=0] [outdir]
+//   node tests/lines/ride-lanes.mjs [zones=all] [cap=12] [bike=0] [outdir]     LEVEL=easy|normal|expert
 //
 // For each zone it rides the whole trail twice, holding the safe lane and then the hard lane of every
 // split, and prints per split the time from corridor start to corridor end, the share of core frames
@@ -19,7 +21,7 @@ const bikeIdx = Number(process.argv[4] ?? 0);
 const out = process.argv[5] ?? path.join(process.env.TMPDIR ?? '/tmp', 'loamline-lines-test');
 mkdirSync(out, { recursive: true });
 await build({
-  entryPoints: [root + '/src/world/WorldBuilder.ts', root + '/src/physics/BikePhysics.ts', root + '/src/data/bikes.ts'],
+  entryPoints: [root + '/src/world/WorldBuilder.ts', root + '/src/physics/BikePhysics.ts', root + '/src/data/bikes.ts', root + '/src/engine/Autopilot.ts'],
   outdir: out,
   bundle: true,
   format: 'esm',
@@ -29,6 +31,8 @@ await build({
 const { buildWorld } = await import(out + '/world/WorldBuilder.js');
 const { BikePhysics } = await import(out + '/physics/BikePhysics.js');
 const { BIKES, getEffectiveBikeSpec } = await import(out + '/data/bikes.js');
+const { Autopilot } = await import(out + '/engine/Autopilot.js');
+const level = process.env.LEVEL ?? 'easy';
 
 const blank = { throttle: 0, brake: 0, steer: 0, pitch: 0, lean: 0, hopHeld: false, hopJustReleased: false, hopCharge: 0,
   pumpHeld: false, barspinPressed: false, tabletopHeld: false, cameraTogglePressed: false, checkpointPressed: false,
@@ -44,13 +48,14 @@ function ride(w, pref) {
     onHop() {}, onPumpBoost() {}, onTrick() {}, onLanding() {}, onManualComplete() {}, onStoppieComplete() {}, onBump() {},
     onCrash(r) { crashes.push({ s: lastS, reason: r }); },
   });
+  p.setDifficulty(level);
   p.reset(w.spawn.x, w.spawn.y, w.spawn.z, w.spawn.yaw);
+  const pilot = new Autopilot();
   const finishS = w.checkpoints[w.checkpoints.length - 1].s;
   const per = trail.splits.map(() => ({ tIn: NaN, tOut: NaN, frames: 0, inLane: 0, island: 0, crash: '' }));
   let t = 0;
-  let hopCharge = 0;
   let stuck = 0;
-  const dt = 1 / 120;
+  const dt = 1 / 60;
   let startT = NaN;
   while (t < 400) {
     const s = p.state;
@@ -65,7 +70,8 @@ function ride(w, pref) {
         p.reset(pose.x, w.sampleGround(pose.x, pose.z, 1e6).height + 0.02, pose.z, pose.yaw, 7);
         lastS = rs;
       } else {
-        p.step(dt, blank, w);
+        p.step(dt / 2, blank, w);
+        p.step(dt / 2, blank, w);
         t += dt;
         continue;
       }
@@ -88,26 +94,11 @@ function ride(w, pref) {
         if (info.lane === 'island') r.island++;
       }
     }
-    const sA = curS + 6 + Math.abs(s.speed) * 0.55;
-    const look = trail.poseAt(sA, trail.laneAim(sA, pref, sA - curS));
-    let err = Math.atan2(look.x - s.x, look.z - s.z) - s.yaw;
-    while (err > Math.PI) err -= 2 * Math.PI;
-    while (err < -Math.PI) err += 2 * Math.PI;
-    const steer = Math.max(-1, Math.min(1, err * 2.6));
-    const inp = { ...blank, steer, lean: s.grounded && Math.abs(steer) > 0.35 ? steer : 0, throttle: s.speed < cap ? 1 : 0 };
-    for (const lg of w.hopLogs) {
-      const tHit = (lg.s - curS) / Math.max(1, s.speed);
-      if (tHit > 0.22 && tHit < 0.75) {
-        inp.hopHeld = true;
-        hopCharge = Math.min(1, hopCharge + dt * 2.6);
-        inp.hopCharge = hopCharge;
-      } else if (tHit <= 0.22 && tHit > 0.08 && hopCharge > 0) {
-        inp.hopJustReleased = true;
-        inp.hopCharge = hopCharge;
-        hopCharge = 0;
-      }
-    }
-    p.step(dt, inp, w);
+    const a = pilot.step(w, s, spec, level, dt, { pedalTo: cap, lane: pref });
+    const inp = { ...blank, steer: a.steer, lean: a.lean, throttle: a.throttle, brake: a.brake, hopHeld: a.hopHeld, hopJustReleased: a.hopJustReleased, hopCharge: a.hopCharge };
+    p.step(dt / 2, inp, w);
+    inp.hopJustReleased = false; // an edge fires on one sub-step only
+    p.step(dt / 2, inp, w);
     t += dt;
     if (process.env.TRACE && Math.floor(t * 4) !== Math.floor((t - dt) * 4)) {
       const [a, b] = process.env.TRACE.split('-').map(Number);

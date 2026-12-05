@@ -16,8 +16,8 @@ export function simWorld(trail: Trail, opts: { theme?: string; seed?: number } =
   const sampleGround = (x: number, z: number): GroundInfo => {
     const ts = terrain.sample(x, z);
     const e = 0.3;
-    const dx = (terrain.heightAt(x + e, z) - terrain.heightAt(x - e, z)) / (2 * e);
-    const dz = (terrain.heightAt(x, z + e) - terrain.heightAt(x, z - e)) / (2 * e);
+    const dx = (terrain.smoothHeightAt(x + e, z) - terrain.smoothHeightAt(x - e, z)) / (2 * e);
+    const dz = (terrain.smoothHeightAt(x, z + e) - terrain.smoothHeightAt(x, z - e)) / (2 * e);
     const inv = 1 / Math.sqrt(dx * dx + 1 + dz * dz);
     const props = SURFACE_PROPS[ts.surface];
     return {

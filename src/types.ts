@@ -404,8 +404,9 @@ export interface PlayerProfile {
   levelNudged?: boolean;
   /** Saved-data epoch (src/data/migration.ts); absent = saved before the realism overhaul. */
   dataEpoch?: number;
-  /** The "trails rebuilt, times reset" notice is still to be shown in the menu. */
-  rebuildNotice?: boolean;
+  /** A "trails rebuilt, times reset" notice is still to be shown in the menu: true after the realism
+   * overhaul, 'singletrack' after the four technical trails were rebuilt (src/data/migration.ts). */
+  rebuildNotice?: boolean | 'singletrack';
   collectedTags: Record<string, boolean>;
   settings: GameSettings;
 }

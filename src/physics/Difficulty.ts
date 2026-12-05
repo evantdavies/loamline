@@ -140,6 +140,17 @@ export interface RideTuning {
   // ---- hitting things -----------------------------------------------------------------------
   /** Speed into a tree or rock (m/s) that ends the run. */
   obstacleCrash: number;
+  // ---- rocks and roots on the tread (technical singletrack) -----------------------------------
+  /** Share of the speed a wheel loses into a rock or root edge that the bike really loses (1 = the real thing). */
+  rockBite: number;
+  /**
+   * How hard a front-wheel hit may be before the wheel stops dead and the rider goes over the bars:
+   * the speed the front wheel loses into the edge times the share of the rider's weight on it (m/s).
+   * A 25 cm block hit square at 6-7 m/s on a hardtail with the weight centred is about 2.6. 99 = never.
+   */
+  rockStop: number;
+  /** How hard an off-centre hit, a rock's flank or a root crossed at a shallow angle knocks the bike off its line (1 = the real thing). */
+  rockKnock: number;
 }
 
 export const RIDE_TUNING: Record<Difficulty, RideTuning> = {
@@ -175,6 +186,9 @@ export const RIDE_TUNING: Record<Difficulty, RideTuning> = {
     cornerTrim: 3,
     cornerTrimReach: 22,
     obstacleCrash: 5.5,
+    rockBite: 0.45,
+    rockStop: 99,
+    rockKnock: 0.35,
   },
   normal: {
     landHardBase: 5.4,
@@ -208,6 +222,9 @@ export const RIDE_TUNING: Record<Difficulty, RideTuning> = {
     cornerTrim: 0,
     cornerTrimReach: 0,
     obstacleCrash: 4.4,
+    rockBite: 0.8,
+    rockStop: 2.7,
+    rockKnock: 0.75,
   },
   expert: {
     landHardBase: 4.2,
@@ -241,6 +258,9 @@ export const RIDE_TUNING: Record<Difficulty, RideTuning> = {
     cornerTrim: 0,
     cornerTrimReach: 0,
     obstacleCrash: 3.4,
+    rockBite: 1,
+    rockStop: 2.0,
+    rockKnock: 1,
   },
 };
 

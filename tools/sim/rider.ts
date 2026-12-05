@@ -11,6 +11,9 @@
  *   pedal   throttle held the whole way down.
  *   judged  off the brakes where it can be, braking to a target speed before lips and corners.
  *
+ * Through rough pieces (rocks, roots) the rider takes the clean line (`Trail.cleanLineAt`), looking
+ * closer ahead so it can thread it; flat out (`pedal`) blasts straight down the middle instead.
+ *
  * Bundle with esbuild (`--bundle --platform=node`), see `tools/sim/run.mjs`.
  */
 import { BikePhysics, GRAVITY, tyreMu } from '../../src/physics/BikePhysics';
@@ -50,6 +53,11 @@ export interface RideOptions {
   bermLine?: number;
   /** Which lane of a split. Default 'safe'. */
   lane?: LanePref;
+  /**
+   * Line through rough pieces: the clean line round the rocks (`Trail.cleanLineAt`), or straight down
+   * the middle into them. Default 'clean', except `pedal` (flat out), which goes straight.
+   */
+  line?: 'clean' | 'straight';
   /** Start here (trail distance, m) at `startSpeed` instead of from the spawn. */
   fromS?: number;
   startSpeed?: number;
@@ -126,6 +134,18 @@ export interface AirSpan {
   crash?: string;
 }
 
+/** A wheel meeting a rock or root edge (`PhysicsCallbacks.onEdge`). */
+export interface EdgeHit {
+  t: number;
+  /** Trail distance of the bike when it happened. */
+  s: number;
+  wheel: 'front' | 'rear';
+  kind: 'rock' | 'root';
+  /** Height of the edge (m) and the speed it cost (m/s). */
+  height: number;
+  loss: number;
+}
+
 export interface CrashEvent {
   t: number;
   s: number;
@@ -151,6 +171,8 @@ export interface RideResult {
   avgSpeed: number;
   bumps: number;
   pumpBoosts: number;
+  /** Every rock and root edge a wheel met. */
+  edges: EdgeHit[];
 }
 
 export const BLANK_INPUT: InputState = {
@@ -240,6 +262,7 @@ export function rideTrail(world: SimWorld, spec: BikeSpec, level: Difficulty, po
   const bermLine = o.bermLine ?? 0.5;
   const cps = world.checkpoints ?? [];
   const finishS = o.toS ?? (cps.length ? cps[cps.length - 1].s + 2 : trail.length - 6);
+  const clean = (o.line ?? (o.policy === 'pedal' ? 'straight' : 'clean')) === 'clean';
   const every = o.sampleEvery ?? 1;
   const respawn = o.respawn === false ? null : { ahead: 14, speed: 6, cost: 3, ...(o.respawn ?? {}) };
 
@@ -248,7 +271,7 @@ export function rideTrail(world: SimWorld, spec: BikeSpec, level: Difficulty, po
   const corner = o.policy === 'judged' ? cornerSpeeds(world, o.cornerG ?? 0.55, lat, o.bermLine ?? 0.5) : null;
 
   const res: RideResult = {
-    finished: false, time: 0, s: 0, samples: [], airs: [], crashes: [], heavyLandings: [], maxSpeed: 0, avgSpeed: 0, bumps: 0, pumpBoosts: 0,
+    finished: false, time: 0, s: 0, samples: [], airs: [], crashes: [], heavyLandings: [], maxSpeed: 0, avgSpeed: 0, bumps: 0, pumpBoosts: 0, edges: [],
   };
 
   let landed: { quality: 'stomped' | 'clean' | 'sketchy'; into: number; heavy: number } | null = null;
@@ -266,6 +289,9 @@ export function rideTrail(world: SimWorld, spec: BikeSpec, level: Difficulty, po
     onStoppieComplete() {},
     onBump() {
       res.bumps++;
+    },
+    onEdge(e) {
+      res.edges.push({ t, s: p.state.trailS, ...e });
     },
     onLanding(q, into, _h, _t, _drop, heavy) {
       landed = { quality: q, into, heavy: heavy ?? 0 };
@@ -354,17 +380,36 @@ export function rideTrail(world: SimWorld, spec: BikeSpec, level: Difficulty, po
     // (Steering at the raw bearing made a long look-ahead cut every tight corner to the inside.)
     const vAbs = Math.abs(s.speed);
     const s0 = Math.max(0, curS);
-    const sAhead = s0 + 6 + vAbs * 0.55;
-    // In a berm a rider goes up the wall, where the banking is: aim outside the centreline there.
-    const pa = trail.pts[Math.max(0, Math.min(trail.pts.length - 1, Math.round(sAhead / trail.ds)))];
-    const up = Math.abs(pa.berm) > 0.25 ? Math.sign(pa.berm) * pa.halfW * bermLine * Math.min(1, (Math.abs(pa.berm) - 0.25) / 0.6) : 0;
-    const look = trail.poseAt(sAhead, trail.laneAim(sAhead, lane, sAhead - curS) + lat + up);
+    // Through a rough piece the rider threads the clean line: it looks closer ahead to follow it.
+    const rl = clean && trail.lineGuide ? trail.lineGuide(s0, lane) : null;
+    const near = rl ? rl.near : 0;
+    // On narrow singletrack the rider looks a little closer, and judges the line against where the
+    // look point really lies from the line here (half the bend is only right for one round arc: into a
+    // hairpin it pulled the rider wide by most of a narrow tread).
     const here = trail.poseAt(s0, 0);
-    const err = wrap(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw) - wrap(look.yaw - here.yaw) / 2;
+    const narrow = 1 - Math.min(1, Math.max(0, (here.halfW - 1.15) / 0.45));
+    const look0 = 6 + vAbs * 0.55;
+    const lookL = narrow > 0 ? look0 + (4.5 + vAbs * 0.42 - look0) * narrow : look0;
+    const sAhead = s0 + lookL * (1 - near) + (2.6 + vAbs * 0.32) * near;
+    // In a berm a rider goes up the wall, where the banking is: aim outside the centreline there.
+    const upAt = (q: number): number => {
+      const pa = trail.pts[Math.max(0, Math.min(trail.pts.length - 1, Math.round(q / trail.ds)))];
+      return Math.abs(pa.berm) > 0.25 ? Math.sign(pa.berm) * pa.halfW * bermLine * Math.min(1, (Math.abs(pa.berm) - 0.25) / 0.6) : 0;
+    };
+    const up = upAt(sAhead);
+    const look = trail.poseAt(sAhead, trail.laneAim(sAhead, lane, sAhead - curS) + lat + up + (rl ? rl.lat(sAhead) : 0));
+    const bendLine = rl ? rl.heading(sAhead) - rl.heading(s0) : 0;
+    let err = wrap(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw) - wrap(look.yaw - here.yaw + bendLine) / 2;
+    if (narrow > 0) {
+      // The centreline's real chord to the look point (half the bend is right only for one round arc).
+      const lc = trail.poseAt(sAhead, 0);
+      const chord = wrap(Math.atan2(lc.x - here.x, lc.z - here.z) - here.yaw);
+      err += (wrap(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw) - chord - bendLine / 2 - err) * narrow;
+    }
     // Curvature over the next half second of trail, and the bars-and-body input that asks the
     // physics for that yaw rate (the inverse of the steering in BikePhysics.stepGround).
     const dk = Math.max(2, vAbs * 0.5);
-    const curv = wrap(trail.poseAt(s0 + dk, 0).yaw - here.yaw) / dk;
+    const curv = wrap(trail.poseAt(s0 + dk, 0).yaw - here.yaw) / dk + (rl ? rl.curv(s0 + dk / 2) : 0);
     const damp = 1 / (1 + Math.max(0, vAbs - 5.5) * 0.03);
     let feed = 0;
     if (s.grounded && Math.abs(curv) > 1e-4) {
@@ -398,6 +443,14 @@ export function rideTrail(world: SimWorld, spec: BikeSpec, level: Difficulty, po
         if (want <= 0) continue;
         const v = want + (o.jumpBias ?? 0);
         target = Math.min(target, Math.sqrt(v * v + 2 * brakePlan * Math.max(0, d - 2)));
+      }
+      // Rough pieces (rocks, roots): into them at the speed they were built for, the clean line's speed.
+      for (const rp of trail.roughs ?? []) {
+        const f = trail.feats[rp.feature] as SizedFeature;
+        const d = rp.s0 - curS;
+        if (d > 70 || d < -rp.len || f.designSpeed === undefined || !trail.inLane(rp, lane)) continue;
+        const vr = d > 0 ? f.designSpeed : (f.speedWindow?.[1] ?? f.designSpeed);
+        target = Math.min(target, Math.sqrt(vr * vr + 2 * brakePlan * Math.max(0, d - 2)));
       }
       if (corner) {
         const i0 = Math.max(0, Math.floor(curS / trail.ds));

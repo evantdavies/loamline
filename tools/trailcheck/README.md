@@ -12,6 +12,8 @@ node tools/trailcheck/run.mjs honey_run --sweep               # every entry spee
 node tools/trailcheck/run.mjs honey_run --no-sweep --no-corners   # fast: rides and profile only
 node tools/trailcheck/run.mjs --piece tabletop --v 9.5 --grade -0.1 --lip 22 --window 3.5
 node tools/trailcheck/run.mjs --piece drop --v 6 --h 1.5
+node tools/trailcheck/run.mjs --piece techRocks --v 5 --width 2 --grade -0.14   # [--len 24 --hmin 0.16 --hmax 0.28 --density 1 --clean weave|left|right]
+node tools/trailcheck/run.mjs --piece techRoots --v 5 --width 1.8 --from left    # [--len 20 --tmin 0.07 --tmax 0.11]
 node tools/trailcheck/run.mjs --fit honey_run slate_works     # measure rolling speeds, write src/world/trailFit.ts
 ```
 
@@ -20,7 +22,8 @@ Defaults: the first bike (Sprout), stock parts, Expert. `--bike n` picks another
 ## What it prints
 
 - **Header**: length to the finish, total drop, mean grade, steepest 5 m and 20 m, share of the
-  length in each grade band, build time and triangles (terrain, trail ribbon, far terrain, scenery).
+  length in each grade band, build time and triangles (terrain, trail ribbon, far terrain, rocks and
+  roots on the tread, scenery), and how many rocks and roots the rough pieces put on the tread.
 - **RIDES**: four reference rides start to finish.
   - `rolling`: no pedalling after the gate, brakes only where a corner or a technical piece needs
     them, never for a jump. This is the speed the trail is built for.
@@ -37,7 +40,11 @@ Defaults: the first bike (Sprout), stock parts, Expert. `--bike n` picks another
 - **CORNERS**: every corner found on the centreline (radius, banking, kind, design speed), the
   fastest entry the rider gets round cleanly, and each ride's entry speed against it.
 - **TECHNICAL PIECES**: chutes, rock rolls, rock gardens, root lattices, off-camber: each ride's
-  speed in and out against the speed the piece was built for.
+  speed in and out against the speed the piece was built for. Under each rough piece (`techRocks`,
+  `techRoots`): how many rocks (and how many of 15 cm or more) or roots it has, where its clean line
+  runs, and for each ride the speed in and out, the line it took (`clean line`, `straight line` or
+  `mixed`, by the share of the piece ridden within 0.3 m of each), how many rock or root edges its
+  wheels met, the tallest, the speed they cost, and any crash there.
 
 ## Sizing a trail with `fit`
 
@@ -84,12 +91,43 @@ segment of the same length.
 | Flat corner | `t.flatCorner(55, 9, { v: 6, grade: -0.09 })` | Unbanked on purpose: brake first. `v` is recorded for hints and Easy's trim. |
 | Switchback | `t.switchback(-140, { radius: 6.5, v: 4.5, grade: -0.08, width: 5.2 })` | Flat hairpin. Give it a wide apex (about 5 m) and a flatter run-in. |
 | Hillside | `hill: true` (or `{ relief: 7, crags: 1, valley: 26 }`) on the `ZoneDesign` | The ground becomes one hillside the trail is benched into (bank above, fall-away below, spurs, gullies, outcrops, a valley below). Off by default: older trails are unchanged. |
+| Tight bench | `t.seg(30, { width: 1.6, bench: 0.3, sideSlope: -0.4 })` | Singletrack cut into the hill: `bench` is the level verge (m) left beside the tread, then a cut bank (1.5:1 or steeper) on the uphill side and a fill slope falling away below, meeting the hillside through the trail's centre. Persists like `width`; `bench: false` goes back to the classic wide cut. `sideSlope` (rise per metre to the right, + = uphill on the right) steepens the hillside it is cut into. |
+| Rocks on the line | `t.techRocks(24, { v: 5, size: [0.18, 0.3], width: 2.2, clean: 'weave' })` | Solid rocks 4-35 cm proud, each one data (`Trail.detail.rocks`: s, lat, height, footprint, yaw, shape). Big blocks on the straight line; a clean line (`clean`: weaving, or down the `left` / `right` side) that clears everything but pebbles and flat slabs, drawn for `v`. `density` (default 1), `seed`, `place: [{ d, lat, h }]` for exact rocks. |
+| Roots | `t.techRoots(18, { v: 5, from: 'left', width: 1.8, stones: 0.3 })` | Roots 4-12 cm proud from trees on the `from` side: thick and running along the trail there, thin and square on the other side, where the clean line goes. `thick`, `density` (roots per metre, default 0.75), `stones`, `place: [{ d, lat, angle, len, thick }]`. |
+| Braking bumps | `t.seg(12, { grade: -0.07, bumps: 0.05 })` | Ripples about a metre apart on the worn line, growing toward the end of the segment: lay them on the run-in to a hairpin. Real ground: they chatter and cost braking grip. Do not persist. |
+| Rut | `t.switchback(-140, { radius: 6.5, v: 4.5, rut: 0.04 })` | A trough worn into the line (depth in m) with low lips beside it. Any segment or corner. Does not persist. |
 
 The older pieces (`table`, `double`, `ledge`, `rocks`, `roots`, `mud`, `log`, `mound`, `bridge`,
 `woodKicker`, `rollers`) still build exactly as before and are used by the other seven trails and
 the trail generator. They have no design speed.
 
 ### Notes for building trails
+
+**Singletrack** (`techRocks`, `techRoots`, `bench`, `bumps`, `rut`; src/world/TrailDetail.ts):
+
+- Tread 1.5-2.5 m on the technical sections; give jumps, drops, rock rolls, chutes and corners the
+  room they need (2.2-2.6 m, hairpins 2.4 m) and split corridors their own lanes. Set `bench: false`
+  for a split and the finish apron.
+- Bench the traverses: `bench: 0.3`. The fitted hillside is often gentle (0.2-0.3 across): steepen
+  it with `sideSlope` of 0.3-0.5, signed to the side the hill already rises (check with the
+  terrain's `naturalHeight` either side), and set it back to 0 on the fall-line pitches.
+- A rough piece's `v` is the speed its clean line is drawn for (the weave asks about a third of a g
+  at `v`): 4.5-6 m/s for a rock garden. Riders brake to it like a chute (`techLimits`), the `judged`
+  rider and Easy's corner trim too, so it costs time on its own; do not `fit` it.
+- The reference riders and the engine autopilot take the clean line (`Trail.cleanLineAt`,
+  `Trail.lineGuide`); flat out (`pedal`), or `line: 'straight'`, goes down the middle. Expect flat
+  out to be stopped dead by a block in a big garden on Expert: that is the trail working.
+- How a wheel meets them (BikePhysics `meetDetail`): each tyre rolls on a wheel-radius envelope over
+  the rocks and roots. Meeting an edge of height H costs about `load × (1 - (R - H') / R)` of the
+  speed, H' being what the suspension and the rider leave of it (more travel, less); a square 25 cm
+  block at 7-8 m/s with the front loaded (or the brakes on) stops the hardtail's front wheel dead on
+  Expert, a manual or a hop over it costs little; off centre it throws the wheel aside; a root met at
+  a shallow angle turns the wheel along it, far further when wet. Normal and Easy soften all of this
+  (`rockBite`, `rockStop`, `rockKnock` in Difficulty.ts); a rock never stops the wheel on Easy.
+- Braking bumps before every hairpin (`bumps: 0.04-0.06`) and a rut through it (`rut: 0.04`).
+- Rocks and roots are drawn as two merged meshes per world (about 35 triangles a rock, 14 per root
+  segment) exactly where the physics has them; Slate Works has about 190 rocks and 25 roots in 7000
+  triangles.
 
 - Grades: flow 8-12 % with 12-18 % run-ins; technical 15-25 % with 40-70 % pitches and benches.
   A never-pedalling rider stops on anything flatter than about 5 %: keep run-outs from slow

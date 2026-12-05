@@ -11,7 +11,9 @@
  *    round each corner (`cornerG` of sideways grip plus the banking), and into each technical piece
  *    (chute, rock garden, roots, off-camber) to the speed it was built for, as trailcheck's `clean`
  *    rider does; planning with `brakePlan`;
- *  - logs are hopped with just the pop they need.
+ *  - logs are hopped with just the pop they need;
+ *  - through rough pieces (rocks, roots) it threads the clean line (`Trail.lineGuide`), looking
+ *    closer ahead there, unless told to go straight (`line: 'straight'`).
  *
  * Keep this in step with `rideTrail` in tools/sim/rider.ts (the trailcheck tool's rider). Pure: no
  * DOM, no three.js scene objects.
@@ -38,6 +40,8 @@ export interface AutopilotOptions {
   bermLine?: number;
   /** Add this to every lip target (m/s). Default 0. */
   jumpBias?: number;
+  /** Line through rough pieces: the clean line round the rocks (default), or straight down the middle. */
+  line?: 'clean' | 'straight';
 }
 
 interface Lip {
@@ -154,9 +158,19 @@ export class Autopilot {
 
     // ---- steering: follow the line (tools/sim/rider.ts) ----
     const vAbs = Math.abs(s.speed);
-    const sAhead = curS + 6 + vAbs * 0.55;
-    const pa = trail.pts[Math.max(0, Math.min(trail.pts.length - 1, Math.round(sAhead / trail.ds)))];
-    const up = pa && Math.abs(pa.berm) > 0.25 ? Math.sign(pa.berm) * pa.halfW * bermLine * Math.min(1, (Math.abs(pa.berm) - 0.25) / 0.6) : 0;
+    const rl = (o.line ?? 'clean') === 'clean' && trail.lineGuide ? trail.lineGuide(curS, lane) : null;
+    const near = rl ? rl.near : 0;
+    // Narrow singletrack: look a little closer, and judge the line by the look point's real bearing.
+    const here = trail.poseAt(curS, 0);
+    const narrow = 1 - Math.min(1, Math.max(0, (here.halfW - 1.15) / 0.45));
+    const look0 = 6 + vAbs * 0.55;
+    const lookL = narrow > 0 ? look0 + (4.5 + vAbs * 0.42 - look0) * narrow : look0;
+    const sAhead = curS + lookL * (1 - near) + (2.6 + vAbs * 0.32) * near;
+    const upAt = (q: number): number => {
+      const pa = trail.pts[Math.max(0, Math.min(trail.pts.length - 1, Math.round(q / trail.ds)))];
+      return pa && Math.abs(pa.berm) > 0.25 ? Math.sign(pa.berm) * pa.halfW * bermLine * Math.min(1, (Math.abs(pa.berm) - 0.25) / 0.6) : 0;
+    };
+    const up = upAt(sAhead);
     // Pick the lane as a split comes into view, the way a rider does, instead of riding the centreline
     // until the corridor opens under the look-ahead point (at speed that is onto the island's nose).
     let laneLat = trail.laneAim(sAhead, lane, sAhead - curS);
@@ -171,11 +185,17 @@ export class Autopilot {
         }
       }
     }
-    const look = trail.poseAt(sAhead, laneLat + up);
-    const here = trail.poseAt(curS, 0);
-    const err = wrap(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw) - wrap(look.yaw - here.yaw) / 2;
+    const look = trail.poseAt(sAhead, laneLat + up + (rl ? rl.lat(sAhead) : 0));
+    const bendLine = rl ? rl.heading(sAhead) - rl.heading(curS) : 0;
+    let err = wrap(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw) - wrap(look.yaw - here.yaw + bendLine) / 2;
+    if (narrow > 0) {
+      // The centreline's real chord to the look point (half the bend is right only for one round arc).
+      const lc = trail.poseAt(sAhead, 0);
+      const chord = wrap(Math.atan2(lc.x - here.x, lc.z - here.z) - here.yaw);
+      err += (wrap(Math.atan2(look.x - s.x, look.z - s.z) - s.yaw) - chord - bendLine / 2 - err) * narrow;
+    }
     const dk = Math.max(2, vAbs * 0.5);
-    const curv = wrap(trail.poseAt(curS + dk, 0).yaw - here.yaw) / dk;
+    const curv = wrap(trail.poseAt(curS + dk, 0).yaw - here.yaw) / dk + (rl ? rl.curv(curS + dk / 2) : 0);
     const damp = 1 / (1 + Math.max(0, vAbs - 5.5) * 0.03);
     let feed = 0;
     if (s.grounded && Math.abs(curv) > 1e-4) {
@@ -209,6 +229,15 @@ export class Autopilot {
       if (vc === Infinity) continue;
       const d = i * trail.ds - curS;
       target = Math.min(target, Math.sqrt(vc * vc + 2 * brakePlan * Math.max(0, d - 2)));
+    }
+    // Rough pieces in a split lane (the main-line ones are in `tech`): only the lane being ridden.
+    for (const rp of trail.roughs ?? []) {
+      if (rp.lane === undefined || !trail.inLane(rp, lane)) continue;
+      const f = trail.feats[rp.feature];
+      const d = rp.s0 - curS;
+      if (d > 70 || d < -rp.len || f.designSpeed === undefined) continue;
+      const vr = d > 0 ? f.designSpeed : (f.speedWindow?.[1] ?? f.designSpeed);
+      target = Math.min(target, Math.sqrt(vr * vr + 2 * brakePlan * Math.max(0, d - 2)));
     }
     const pedalTo = o.pedalTo ?? 9;
     let throttle = s.speed < Math.min(target, pedalTo) - 0.4 ? 1 : 0;

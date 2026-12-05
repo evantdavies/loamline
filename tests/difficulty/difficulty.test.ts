@@ -163,7 +163,7 @@ test('old saves: a profile from before levels loads unchanged and reads as Easy'
   // Marked as already past the trail-rebuild migration (src/data/migration.ts), which would otherwise
   // clear its times: this test is about levels, the migration has its own tests in tests/migration.
   const old = {
-    dataEpoch: 2,
+    dataEpoch: 3,
     mudCoins: 812,
     selectedBikeId: 'camber_ht',
     unlockedBikes: ['camber_ht'],
@@ -274,7 +274,7 @@ test('untrusted: settings and level records in storage never throw and are clean
     { __proto__: { normal: 1 } }, { normal: { bestTimes: { ['x'.repeat(5000)]: 50 } } }, { hard: {} },
   ];
   for (const j of junkRecords) {
-    store.setItem(PROFILE_KEY, JSON.stringify({ dataEpoch: 2, bestTimes: { honey_run: 50 }, settings: { difficulty: 'hard' }, levelRecords: j }));
+    store.setItem(PROFILE_KEY, JSON.stringify({ dataEpoch: 3, bestTimes: { honey_run: 50 }, settings: { difficulty: 'hard' }, levelRecords: j }));
     const p = S.loadProfile();
     assert.equal(p.bestTimes.honey_run, 50);
     assert.equal(p.settings.difficulty, 'easy');
@@ -283,7 +283,7 @@ test('untrusted: settings and level records in storage never throw and are clean
       assert.ok(b === undefined || (Number.isFinite(b) && b > 0));
     }
   }
-  store.setItem(PROFILE_KEY, JSON.stringify({ dataEpoch: 2, levelRecords: junkRecords[8] }));
+  store.setItem(PROFILE_KEY, JSON.stringify({ dataEpoch: 3, levelRecords: junkRecords[8] }));
   const p = S.loadProfile();
   const n = p.levelRecords!.normal!;
   assert.deepEqual(n.bestTimes, { headland: 55 });

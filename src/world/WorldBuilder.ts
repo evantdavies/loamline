@@ -8,6 +8,7 @@ import { buildSplitDressing } from './SplitDressing';
 import { buildTerrain } from './Terrain';
 import { THEMES, ZoneTheme } from './Themes';
 import { Trail } from './Trail';
+import { buildDetailMeshes } from './TrailDetail';
 import { getZoneDesign } from './Zones';
 import {
   buildStructureMesh,
@@ -118,9 +119,10 @@ export function buildWorld(zoneId: ZoneId): WorldData {
       }
     }
 
+    // The ground's slope, not a rock's or a root's: those meet the tyres in the physics (wheel envelope).
     const e = 0.3;
-    const dx = (terrain.heightAt(x + e, z) - terrain.heightAt(x - e, z)) / (2 * e);
-    const dz = (terrain.heightAt(x, z + e) - terrain.heightAt(x, z - e)) / (2 * e);
+    const dx = (terrain.smoothHeightAt(x + e, z) - terrain.smoothHeightAt(x - e, z)) / (2 * e);
+    const dz = (terrain.smoothHeightAt(x, z + e) - terrain.smoothHeightAt(x, z - e)) / (2 * e);
     const inv = 1 / Math.sqrt(dx * dx + 1 + dz * dz);
     const props = SURFACE_PROPS[ts.surface];
     return {
@@ -140,6 +142,16 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   };
 
   for (const st of structures) group.add(buildStructureMesh(st, terrain.heightAt));
+
+  // ---- rocks and roots on the tread: two merged meshes, exactly where the physics has them ----
+  if (trail.detail) {
+    const dm = buildDetailMeshes(trail.detail, theme, terrain.smoothHeightAt);
+    for (const m of [dm.rocks, dm.roots]) {
+      if (!m) continue;
+      m.name = 'trail-detail';
+      group.add(m);
+    }
+  }
 
   // ---- course furniture -----------------------------------------------------------------------
   const furniture = new THREE.Group();
@@ -360,7 +372,8 @@ export function buildWorld(zoneId: ZoneId): WorldData {
   buildScenery(group, trail, terrain, theme, design.seed, obstacles, keepOut, waterY);
   // The shared dressing spreads features across the full width; lane features are dressed by the split
   // dressing instead, so it sees a view of the trail without them.
-  const mainFeats = trail.feats.filter((f) => f.lane === undefined);
+  // (Rough pieces bring their own rocks and roots: no scattered dressing on top of them.)
+  const mainFeats = trail.feats.filter((f) => f.lane === undefined && f.rough === undefined);
   const dressView = mainFeats.length === trail.feats.length ? trail : (Object.create(trail, { feats: { value: mainFeats } }) as Trail);
   buildTrailDressing(group, dressView, theme, groundY, design.seed);
   buildSplitDressing(group, trail, theme, groundY, obstacles, design.seed);

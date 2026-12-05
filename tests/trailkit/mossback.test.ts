@@ -1,9 +1,10 @@
 // Mossback: technical singletrack in old-growth forest, built with the trail kit on a hillside.
-// Checks the character (drop, grades, a narrow tread, tight flat corners and switchbacks, roots,
-// rocks, chutes, a rock roll, small drops), what the tasks count (bells, drops, timber, mud), and
-// a handful of real rides through the reference rider: every stock bike on Expert (judged) and on
-// Easy (coasting), the rolling rider the trail was fitted for, and a flat-out rider who should not
-// get away with it. Measured, never hard-coded: medal times and task targets are read from
+// Checks the character (drop, grades, a tread under two metres benched into the hill, solid roots and
+// rocks on the line with a clean line through each, braking bumps and rutted hairpins, tight flat
+// corners and switchbacks, chutes, a rock roll, small drops), what the tasks count (bells, drops,
+// timber, mud), and a handful of real rides through the reference rider: every stock bike on Expert
+// (judged) and on Easy (coasting), the rolling rider the trail was fitted for, and a flat-out rider who
+// should not get away with it. Measured, never hard-coded: medal times and task targets are read from
 // `src/data/zones.ts` and checked against what the rides actually do.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -14,7 +15,7 @@ import type { TrailFeature } from '../../src/world/Trail';
 import { buildWorld } from '../../src/world/WorldBuilder';
 import { getZoneDesign } from '../../src/world/Zones';
 import { rideTrail, type RideResult } from '../../tools/sim/rider';
-import { airAt, classify, landingZone, rollingOpts } from '../../tools/trailcheck/lib';
+import { airAt, classify, landingZone, rollingOpts, roughReport } from '../../tools/trailcheck/lib';
 
 const ID = 'mossback';
 const between = (x: number, lo: number, hi: number, what: string): void => assert.ok(x >= lo && x <= hi, `${what}: ${x.toFixed(2)} is not in ${lo}..${hi}`);
@@ -65,13 +66,63 @@ test('mossback is technical singletrack benched into a hillside', () => {
   assert.equal(trail.splits.length, 1, 'splits');
   assert.deepEqual(trail.splits[0].names, { left: 'BOG', right: 'SKINNY' });
   assert.equal(trail.splits[0].hard, 'right');
-  // Singletrack: the tread is under three metres wide for most of the trail.
-  const widths = trail.pts.slice(0, Math.floor(finish.s / trail.ds)).map((p) => p.halfW * 2).sort((a, b) => a - b);
-  between(widths[Math.floor(widths.length / 2)], 2.6, 3.0, 'median tread width (m)');
-  // The technical kit, more than once each where it matters.
+  // Singletrack: a worn line under two metres wide for most of the trail, wider only where a piece needs
+  // the room (drops, log hops, the rock roll, hairpins, the split). Not counting the start gate, the
+  // split, or the run-out to the arch.
+  const main = trail.pts.filter((p) => p.s > 12 && p.s < finish.s - 30 && !trail.splits.some((sp) => p.s > sp.s0 - 2 && p.s < sp.end + 2));
+  const widths = main.map((p) => p.halfW * 2).sort((a, b) => a - b);
+  between(widths[Math.floor(widths.length / 2)], 1.6, 2.0, 'median tread width (m)');
+  between(widths[Math.floor(widths.length * 0.9)], 1.8, 2.6, 'tread width, 90th percentile (m)');
+  assert.ok(widths[widths.length - 1] <= 3.05, `widest tread ${widths[widths.length - 1].toFixed(2)} m`);
+  // Benched into the hill: a narrow verge, the bank rising beside the tread on the traverses.
+  const benched = main.filter((p) => p.bench > 0.9).length / main.length;
+  assert.ok(benched > 0.85, `benched ${(benched * 100).toFixed(0)} % of the way`);
+  let banks = 0;
+  let traverses = 0;
+  for (const p of main) {
+    if (Math.abs(p.sideSlope) < 0.3 || p.bench < 0.9 || Math.round(p.s) % 4 !== 0) continue;
+    traverses++;
+    const up = Math.sign(p.sideSlope);
+    const q = trail.poseAt(p.s, up * (p.halfW + 1.2));
+    if (world.terrain.heightAt(q.x, q.z) - p.y > 0.5) banks++;
+  }
+  assert.ok(traverses > 40 && banks / traverses > 0.8, `a cut bank above ${banks} of ${traverses} traverse samples`);
+  // Rocks and roots on the line: two rock gardens, four sections of roots, each with a clean line that
+  // leaves the straight one.
+  const roughs = trail.roughs.filter((r) => r.lane === undefined);
+  assert.equal(roughs.filter((r) => r.kind === 'rocks').length, 2, 'rock gardens');
+  assert.equal(roughs.filter((r) => r.kind === 'roots').length, 4, 'root sections');
+  for (const r of roughs) {
+    let away = 0;
+    for (let d = 1; d < r.len - 1; d += 0.5) away = Math.max(away, Math.abs(r.clean(d) - r.straight));
+    assert.ok(away > 0.4, `${r.kind} at ${r.s0.toFixed(0)} m: the clean line never leaves the straight one`);
+  }
+  const detail = trail.detail;
+  assert.ok(detail, 'no rocks or roots on the tread');
+  assert.ok(detail.rocks.length >= 100 && detail.rocks.filter((r) => r.h >= 0.15).length >= 10, `${detail.rocks.length} rocks`);
+  // The Root Stair is a web: roots from the bank running down the trail, crossed by roots from below.
+  const stair = roughs.filter((r) => r.kind === 'roots').sort((a, b) => b.len - a.len)[0];
+  const dirs = new Map<number, number>();
+  for (const e of detail.roots) {
+    const a = trail.locate(e.ax, e.az, 4);
+    const b = trail.locate(e.bx, e.bz, 4);
+    if (!a || !b || a.s < stair.s0 - 1 || a.s > stair.s0 + stair.len + 1) continue;
+    dirs.set(e.root, (dirs.get(e.root) ?? 0) + (b.lat - a.lat) * Math.sign(b.s - a.s || 1));
+  }
+  const down = [...dirs.values()].filter((v) => v > 0.2).length;
+  const across = [...dirs.values()].filter((v) => v < -0.2).length;
+  assert.ok(down >= 8 && across >= 4, `Root Stair: ${down} roots one way, ${across} the other`);
+  // Worn in: braking bumps into every tight corner and hairpin, a rut through each hairpin.
+  const tightCorners = trail.corners.filter((c) => (c.kind === 'flat' && c.radius < 7) || c.kind === 'switchback');
+  for (const c of tightCorners) {
+    const bumps = trail.pts.filter((p) => p.s > c.s0 - 14 && p.s < c.s0 + 2 && p.bumps > 0.02).length;
+    assert.ok(bumps > 0, `no braking bumps into the ${c.kind} corner at ${c.s0.toFixed(0)} m`);
+  }
+  for (const c of trail.corners.filter((k) => k.kind === 'switchback')) {
+    assert.ok(trail.pts.some((p) => p.s > c.s0 && p.s < c.s1 && p.rut > 0.02), `no rut through the hairpin at ${c.s0.toFixed(0)} m`);
+  }
+  // The rest of the technical kit, more than once each where it matters.
   const count = (style: string): number => trail.feats.filter((f) => (f.style ?? f.kind) === style && f.lane === undefined).length;
-  assert.ok(count('lattice') >= 3, `root lattices: ${count('lattice')}`);
-  assert.ok(count('garden') >= 2, `rock gardens: ${count('garden')}`);
   assert.ok(count('chute') >= 2, `chutes: ${count('chute')}`);
   assert.ok(count('camber') >= 2, `off-camber traverses: ${count('camber')}`);
   assert.equal(count('slab'), 1, 'rock roll');
@@ -85,11 +136,11 @@ test('mossback is technical singletrack benched into a hillside', () => {
   assert.ok(tight.length >= 4, `tight flat corners: ${tight.length}`);
   assert.equal(hairpins.length, 2, 'switchbacks');
   // No two features of the same kind in a row, except across a corner.
-  const main = trail.feats.filter((f) => f.lane === undefined || trail.splits[f.split ?? 0].hard !== (f.lane < 0 ? 'left' : 'right'));
+  const run = trail.feats.filter((f) => f.lane === undefined || trail.splits[f.split ?? 0].hard !== (f.lane < 0 ? 'left' : 'right'));
   const kindOf = (f: TrailFeature): string => f.style ?? f.kind;
-  for (let i = 1; i < main.length; i++) {
-    const a = main[i - 1];
-    const b = main[i];
+  for (let i = 1; i < run.length; i++) {
+    const a = run[i - 1];
+    const b = run[i];
     if (kindOf(a) !== kindOf(b) || b.kind === 'log') continue;
     const corner = trail.corners.some((c) => c.s0 > a.s0 + a.len - 1 && c.s1 < b.s0 + 1);
     assert.ok(corner, `${kindOf(a)} at ${a.s0.toFixed(0)} m then ${kindOf(b)} at ${b.s0.toFixed(0)} m`);
@@ -112,6 +163,33 @@ test('mossback: the rolling rider lands every drop in the sweet spot; flat out d
   // Throttle held, never a brake: the tight corners throw it off.
   const flat = rideTrail(world, SPROUT, 'expert', { policy: 'pedal', sampleEvery: 0 });
   assert.ok(flat.crashes.length >= 2, `flat out crashed ${flat.crashes.length} times`);
+});
+
+test('mossback: line choice through the roots and rocks, the clean line or the straight one', () => {
+  const roughs = trail.roughs.filter((r) => r.lane === undefined);
+  // The riders take the clean line and meet nothing bigger than the odd root or pebble.
+  for (const level of ['expert', 'easy'] as const) {
+    const r = rideTrail(world, SPROUT, level, { policy: 'judged', sampleEvery: 1 });
+    for (const rp of roughs) {
+      const q = roughReport(world, r, rp);
+      const who = `judged ${level}, ${rp.kind} at ${rp.s0.toFixed(0)} m`;
+      assert.ok(!q.crash, `${who}: ${q.crash}`);
+      assert.ok(q.onClean >= 0.75, `${who}: on the clean line ${(q.onClean * 100).toFixed(0)} % of the way`);
+      assert.ok(q.tallest < 0.09, `${who}: met a ${(q.tallest * 100).toFixed(0)} cm edge`);
+    }
+  }
+  // Straight down the middle is the rough line: the blocks in every rock garden, and more of the roots,
+  // for more speed lost, than the clean line at the same pace.
+  const straight = rideTrail(world, SPROUT, 'expert', { policy: 'judged', line: 'straight', sampleEvery: 1 });
+  const clean = rideTrail(world, SPROUT, 'expert', { policy: 'judged', sampleEvery: 1 });
+  for (const rp of roughs) {
+    const q = roughReport(world, straight, rp);
+    const c = roughReport(world, clean, rp);
+    const who = `straight line, ${rp.kind} at ${rp.s0.toFixed(0)} m`;
+    assert.ok(q.crash || q.lost > c.lost * 1.5, `${who}: lost ${q.lost.toFixed(2)} m/s against ${c.lost.toFixed(2)} on the clean line`);
+    if (rp.kind === 'rocks') assert.ok(q.crash || q.tallest >= 0.15, `${who}: nothing bigger than ${(q.tallest * 100).toFixed(0)} cm`);
+    else assert.ok(q.crash || q.hits > c.hits, `${who}: ${q.hits} roots met against ${c.hits} on the clean line`);
+  }
 });
 
 test('mossback rides clean on every stock bike: Expert judged and Easy coasting', () => {

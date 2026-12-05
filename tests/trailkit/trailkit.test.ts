@@ -20,7 +20,7 @@ import { buildWorld } from '../../src/world/WorldBuilder';
 import { getZoneDesign } from '../../src/world/Zones';
 import { rideTrail } from '../../tools/sim/rider';
 import { simWorld } from '../../tools/sim/world';
-import { airAt, classify, landingZone, sweepJump } from '../../tools/trailcheck/lib';
+import { airAt, classify, landingZone, roughReport, sweepJump } from '../../tools/trailcheck/lib';
 
 const DEG = Math.PI / 180;
 const HARDTAIL: BikeSpec = getEffectiveBikeSpec(BIKES[0], { fork: 1, shock: 1, tires: 1, brakes: 1 });
@@ -317,4 +317,74 @@ test('both showcase trails ride clean on every bike: Expert with the judged ride
       }
     }
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Slate Works: technical singletrack (narrow benched tread, solid rocks and roots, braking bumps)
+// ---------------------------------------------------------------------------------------------
+
+test('Slate Works is technical singletrack: narrow benched tread, rocks and roots on the line, bumps into the hairpins', () => {
+  const trail = getZoneDesign('slate_works').build();
+  const finish = trail.markers.find((m) => m.kind === 'finish')!.s;
+  // Tread 1.5-2.5 m wherever the trail is not a drop, a jump, a split or the gate and finish apron.
+  const wide = (s: number): boolean =>
+    s < 30 || s > finish - 30 || trail.splits.some((sp) => s > sp.s0 - 2 && s < sp.end + 2) || trail.feats.some((f) => (f.lipAt !== undefined || f.style === 'slab' || f.style === 'chute') && s > f.s0 - 3 && s < f.s0 + f.len + 3) || trail.corners.some((c) => s > c.s0 - 3 && s < c.s1 + 3);
+  const tread = trail.pts.filter((p) => !wide(p.s)).map((p) => p.halfW * 2);
+  assert.ok(tread.length > 200, `${tread.length} m of plain singletrack`);
+  for (const w of tread) between(w, 1.45, 2.55, 'singletrack tread width (m)');
+  const sorted = [...tread].sort((a, b) => a - b);
+  between(sorted[Math.floor(sorted.length / 2)], 1.5, 2.1, 'median tread width (m)');
+  // Benched where it crosses the hill: most of the trail.
+  assert.ok(trail.pts.filter((p) => p.bench > 0.5).length > trail.pts.length * 0.7, 'benched');
+  // Rough pieces: rock gardens and roots, each with its own clean line; the big ones have real blocks.
+  const det = trail.detail;
+  assert.ok(det, 'no rocks or roots');
+  const rocks = trail.roughs.filter((r) => r.kind === 'rocks');
+  const roots = trail.roughs.filter((r) => r.kind === 'roots');
+  assert.ok(rocks.length >= 3 && roots.length >= 2, `${rocks.length} rock gardens, ${roots.length} root sections`);
+  for (const rp of trail.roughs) {
+    const f = trail.feats[rp.feature];
+    assert.ok(f.rough !== undefined && f.designSpeed !== undefined, 'a rough piece says what it was built for');
+    assert.notEqual(trail.cleanLineAt(rp.s0 + rp.len / 2, rp.lane === undefined ? 'safe' : rp.lane < 0 ? 'left' : 'right'), null, 'clean line');
+  }
+  assert.ok(det.rocks.filter((r) => r.h >= 0.2).length >= 8, 'big blocks on the straight lines');
+  // Braking bumps on the run-in to both hairpins, and ruts through them.
+  const hairpins = trail.corners.filter((c) => c.kind === 'switchback');
+  assert.equal(hairpins.length, 2);
+  for (const c of hairpins) {
+    let bumps = 0;
+    for (let s = c.s0 - 12; s < c.s0; s++) bumps = Math.max(bumps, trail.bumpsAt(s));
+    assert.ok(bumps >= 0.04, `braking bumps before the hairpin at ${c.s0.toFixed(0)} m`);
+    assert.ok(trail.pts.slice(Math.round(c.s0), Math.round(c.s1)).some((p) => p.rut > 0.02), `a rut through the hairpin at ${c.s0.toFixed(0)} m`);
+  }
+});
+
+test('Slate Works: the reference riders thread the clean lines; flat out runs into the rocks; the medals and tasks match', () => {
+  const world = buildWorld('slate_works');
+  const trail = world.trail;
+  const meta = getZoneMeta('slate_works');
+  // (Coasting with no brakes is only a reference ride with Easy's aids.)
+  for (const [level, name] of [['expert', 'judged'], ['easy', 'judged'], ['easy', 'coast']] as const) {
+    {
+      const r = rideTrail(world, HARDTAIL, level, { policy: name, sampleEvery: 1 });
+      assert.ok(r.finished && r.crashes.length === 0, `${name} ${level}: ${r.crashes.map((c) => `${c.reason} at ${c.s.toFixed(0)} m`).join(', ')}`);
+      for (const rp of trail.roughs) {
+        if (rp.lane !== undefined) continue;
+        const q = roughReport(world, r, rp);
+        assert.ok(q.onClean >= 0.7, `${name} ${level}: ${(q.onClean * 100).toFixed(0)} % on the clean line at ${rp.s0.toFixed(0)} m`);
+        assert.ok(q.tallest < 0.1, `${name} ${level}: a ${(q.tallest * 100).toFixed(0)} cm edge at ${rp.s0.toFixed(0)} m`);
+      }
+      if (level === 'easy' && name === 'coast') assert.ok(r.time <= meta.medals.bronze, `coasting on Easy: ${r.time.toFixed(1)} s, bronze ${meta.medals.bronze} s`);
+      if (level === 'expert' && name === 'judged') assert.ok(r.time < meta.medals.gold, `judged rider ${r.time.toFixed(1)} s against gold ${meta.medals.gold} s`);
+    }
+  }
+  // Flat out, straight through every garden: the slate stops it, or knocks it about badly.
+  const flat = rideTrail(world, HARDTAIL, 'expert', { policy: 'pedal', sampleEvery: 1 });
+  const rockCrash = flat.crashes.filter((c) => c.reason === 'Front wheel stopped dead').length;
+  const big = flat.edges.filter((e) => e.height >= 0.15).length;
+  assert.ok(rockCrash >= 1 && big >= 3, `flat out: ${rockCrash} stopped dead, ${big} big hits`);
+  // Par and the silver-pace task are the silver time.
+  assert.equal(meta.parTime, meta.medals.silver);
+  assert.equal(meta.challenges.find((c) => c.type === 'finish_time')?.target, meta.medals.silver);
+  assert.ok(meta.medals.gold < meta.medals.silver && meta.medals.silver < meta.medals.bronze);
 });

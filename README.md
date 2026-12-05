@@ -24,13 +24,13 @@ All nine were rebuilt for the realism overhaul: each is benched into a real hill
 | --- | --- |
 | **Honey Run** | Green meadow flow trail zig-zagging down a hillside: logs to hop, rollers to pump, linked berms, small tables, a step-down and a hip. |
 | **Red Mesa** | Machine-built desert jump line: medium tables, a step-down, a hip off a berm and a gap with a chicken line, linked by big berms. |
-| **Mossback** | Technical singletrack in old-growth forest: roots, rock gardens with a fast and a safe line, tight flat corners, off-camber traverses, short chutes. |
+| **Mossback** | Narrow singletrack benched into old-growth forest, trunks and ferns at your shoulder: webs of wet roots, mossy rock gardens with a straight line and a clean one, braking bumps into tight flat corners, rutted switchbacks, off-camber traverses, short chutes. |
 | **Tinderbox** | The fastest trail: long sweeping berms through autumn woods, fast tables, pump rollers and a big step-down. Carrying speed, and controlling it, is the challenge. |
 | **Headland** | Cliff-top flow above the sea: exposed traverses, linked berms, rock-ledge drops and a fast final straight. The wind matters here. |
-| **Slate Works** | Steep technical descent down the benches of an old quarry: a long chute, a rock roll, an off-camber ledge walk, 13 hidden cowbells. |
+| **Slate Works** | Narrow technical singletrack benched into an old quarry face: slate rock gardens with a clean line through the blocks, birch roots, braking bumps into two hairpins, a long chute, a rock roll, an off-camber ledge walk, 13 hidden cowbells. |
 | **Night Shift** | A lantern-lit jump park with the biggest jumps in the game: large tables and gaps, a step-up, a rhythm section, a lamp on the bars. |
-| **Whiteout** | Technical descent in a snowbound forest: steep chutes and rock rolls, wooden drops, switchbacks, and benches to recover on. |
-| **First Light** | The finale: the longest and hardest descent, along an alpine ridge at dawn. Scree chutes, big slabs, steep switchbacks, drops and a big jump near the bottom. |
+| **Whiteout** | Technical singletrack in a snowbound forest: a packed line benched into a steep slope, frozen rock gardens and fir roots with a clean line through each, steep chutes and rock rolls, wooden drops, braking bumps into tight corners and two switchbacks, and benches to recover on. |
+| **First Light** | The finale: the longest and hardest descent, along an alpine ridge at dawn. Fast ridge running, then a narrow line cut into the mountain: scree chutes and a scree fan, rutted hairpins with rock steps between them, big slabs, granite steps, drops and a big jump near the bottom. |
 
 Each trail has bronze / silver / gold times, split times against your personal best, and a task list.
 
@@ -89,6 +89,31 @@ progress bar stand in. Code: `src/ui/MiniMap.ts`; tests: `npm run test:map`.
   banner says how to rewind (**R**, pad **RB**, the ↺ button on touch). In a solo run you are put back
   up the trail automatically a few seconds later, sooner on Easy. In multiplayer only the hint shows.
 
+## Singletrack
+
+The four technical trails (Slate Works, Mossback, Whiteout and First Light's lower half) are built
+from a singletrack kit (`src/world/TrailDetail.ts`, the `techRocks`, `techRoots`, `bench`, `bumps` and
+`rut` pieces in `Trail.ts`):
+
+- **Narrow, benched tread.** A worn line 1.5-2.5 m wide cut into the hillside: a cut bank rises a
+  metre or so beside it on the uphill side, the ground falls away on the other, with only a narrow
+  verge between. Riding the verge costs grip and speed; going over the edge on Expert ends the run.
+- **Rocks and roots you hit.** Real, solid rocks (up to 35 cm) and roots (up to 12 cm) on the line.
+  Each tyre rolls up them along its own arc. Small rocks chatter; a square block hit with the front
+  loaded bites hard and, at speed on Expert, stops the front wheel dead (lift the front, or pick
+  another line); an off-centre hit knocks you off line; a root crossed at a shallow angle pushes the
+  wheel along it, much more when wet. A bike with more travel and better tyres rides it better.
+  Normal softens it; Easy never lets a rock throw you.
+- **Line choice.** Every rough section has a clean line that weaves between the rocks (the coaching
+  hint says so) and a straighter line through them.
+- **Wear.** Braking bumps on the way into the hairpins (they chatter and cost braking grip) and ruts
+  through them.
+- **A tight corridor.** Wherever the tread is narrow, `src/world/Scenery.ts` brings the woods in:
+  trunks a metre or two off the edge (solid: drift off the line and you can clip one), ferns and brush
+  over the verge, branches overhead, rock and roots in the cut bank, the odd log alongside, and a
+  shaded forest floor. Things passing at arm's length are what make 25 km/h feel fast. The wide flow
+  trails keep their open scenery.
+
 ## Rider levels
 
 Pick how much help you get: **Easy** (the default), **Normal** or **Expert**. The picker sits at the
@@ -144,7 +169,9 @@ is the default everywhere.
   conditions. Those runs keep their own best time per trail and condition (shown on the trail card
   and the finish card) and pay a weather bonus.
 - `node tests/conditions/run.mjs` runs the unit tests; `node tests/conditions/completable.mjs
-  --builtin --gen 60` rides every trail in every physics condition with the autopilot;
+  --builtin --gen 60` rides every trail in every physics condition with the game's own autopilot
+  (`src/engine/Autopilot.ts`) and the engine's rewind and stuck rules, and fails if any ride does not
+  finish on its own (on Easy, the default level; `--level normal|expert` rides another);
   `tests/conditions/e2e.mjs <url>` drives it in a browser.
 
 ## Controls
@@ -276,6 +303,13 @@ rides that can no longer happen. The first time you load this version, once:
   to a new player. Odd or damaged saved data is repaired, never trusted, and never stops the game
   loading. Code: `src/data/migration.ts`; tests: `npm run test:migration`.
 
+The singletrack rebuild (data epoch 3) rebuilt only Slate Works, Mossback, Whiteout and First Light,
+so only their best times, scores, splits and level and condition records are reset; every other
+trail keeps its records, and ghosts and replays are left in place (each carries the layout it was
+recorded on and is refused on a different one). A player who had records on those trails sees a
+one-line notice. Night Shift's medal times were also re-measured (73 / 80 / 84 s) after a fix to the
+split signposts; its records stand.
+
 ## Ghost links
 
 Your best run on each trail rides beside you as a pale ghost. You can also send a run to a friend
@@ -305,7 +339,7 @@ as a link, with no server or account: the whole run is packed into the link itse
 - **`src/world/Trail.ts`** — trails are written as short scripts (segments with a grade and a turn,
   plus sculpted features). The speed-designed pieces (tabletop, gap, step-down, step-up, hip, drop,
   rhythm, pump rollers, chute, rock roll, rock garden, root lattice, off-camber, berm, flat corner,
-  switchback; maths in `TrailDesign.ts`) are each sized from a speed. The result is an analytic
+  switchback, rocks and roots on the line; maths in `TrailDesign.ts`) are each sized from a speed. The result is an analytic
   height function, so what you see and what the physics rides on are the same surface.
 - **`tools/trailcheck/`** — rides a trail in Node with reference riders (`tools/sim/rider.ts`: rolling
   off the brakes, careful, clean, flat out) and reports every jump, corner and technical piece; its
@@ -316,7 +350,10 @@ as a link, with no server or account: the whole run is packed into the link itse
   `split()` opens the trail into two lanes round a planted island: a signed hard line (gap, drop,
   skinny, rock line) beside a safer one. Ride the hard line cleanly for a bonus.
 - **`src/world/Terrain.ts`** — the hillside is fitted around the trail, meshed as a jittered triangle
-  grid, with a finer ribbon mesh carrying the tread, berms and jumps.
+  grid, with a finer ribbon mesh carrying the tread, berms and jumps (and, beside a tight bench, the
+  verge, the cut bank and the fall-away).
+- **`src/world/TrailDetail.ts`** — rocks and roots on the tread as data: the physics rides on their
+  exact shapes (each tyre on a wheel-radius envelope over them) and two merged meshes draw them.
 - **`src/physics/BikePhysics.ts`** — speed lives along the surface and comes from the hill: gravity
   along the slope, rolling resistance by surface, air drag set per bike, pedalling that fades out by
   8-9 m/s, brakes and corners limited by tyre grip. The chassis is a sprung mass, so lips, crests

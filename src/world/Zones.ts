@@ -133,10 +133,13 @@ const BASE_ZONE_DESIGNS: Partial<Record<ZoneId, ZoneDesign>> = {
   },
 
   // -------------------------------------------------------------------------------------------
-  // SLATE WORKS — steep technical trail down the benches of an abandoned quarry. Traverses along
-  // the benches, fall-line pitches between them, a recovery bench after every hard part.
-  // Set pieces: the Incline (a long chute), the Slate Roof (a rock roll), the off-camber Ledge Walk.
-  // 13 cowbells, most of them on the brave line.
+  // SLATE WORKS — technical singletrack down the benches of an abandoned quarry. A worn line 1.5 to
+  // 2.5 m wide, benched into the hillside (a cut bank above, the drop-off below), with solid slate on
+  // the line: every rock garden has a clean line threading the blocks and a straight line that runs
+  // into them. Birch roots across the old spoil, braking bumps into every hairpin. Drops and the
+  // set pieces stay wider where they need it. Set pieces: the Incline (a long chute), the Slate Roof
+  // (a rock roll), the off-camber Ledge Walk, two bench drops, and the Big Bench (a three-metre drop,
+  // or the rock chute round it). 13 cowbells, most of them on the brave line.
   // -------------------------------------------------------------------------------------------
   slate_works: {
     theme: 'quarry',
@@ -149,61 +152,76 @@ const BASE_ZONE_DESIGNS: Partial<Record<ZoneId, ZoneDesign>> = {
       };
       const BENCH = -0.05; // recovery
       const TRAV = -0.15; // the traverses between pitches
+      const LINE = 1.6; // the worn singletrack
+      const VERGE = 0.3; // all that is left beside it before the bank or the drop
+      // The quarry face is steeper than the line of the trail alone makes it: the traverses are cut into
+      // it, uphill on the left (L) or the right (R), the pitches between them run down the fall line.
+      const L = -0.4;
+      const R = 0.4;
 
       t.seg(12, { grade: -0.01 });
       bell('Gatehouse', 0, 1.3, -4);
-      t.seg(18, { grade: -0.22 });
-      t.seg(20, { grade: TRAV });
+      t.seg(18, { grade: -0.22, width: 2.2, bench: VERGE, sideSlope: L });
+      // The top bench: loose slate on the line from the start.
+      t.seg(6, { grade: TRAV, width: LINE });
+      t.techRocks(16, { v: 5.5, size: [0.12, 0.2], density: 0.8, width: 1.8, grade: TRAV });
+      t.seg(8, { grade: -0.1, width: LINE, bumps: 0.04 });
+      t.flatCorner(-55, 9, { v: 6, grade: -0.1, width: 2 });
+      t.seg(8, { grade: -0.1, width: 2, sideSlope: 0 });
       // Down the fall line: the Incline, a long 50 % chute. Brake before it, not on it.
-      t.flatCorner(-55, 9, { v: 6, grade: -0.1 });
-      t.seg(8, { grade: -0.1 });
-      t.chute(8, { face: -0.5, v: 5.5, gradeOut: BENCH });
+      t.chute(8, { face: -0.5, v: 5.5, gradeOut: BENCH, width: 2.2 });
       bell('The Incline', 0, 1.4, -9);
-      t.seg(18, { grade: BENCH });
-      // Rock garden: straight through the chunk is fast, the smoother line weaves down the left.
-      t.rockGarden(26, { amp: 0.26, safe: 'left', v: 6.5, grade: -0.14, width: 4.4 });
-      bell('Chunk', 0.9, 1.5, -12);
-      t.seg(8, { grade: -0.1, width: 3.4 });
-      t.flatCorner(55, 9, { v: 6, grade: -0.09 });
-      t.seg(8, { grade: -0.08 });
+      t.seg(14, { grade: BENCH, width: LINE });
+      // Chunk: the big rock garden. The clean line weaves round the blocks; straight down is faster
+      // until a block stops the front wheel.
+      t.techRocks(26, { v: 5, size: [0.18, 0.3], width: 2.4, grade: -0.14 });
+      bell('Chunk', 0.5, 1.5, -12);
+      t.seg(8, { grade: -0.1, width: LINE, bumps: 0.045 });
+      t.flatCorner(55, 9, { v: 6, grade: -0.09, width: 2, sideSlope: L });
+      t.seg(8, { grade: -0.08, width: 2.2 });
       // First bench: a rock ledge with a landing matched to it, onto the flatter bench below, which
       // bleeds off the speed before the hairpin.
-      t.drop({ fit: 'bench1', v: 6.5, h: 1.3, window: 4, grade: -0.08, gradeOut: BENCH });
+      t.drop({ fit: 'bench1', v: 6.5, h: 1.3, window: 4, grade: -0.08, gradeOut: BENCH, width: 2.6 });
       bell('First Bench', 0, 2.2, -(t.last?.len ?? 12) + (t.last?.lipAt ?? 3) + 2.4);
-      t.seg(24, { grade: BENCH });
-      t.switchback(-140, { radius: 6.5, v: 4.5, grade: -0.08, width: 5.2 });
-      bell('Hairpin', -1.3, 1.4, -7);
-      t.seg(8, { grade: TRAV, width: 3.2 });
-      // The Ledge Walk: an off-camber traverse, falling away to the left.
-      t.offCamber(30, { tilt: 10, low: 'left', v: 6, grade: -0.11 });
-      bell('Exposure', 1.2, 1.5, -15);
-      t.seg(10, { grade: -0.08, width: 3.4 });
+      t.seg(12, { grade: BENCH, width: 1.8 });
+      t.seg(12, { grade: -0.07, width: 1.8, bumps: 0.06 });
+      t.switchback(-140, { radius: 6.5, v: 4.5, grade: -0.08, width: 2.4, rut: 0.04 });
+      bell('Hairpin', -0.9, 1.4, -7);
+      t.seg(8, { grade: TRAV, width: LINE, sideSlope: R });
+      // The Ledge Walk: an off-camber traverse on a narrow shelf, falling away to the left.
+      t.offCamber(30, { tilt: 10, low: 'left', v: 6, grade: -0.11, width: 1.5 });
+      bell('Exposure', 0.5, 1.5, -15);
+      t.seg(10, { grade: -0.08, width: LINE });
       t.checkpoint('Split 1');
-      t.flatCorner(55, 9, { v: 6, grade: -0.08 });
-      t.seg(8, { grade: -0.08 });
+      t.flatCorner(55, 9, { v: 6, grade: -0.08, width: 2, sideSlope: 0 });
+      t.seg(8, { grade: -0.08, width: 2.2 });
       // The Slate Roof: a rock roll, domed at the top with a hard compression at its foot.
-      t.slab(6, { face: -0.62, v: 4.5, gradeOut: BENCH, width: 4 });
+      t.slab(6, { face: -0.62, v: 4.5, gradeOut: BENCH, width: 2.6 });
       bell('Slate Roof', 0, 1.4, -8);
-      t.seg(18, { grade: BENCH, width: 3.4 });
-      t.rootLattice(18, { amp: 0.12, v: 6.5, grade: -0.14 });
-      bell('Root Cellar', -0.8, 1.5, -9);
-      t.seg(8, { grade: -0.1 });
-      t.flatCorner(-55, 9, { v: 6, grade: -0.09 });
-      t.seg(8, { grade: -0.08 });
+      t.seg(14, { grade: BENCH, width: LINE });
+      // Root Cellar: birch roots across the line from the bank on the left. Square and thin on the
+      // right, thick and running along the line on the left.
+      t.techRoots(18, { v: 5, from: 'left', width: 1.8, grade: -0.14, stones: 0.3 });
+      bell('Root Cellar', -0.5, 1.5, -9);
+      t.seg(8, { grade: -0.1, width: LINE, bumps: 0.045 });
+      t.flatCorner(-55, 9, { v: 6, grade: -0.09, width: 2, sideSlope: R });
+      t.seg(8, { grade: -0.08, width: 2.2 });
       // Second bench: two metres, same idea.
-      t.drop({ fit: 'bench2', v: 7, h: 2.0, window: 4, grade: -0.08, gradeOut: BENCH });
+      t.drop({ fit: 'bench2', v: 7, h: 2.0, window: 4, grade: -0.08, gradeOut: BENCH, width: 2.6 });
       bell('Second Bench', 0, 2.6, -(t.last?.len ?? 14) + (t.last?.lipAt ?? 3) + 3);
-      t.seg(24, { grade: BENCH });
-      t.switchback(150, { radius: 6.5, v: 4.5, grade: -0.08, width: 5.2 });
-      bell('Crusher Corner', 1.3, 1.4, -7);
-      t.seg(16, { grade: -0.09, width: 3.4 });
+      t.seg(12, { grade: BENCH, width: 1.8 });
+      t.seg(12, { grade: -0.07, width: 1.8, bumps: 0.06 });
+      t.switchback(150, { radius: 6.5, v: 4.5, grade: -0.08, width: 2.4, rut: 0.04 });
+      bell('Crusher Corner', 0.9, 1.4, -7);
+      t.seg(12, { grade: -0.09, width: LINE, sideSlope: L });
       t.checkpoint('Split 2');
       t.seg(4, { grade: -0.1 });
-      t.rockGarden(22, { amp: 0.3, safe: 'right', v: 6, grade: -0.18, width: 4.4 });
-      bell('Rubble', -0.9, 1.5, -11);
-      t.seg(6, { grade: -0.08, width: 3.6 });
-      t.flatCorner(-65, 9, { v: 6, grade: -0.08 });
-      t.seg(4, { grade: -0.06 });
+      // Rubble: the steepest garden, the clean line down its right-hand side.
+      t.techRocks(22, { v: 5, size: [0.2, 0.32], clean: 'right', width: 2.2, grade: -0.18 });
+      bell('Rubble', -0.5, 1.5, -11);
+      t.seg(6, { grade: -0.08, width: LINE, bumps: 0.04 });
+      t.flatCorner(-65, 9, { v: 6, grade: -0.08, width: 2.2 });
+      t.seg(4, { grade: -0.06, width: 3.4, bench: false, sideSlope: 0 });
       // The Big Bench: send the three-metre drop, or take the rock chute round it.
       t.split(22, {
         hard: 'right',
@@ -216,22 +234,25 @@ const BASE_ZONE_DESIGNS: Partial<Record<ZoneId, ZoneDesign>> = {
         laneSurface: { left: 'rock' },
         islandStyle: 'rocks',
         bonus: 400,
-        // The way round is a plain rock chute: the ground of the drop's lane, without the drop.
-        left: (l) => l.seg(18),
+        // The way round is a rock chute: the ground of the drop's lane without the drop, and blocks on it.
+        left: (l) => l.techRocks(18, { v: 5, size: [0.14, 0.24], density: 0.9 }),
         right: (l) => {
           l.drop({ fit: 'bigBench', v: 7.5, h: 3.0, window: 4, gradeOut: -0.06 });
           l.mark('token', { label: 'The Big Bench', lat: 0, up: 3.4, at: -(l.last?.len ?? 20) + (l.last?.lipAt ?? 3) + 3.5 });
         },
       });
-      t.seg(20, { grade: BENCH });
-      t.flatCorner(50, 10, { v: 7, grade: -0.08 });
+      t.seg(20, { grade: BENCH, width: LINE, bench: VERGE });
+      t.flatCorner(50, 10, { v: 7, grade: -0.08, width: 2.2, sideSlope: L });
       // Loading bay: a step-down at speed to finish. It rolls if you would rather.
-      t.seg(14, { grade: -0.14 });
-      t.stepDown({ fit: 'bay', v: 9, lip: 8, step: 1.3, window: 3, grade: -0.1 });
-      t.seg(26, { grade: -0.05 });
-      t.seg(22, { turn: -35, grade: -0.04 });
-      bell('Weighbridge', 1.6, 1.5, -8);
-      t.seg(26, { grade: -0.02, width: 8 });
+      t.seg(14, { grade: -0.14, width: 2.4 });
+      t.stepDown({ fit: 'bay', v: 9, lip: 8, step: 1.3, window: 3, grade: -0.1, width: 3 });
+      t.seg(6, { grade: -0.06, width: 2 });
+      // The old weighbridge yard: roots from the birches that have taken it, then the run-out.
+      t.techRoots(14, { v: 6.5, from: 'right', width: 2, grade: -0.1, thick: [0.06, 0.1] });
+      t.seg(6, { grade: -0.07, width: 2.2 });
+      t.seg(22, { turn: -35, grade: -0.05 });
+      bell('Weighbridge', 0.6, 1.5, -8);
+      t.seg(26, { grade: -0.02, width: 8, bench: false, sideSlope: 0 });
       t.finish();
       t.seg(42, { grade: 0.0, width: 10 });
       return t.build();

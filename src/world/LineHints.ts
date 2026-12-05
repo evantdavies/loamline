@@ -36,6 +36,8 @@ const STYLE_HINT: Partial<Record<FeatureStyle, string>> = {
   pump: 'Rollers — hold <kbd>SHIFT</kbd> down the back of each one to pump for free speed',
   garden: 'Rock garden — the straight line is fast and rough, the smooth line weaves. Stay loose',
   lattice: 'Root lattice — light on the bars, cross them square, no brakes on the roots',
+  rockline: 'Rocks — pick the clean line between the blocks. Hit one square with the brakes on and it stops the front wheel',
+  rootline: 'Roots — cross them square and light; a root at a shallow angle pushes the wheel along it, worse when wet',
 };
 
 /**

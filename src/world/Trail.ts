@@ -1,6 +1,7 @@
 import { SurfaceType } from '../types';
-import { clamp, lerp, smoothstep, valueNoise } from './noise';
+import { clamp, lerp, makeRng, smoothstep, valueNoise } from './noise';
 import { bermHeightFor, bermSlopeAtLine, designJump, designSteep, JumpGeom, JumpOpts, JumpShape, rollerWavelength } from './TrailDesign';
+import { DetailRootSeg, makeRock, RockSpec, RootSpec, TrailDetail } from './TrailDetail';
 
 /**
  * Trails are authored with a small "turtle" builder: straight / curving segments with an explicit
@@ -38,6 +39,20 @@ import { bermHeightFor, bermSlopeAtLine, designJump, designSteep, JumpGeom, Jump
  * Queries on the built Trail: `trail.splits`, `trail.splitAt(s)`, `trail.laneAt(s, lat)` (which
  * lane a position is in and which lane is the hard one), `trail.laneLat(s, pref)` (lateral offset of
  * a lane's centre, 0 outside splits — for autopilots / AI), `trail.splitSafeS(s)` (respawn helper).
+ *
+ * SINGLETRACK
+ * -----------
+ *   t.seg(30, { width: 1.6, bench: 0.3, sideSlope: -0.4 });   // narrow tread benched into the hill
+ *   t.techRocks(24, { v: 5, size: [0.18, 0.3], width: 2.2 }); // solid rocks, a clean line through them
+ *   t.techRoots(18, { v: 5, from: 'left', width: 1.8 });      // roots from trees on the left
+ *   t.seg(12, { grade: -0.07, bumps: 0.05 });                  // braking bumps into ...
+ *   t.switchback(-140, { radius: 6.5, v: 4.5, rut: 0.04 });    // ... a rutted hairpin
+ *
+ * Rocks and roots are data (`trail.detail`, src/world/TrailDetail.ts) that the physics rides on and the
+ * meshes are built from. Every rough piece is in `trail.roughs` with its clean line:
+ * `trail.cleanLineAt(s, lane)` (lateral offset, null away from rough pieces) for riders and autopilots,
+ * `trail.lineGuide(s, lane)` to steer along it. Bumps and ruts are ground in `heightAt`. See
+ * tools/trailcheck/README.md for the piece table and notes for building technical trails.
  */
 
 export interface TrailPoint {
@@ -56,6 +71,14 @@ export interface TrailPoint {
   sideSlope: number; // hillside tilt across the trail: rise per metre toward the rider's right
   surface: SurfaceType;
   feats: number[];
+  /** 0..1: how far the ground here is cut as a tight bench (SegOpts.bench); 0 = the classic wide cut. */
+  bench: number;
+  /** Level verge left beside the tread before the cut bank or the fall-away, metres (where `bench` > 0). */
+  verge: number;
+  /** Braking bumps on the worn line: crest height, metres (0 = none). */
+  bumps: number;
+  /** Rut worn into the line: depth, metres (0 = none). */
+  rut: number;
 }
 
 export type FeatureKind =
@@ -89,7 +112,11 @@ export type FeatureStyle =
   | 'slab'
   | 'garden'
   | 'lattice'
-  | 'camber';
+  | 'camber'
+  /** `techRocks`: solid rocks on the tread, a clean line through them and a straight rough one. */
+  | 'rockline'
+  /** `techRoots`: roots across the tread, a clean line crossing them square and thin. */
+  | 'rootline';
 
 export interface TrailFeature {
   kind: FeatureKind;
@@ -137,6 +164,75 @@ export interface TrailFeature {
   mask?: (lat: number) => number;
   /** Name under which the trailcheck fit stores this piece's rolling speed (see src/world/trailFit.ts). */
   fitKey?: string;
+  /** `techRocks` / `techRoots`: index into `Trail.roughs` (the piece's rocks or roots and its lines). */
+  rough?: number;
+}
+
+/**
+ * A rough piece (`techRocks`, `techRoots`): where it is and the lines through it. Its rocks and roots
+ * are in `Trail.detail`.
+ */
+export interface RoughPiece {
+  kind: 'rocks' | 'roots';
+  s0: number;
+  len: number;
+  /** Split lanes only: which lane, and the split's index. */
+  lane?: -1 | 1;
+  split?: number;
+  /** The clean line: lateral offset from the lane centre (the centreline outside splits) at local distance d. */
+  clean: (d: number) => number;
+  /** The straight, rough line (lateral offset, usually 0): what a rider blasting through takes. */
+  straight: number;
+  /** Index of the piece in `Trail.feats`. */
+  feature: number;
+}
+
+/** A clean line seen from where a rider is (`Trail.lineGuide`). */
+export interface LineGuide {
+  near: number;
+  lat: (s: number) => number;
+  heading: (s: number) => number;
+  curv: (s: number) => number;
+}
+
+/** Options for `techRocks`. */
+export interface TechRockOpts {
+  /** Speed to enter at (m/s, default 5): the clean line's weave is drawn for it. */
+  v?: number;
+  /** Proud height of the big rocks on the straight line, [min, max] metres (default [0.16, 0.28]). */
+  size?: [number, number];
+  /** How rocky: 1 (default) about one rock per metre besides the big ones; 0.5 sparse, 2 a boulder field. */
+  density?: number;
+  /** Where the clean line runs: weaving from side to side between the big rocks (default), or down one side. */
+  clean?: LaneSide | 'weave';
+  /** Vary the layout without moving the piece. */
+  seed?: number;
+  /**
+   * Lay exactly these rocks instead of the generated layout: local distance `d` and lateral offset `lat`
+   * of the centre, proud height `h`; footprint radius `r` (default from h), `square` 0..1 (default 0.8).
+   */
+  place?: { d: number; lat: number; h: number; r?: number; square?: number; yaw?: number }[];
+}
+
+/** Options for `techRoots`. */
+export interface TechRootOpts {
+  /** Speed to enter at (m/s, default 5). */
+  v?: number;
+  /** The side the trees stand on (default 'left'): their roots are thickest there and run along the trail; the clean line is on the other side. */
+  from?: LaneSide;
+  /** Proud height of the roots at their thickest, [min, max] metres (default [0.07, 0.11]). */
+  thick?: [number, number];
+  /** Roots per metre (default 0.75). */
+  density?: number;
+  /** A few small stones among the roots (stones per metre, default 0). */
+  stones?: number;
+  seed?: number;
+  /**
+   * Lay exactly these roots instead of the generated ones: a straight root through local distance `d`
+   * and lateral offset `lat` at its middle, `angle` degrees to the trail (90 = straight across), `len`
+   * metres long, standing `thick` metres proud in the middle and buried at both ends.
+   */
+  place?: { d: number; lat: number; angle: number; len: number; thick: number }[];
 }
 
 /** A corner of the built trail: found from the centreline, so every trail has them. */
@@ -235,6 +331,8 @@ export type LaneBuilder = Pick<
   | 'rockGarden'
   | 'rootLattice'
   | 'offCamber'
+  | 'techRocks'
+  | 'techRoots'
 >;
 
 /** Options shared by the speed-designed jumps: the design (`JumpOpts`) plus the usual segment options. */
@@ -289,6 +387,9 @@ interface RawSeg {
   cornerV?: number;
   cornerKind?: TrailCorner['kind'];
   cornerFit?: string;
+  bench: number | false;
+  bumps: number;
+  rut: number;
 }
 
 export interface SegOpts {
@@ -298,6 +399,22 @@ export interface SegOpts {
   berm?: number | 'auto';
   sideSlope?: number;
   surface?: SurfaceType;
+  /**
+   * Bench the trail tightly into the hillside: the number is the level verge (metres) left beside the
+   * tread, beyond which a cut bank rises on the uphill side and the ground falls away on the downhill
+   * side. For narrow singletrack (`width` 1.4-2.6): `t.seg(30, { width: 1.6, bench: 0.3 })`. Persists
+   * like `width` until changed; `false` goes back to the classic wide cut (a level band of half-width
+   * + 1.2 m). Off by default, so older trails are unchanged.
+   */
+  bench?: number | false;
+  /**
+   * Braking bumps on the worn line through this segment: crest height in metres (0.03-0.06), about a
+   * metre apart, growing toward the end of the segment. Lay them on the run-in to a tight corner. Does
+   * not persist.
+   */
+  bumps?: number;
+  /** A rut worn into the line through this segment: depth in metres (0.03-0.08). Does not persist. */
+  rut?: number;
 }
 
 const DEG = Math.PI / 180;
@@ -359,6 +476,25 @@ function landing(h: number, landDeg: number): { len: number; f: (d: number) => n
   };
 }
 
+/**
+ * Braking bumps: 0..1 at trail distance s and lateral offset lat. Ripples about a metre apart (the
+ * spacing wanders between 0.8 and 1.25 m, as real ones do), across the worn line, fading out toward
+ * the tread edge.
+ */
+export function brakeBump(s: number, lat: number, halfW: number): number {
+  const phase = s / 0.97 + 0.22 * Math.sin(s * 0.41) + 0.07 * Math.sin(s * 1.9 + 1.3);
+  const across = 1 - smoothstep(0.35 * halfW + 0.15, halfW + 0.05, Math.abs(lat));
+  return across * (0.5 - 0.5 * Math.cos(2 * Math.PI * phase));
+}
+
+/** A rut on the worn line: 1 at the bottom of the trough, with low lips of thrown-out dirt beside it. */
+export function rutShape(s: number, lat: number): number {
+  const u = Math.abs(lat - 0.08 * Math.sin(s * 0.23));
+  if (u < 0.14) return 0.5 + 0.5 * Math.cos((Math.PI * u) / 0.14);
+  if (u < 0.32) return -0.22 * Math.sin((Math.PI * (u - 0.14)) / 0.18);
+  return 0;
+}
+
 /** 0 outside a split, rising to 1 across the opening, 1 through the core, back to 0 at the end. */
 export function splitRamp(sp: TrailSplit, s: number): number {
   if (s <= sp.s0 || s >= sp.end) return 0;
@@ -384,15 +520,19 @@ export class TrailBuilder {
   private markers: TrailMarker[] = [];
   private splits: TrailSplit[] = [];
   private cursor = 0;
-  private cur: Required<Omit<SegOpts, 'turn' | 'berm'>> & { berm: number | 'auto' };
+  private cur: Required<Omit<SegOpts, 'turn' | 'berm' | 'bumps' | 'rut'>> & { berm: number | 'auto' };
   private start: { x: number; y: number; z: number; heading: number };
   private fit: Record<string, number>;
+  /** Rocks and roots of the rough pieces, in trail coordinates until `build`. */
+  private rockSpecs: RockSpec[] = [];
+  private rootSpecs: RootSpec[] = [];
+  private roughs: RoughPiece[] = [];
 
   /** `fit`: measured rolling speeds by piece name, from src/world/trailFit.ts (see `Fit`). */
   constructor(opts: { x?: number; z?: number; y: number; heading?: number; width?: number; fit?: Record<string, number> }) {
     this.fit = opts.fit ?? {};
     this.start = { x: opts.x ?? 0, z: opts.z ?? 0, y: opts.y, heading: (opts.heading ?? 0) * DEG };
-    this.cur = { grade: -0.06, width: opts.width ?? 4.6, berm: 'auto', sideSlope: 0, surface: 'dirt' };
+    this.cur = { grade: -0.06, width: opts.width ?? 4.6, berm: 'auto', sideSlope: 0, surface: 'dirt', bench: false };
   }
 
   /** Distance along the trail where the next segment will start. */
@@ -411,6 +551,7 @@ export class TrailBuilder {
     if (o.width !== undefined) this.cur.width = o.width;
     if (o.sideSlope !== undefined) this.cur.sideSlope = o.sideSlope;
     if (o.surface !== undefined) this.cur.surface = o.surface;
+    if (o.bench !== undefined) this.cur.bench = o.bench;
     this.segs.push({
       len,
       turn: (o.turn ?? 0) * DEG,
@@ -419,6 +560,9 @@ export class TrailBuilder {
       berm: o.berm ?? 'auto',
       sideSlope: this.cur.sideSlope,
       surface: this.cur.surface,
+      bench: this.cur.bench,
+      bumps: Math.max(0, o.bumps ?? 0),
+      rut: Math.max(0, o.rut ?? 0),
     });
     this.cursor += len;
     return this;
@@ -703,7 +847,7 @@ export class TrailBuilder {
     const turn = o.turn ?? 0;
     const from = turn !== 0 ? clamp(o.turnFrom ?? 0, 0, f.len - 1) : 0;
     // The ground under the piece is one even slope from its start to its end.
-    const base: SegOpts = { width: o.width, sideSlope: o.sideSlope, surface: o.surface, grade: fall / f.len };
+    const base: SegOpts = { width: o.width, sideSlope: o.sideSlope, surface: o.surface, bench: o.bench, grade: fall / f.len };
     if (from > 0) this.seg(from, { ...base, turn: 0, berm: 0 });
     this.seg(f.len - from, { ...base, turn, berm: o.berm ?? 0 });
     // Back to the grade of the trail, not the average grade of the piece.
@@ -745,7 +889,7 @@ export class TrailBuilder {
       },
       geom.fall,
       geom.gradeOut,
-      { turn: o.turn, turnFrom: geom.lipAt, berm: o.berm, width: o.width, sideSlope: o.sideSlope, surface: o.surface }
+      { turn: o.turn, turnFrom: geom.lipAt, berm: o.berm, width: o.width, sideSlope: o.sideSlope, surface: o.surface, bench: o.bench }
     );
   }
 
@@ -854,7 +998,7 @@ export class TrailBuilder {
       },
       g.fall,
       gOut,
-      { turn: o.turn, width: o.width, sideSlope: o.sideSlope, surface: o.surface, berm: o.berm }
+      { turn: o.turn, width: o.width, sideSlope: o.sideSlope, surface: o.surface, berm: o.berm, bench: o.bench }
     );
   }
 
@@ -958,6 +1102,211 @@ export class TrailBuilder {
     );
   }
 
+  // -------------------------------------------------------------------------------------------
+  // Technical singletrack: solid rocks and roots on the tread (src/world/TrailDetail.ts). Every rough
+  // piece has a clean line (`Trail.cleanLineAt`) and a straighter rough one, so line choice matters.
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * Solid rocks on the tread, 4-35 cm proud, with two lines through them: a clean line that wanders
+   * round the big rocks (only pebbles on it) and a straight line down the middle that runs into them.
+   * Hit a big square rock straight with the front wheel loaded and it bites: it costs a lot of speed,
+   * and on Expert it can stop the front wheel dead; with the front light (a manual, a hop) it rolls
+   * over. `t.techRocks(22, { v: 5, size: [0.18, 0.3], width: 2 })`.
+   */
+  public techRocks(len: number, o: SegOpts & Fit & TechRockOpts = {}): this {
+    const hw = (o.width ?? this.cur.width) / 2;
+    const v = this.speedFor(o, o.v ?? 5);
+    const s0 = this.cursor;
+    const rng = makeRng(Math.round(s0 * 1009 + (o.seed ?? 0) * 7919 + 17));
+    const [hMin, hMax] = o.size ?? [0.16, 0.28];
+    const density = o.density ?? 1;
+    // The clean line weaves on a wavelength that asks about a third of a g of side grip at `v`.
+    const lam = Math.max(9, 2.5 * v);
+    const k = (2 * Math.PI) / lam;
+    const amp = clamp(hw - 0.25, 0.28, 0.75);
+    const phase = rng() * Math.PI * 2;
+    const sideMode = o.clean === 'left' || o.clean === 'right';
+    const sideSign = o.clean === 'left' ? -1 : 1;
+    const clean = sideMode
+      ? (d: number): number => sideSign * (amp - 0.08) + 0.12 * Math.sin(k * d + phase)
+      : (d: number): number => amp * Math.sin(k * d + phase);
+    // A tyre on the clean line (give or take a rider's wobble) clears every rock bigger than a pebble.
+    const CLEAR = 0.3;
+    const rocks: RockSpec[] = [];
+    const lineGap = (d: number, lat: number): number => {
+      let m = Infinity;
+      for (let t = d - 1.2; t <= d + 1.2; t += 0.1) m = Math.min(m, Math.hypot(t - d, clean(clamp(t, 0, len)) - lat));
+      return m;
+    };
+    const free = (d: number, lat: number, r: number): boolean => rocks.every((q) => Math.hypot(q.s - s0 - d, q.lat - lat) >= 0.72 * (q.r + r));
+    const add = (d: number, lat: number, h: number, r: number, square: number): void => {
+      rocks.push({ s: s0 + d, lat, h, r, yaw: rng() * Math.PI * 2, square, seed: Math.floor(rng() * 1e9) });
+    };
+    // Big rocks on the straight line, where the clean line has swung away from it.
+    const bigAt: number[] = [];
+    if (sideMode) {
+      for (let d = 1.2 + rng() * 1.5; d < len - 1; d += lam * (0.32 + 0.22 * rng())) bigAt.push(d);
+    } else {
+      for (let n = -1; n < len / (lam / 2) + 1; n++) {
+        const d = (Math.PI / 2 + n * Math.PI - phase) / k;
+        if (d > 1 && d < len - 1) bigAt.push(d);
+      }
+    }
+    for (const d0 of bigAt) {
+      const tries = 1 + Math.round(density * (1 + rng()));
+      for (let i = 0; i <= tries; i++) {
+        const d = d0 + (rng() - 0.5) * 1.4;
+        if (d < 0.8 || d > len - 0.8) continue;
+        const away = Math.sign(clean(d)) || sideSign;
+        const lat = -away * (0.02 + 0.14 * rng()) + (i > 0 ? -away * 0.18 * rng() : 0);
+        const h = hMin + (hMax - hMin) * rng();
+        const r = Math.min(0.08 + h * (0.85 + 0.45 * rng()), lineGap(d, lat) - CLEAR);
+        if (r < 0.14 || !free(d, lat, r)) continue;
+        add(d, lat, h, r, 0.45 + 0.55 * rng());
+        // Smaller blocks broken off it lie round its foot.
+        for (let k = 0; k < 3; k++) {
+          const a = rng() * Math.PI * 2;
+          const dd = d + Math.cos(a) * (r + 0.15 + 0.25 * rng());
+          const dl = lat + Math.sin(a) * (r + 0.15 + 0.25 * rng());
+          const sh = 0.06 + 0.08 * rng();
+          const sr = 0.07 + sh * 1.2;
+          if (dd < 0.4 || dd > len - 0.4 || Math.abs(dl) > hw - 0.05 || lineGap(dd, dl) < sr + CLEAR || !free(dd, dl, sr)) continue;
+          add(dd, dl, sh, sr, 0.3 + 0.5 * rng());
+        }
+      }
+    }
+    // Medium rocks anywhere off the clean line; pebbles anywhere at all (they chatter).
+    const scatter = (count: number, hLo: number, hHi: number, clear: number): void => {
+      for (let i = 0; i < count; i++) {
+        const d = 0.5 + rng() * (len - 1);
+        const lat = (rng() * 2 - 1) * (hw - 0.08);
+        const h = hLo + (hHi - hLo) * rng();
+        const r = 0.07 + h * (0.9 + 0.6 * rng());
+        if (clear > 0 && lineGap(d, lat) < r + clear) continue;
+        if (!free(d, lat, r)) continue;
+        add(d, lat, h, r, 0.2 + 0.6 * rng());
+      }
+    };
+    if (o.place) {
+      rocks.length = 0;
+      for (const q of o.place) rocks.push({ s: s0 + q.d, lat: q.lat, h: q.h, r: q.r ?? 0.08 + q.h * 1.05, yaw: q.yaw ?? 0, square: q.square ?? 0.8, seed: Math.floor(rng() * 1e9) });
+    } else {
+      scatter(Math.round(len * 1.3 * density), 0.07, Math.max(0.09, hMin * 0.85), CLEAR);
+      scatter(Math.round(len * 1.1 * density), 0.035, 0.06, 0);
+      // Bedrock showing through the tread: wide, low, flat-topped slabs, ridden over anywhere.
+      for (let i = 0; i < Math.round(len * 0.4 * density); i++) {
+        const d = 0.6 + rng() * (len - 1.2);
+        const lat = (rng() * 2 - 1) * (hw - 0.15);
+        const r = 0.24 + 0.24 * rng();
+        if (!free(d, lat, r * 0.8)) continue;
+        add(d, lat, 0.035 + 0.035 * rng(), r, 0.95);
+      }
+    }
+    this.rockSpecs.push(...rocks);
+    this.roughs.push({ kind: 'rocks', s0, len, clean, straight: 0, feature: this.feats.length });
+    return this.addFeature(
+      {
+        kind: 'rocks',
+        style: 'rockline',
+        len,
+        height: () => 0,
+        breaks: [],
+        peak: hMax,
+        label: 'Rocks',
+        designSpeed: v,
+        speedWindow: [Math.max(2, v - 2.5), v + 1.5],
+        fitKey: o.fit,
+        rough: this.roughs.length - 1,
+      },
+      o
+    );
+  }
+
+  /**
+   * Roots across the tread, 4-12 cm proud, from trees standing on the `from` side. Near the trees they
+   * are thick and run along the trail at a shallow angle (a tyre crossing them gets pushed along them,
+   * far worse when wet); toward the other side they thin out and cross square. The clean line runs
+   * down that side. `t.techRoots(18, { v: 5, from: 'left', width: 1.8 })`.
+   */
+  public techRoots(len: number, o: SegOpts & Fit & TechRootOpts = {}): this {
+    const hw = (o.width ?? this.cur.width) / 2;
+    const v = this.speedFor(o, o.v ?? 5);
+    const s0 = this.cursor;
+    const rng = makeRng(Math.round(s0 * 1013 + (o.seed ?? 0) * 7907 + 29));
+    const side = o.from === 'right' ? 1 : -1;
+    const [tMin, tMax] = o.thick ?? [0.07, 0.11];
+    const lam = Math.max(9, 2.5 * v);
+    const k = (2 * Math.PI) / lam;
+    const phase = rng() * Math.PI * 2;
+    const lineLat = -side * clamp(hw * 0.55, 0.28, Math.max(0.28, hw - 0.3));
+    const clean = (d: number): number => lineLat + 0.1 * Math.sin(k * d + phase);
+    for (const q of o.place ?? []) {
+      // A straight root, proudest in the middle and running into the ground at both ends.
+      const N = 7;
+      const pts: RootSpec['pts'] = [];
+      const a = q.angle * DEG;
+      for (let i = 0; i < N; i++) {
+        const f = i / (N - 1) - 0.5;
+        const proud = i === 0 || i === N - 1 ? -0.02 : q.thick * (1 - 1.6 * f * f);
+        pts.push({ s: s0 + q.d + f * q.len * Math.cos(a), lat: q.lat + f * q.len * Math.sin(a), r: 0.6 * Math.max(0.03, q.thick) + 0.02, proud });
+      }
+      this.rootSpecs.push({ pts });
+    }
+    const count = o.place ? 0 : Math.max(2, Math.round(len * (o.density ?? 0.75)));
+    for (let i = 0; i < count; i++) {
+      const d0 = ((i + 0.5 + (rng() - 0.5) * 0.6) * len) / count;
+      const along = rng() < 0.5 ? 1 : -1;
+      const thick = tMin + (tMax - tMin) * rng();
+      const latA = side * (hw + 0.35 + 0.45 * rng());
+      const latB = -side * hw * (0.55 + 0.75 * rng());
+      const a1 = (22 + 14 * rng()) * DEG;
+      const a2 = (50 + 20 * rng()) * DEG;
+      const N = 6;
+      const pts: RootSpec['pts'] = [];
+      let d = d0;
+      let prevLat = latA;
+      for (let q = 0; q < N; q++) {
+        const f = q / (N - 1);
+        const lat = lerp(latA, latB, f) + (q > 0 && q < N - 1 ? (rng() - 0.5) * 0.12 : 0);
+        if (q > 0) d += (along * Math.abs(lat - prevLat)) / Math.tan(lerp(a1, a2, f));
+        prevLat = lat;
+        // Buried in the bank at the tree's end, proudest at the near edge of the tread, thinning to nothing.
+        const proud = q === 0 ? -0.03 : q === N - 1 ? -0.01 : thick * (1 - 0.45 * ((q - 1) / (N - 3)));
+        const r = 0.6 * Math.max(0.03, q === 0 ? thick : proud) + 0.02;
+        pts.push({ s: s0 + d, lat, r, proud });
+      }
+      this.rootSpecs.push({ pts });
+    }
+    // A few loose stones among the roots, off the clean line.
+    const stones = Math.round(len * (o.stones ?? 0));
+    for (let i = 0; i < stones; i++) {
+      const d = 0.5 + rng() * (len - 1);
+      const lat = (rng() * 2 - 1) * (hw - 0.1);
+      const h = 0.04 + 0.06 * rng();
+      const r = 0.08 + h * 1.2;
+      if (Math.abs(clean(d) - lat) < r + 0.3) continue;
+      this.rockSpecs.push({ s: s0 + d, lat, h, r, yaw: rng() * Math.PI * 2, square: 0.3 * rng(), seed: Math.floor(rng() * 1e9) });
+    }
+    this.roughs.push({ kind: 'roots', s0, len, clean, straight: 0, feature: this.feats.length });
+    return this.addFeature(
+      {
+        kind: 'roots',
+        style: 'rootline',
+        len,
+        height: () => 0,
+        breaks: [],
+        peak: tMax,
+        label: 'Roots',
+        designSpeed: v,
+        speedWindow: [Math.max(2, v - 2.5), v + 1.5],
+        fitKey: o.fit,
+        rough: this.roughs.length - 1,
+      },
+      o
+    );
+  }
+
   private corner(kind: TrailCorner['kind'], turnDeg: number, radius: number, wall: number, v: number | undefined, o: SegOpts & Fit): this {
     this.seg(Math.abs(turnDeg) * DEG * radius, { ...o, turn: turnDeg, berm: Math.sign(turnDeg) * wall });
     const sg = this.segs[this.segs.length - 1];
@@ -1014,7 +1363,13 @@ export class TrailBuilder {
     const coreStart = s0 + entry;
     let jumpy = false;
     for (const { side, b } of lanes) {
+      // Rough pieces in a lane: their rocks, roots and lines move with the lane.
+      const roughBase = this.roughs.length;
+      for (const rp of b.roughs) this.roughs.push({ ...rp, s0: coreStart + rp.s0, lane: side, split: index });
+      for (const r of b.rockSpecs) this.rockSpecs.push({ ...r, s: coreStart + r.s, lat: r.lat + side * c });
+      for (const r of b.rootSpecs) this.rootSpecs.push({ pts: r.pts.map((p) => ({ ...p, s: coreStart + p.s, lat: p.lat + side * c })) });
       for (const f of b.feats) {
+        if (f.rough !== undefined) this.roughs[roughBase + f.rough].feature = this.feats.length;
         if (f.kind === 'table' || f.kind === 'double') jumpy = true;
         let inner = f.height;
         if (f.kind === 'log') {
@@ -1029,6 +1384,7 @@ export class TrailBuilder {
           lane: side,
           split: index,
           lat: side * c,
+          ...(f.rough !== undefined ? { rough: roughBase + f.rough } : {}),
           mask: f.profile ? (lat) => (side * lat < ih - 0.5 ? 0 : smoothstep(ih - 0.5, ih + 0.35, side * lat)) : undefined,
           height: (d, lat, x, z) => {
             const u = side * lat;
@@ -1132,6 +1488,13 @@ export class TrailBuilder {
     const bermAuto = new Uint8Array(n + 1);
     const side = new Float32Array(n + 1);
     const surf: SurfaceType[] = [];
+    const benchW = new Float32Array(n + 1);
+    const verge = new Float32Array(n + 1);
+    const bumps = new Float32Array(n + 1);
+    const rut = new Float32Array(n + 1);
+    let anyBench = false;
+    let anyBumps = false;
+    let anyRut = false;
 
     let si = 0;
     let segStart = 0;
@@ -1152,6 +1515,19 @@ export class TrailBuilder {
         bermReq[i] = sg.berm;
       }
       surf.push(sg.surface);
+      // Tight bench: a classic cut counts as a 1.2 m verge, so the two blend where they meet.
+      benchW[i] = sg.bench === false ? 0 : 1;
+      verge[i] = sg.bench === false ? 1.2 : Math.max(0.05, sg.bench);
+      if (sg.bench !== false) anyBench = true;
+      // Braking bumps grow toward the corner at the end of the segment.
+      if (sg.bumps > 0) {
+        bumps[i] = sg.bumps * smoothstep(0, 0.55, (s - segStart) / sg.len);
+        anyBumps = true;
+      }
+      if (sg.rut > 0) {
+        rut[i] = sg.rut;
+        anyRut = true;
+      }
     }
 
     const smooth = (src: Float32Array, radius: number): Float32Array => {
@@ -1174,6 +1550,10 @@ export class TrailBuilder {
     const gradeS = smooth(grade, 5);
     const widthS = smooth(width, 6);
     const sideS = smooth(side, 12);
+    const benchS = anyBench ? smooth(benchW, 4) : benchW;
+    const vergeS = anyBench ? smooth(verge, 4) : verge;
+    const bumpsS = anyBumps ? smooth(bumps, 2) : bumps;
+    const rutS = anyRut ? smooth(rut, 3) : rut;
 
     // Auto berms: tighter radius -> taller wall on the outside of the turn.
     const bermRaw = new Float32Array(n + 1);
@@ -1212,6 +1592,10 @@ export class TrailBuilder {
         sideSlope: sideS[i],
         surface: surf[i],
         feats: [],
+        bench: benchS[i],
+        verge: vergeS[i],
+        bumps: bumpsS[i],
+        rut: rutS[i],
       });
       // Midpoint integration keeps arcs accurate.
       const hMid = heading + curvS[i] * ds * 0.5;
@@ -1270,7 +1654,42 @@ export class TrailBuilder {
       at += sg.len;
     }
 
-    return new Trail(pts, this.feats, this.markers, ds, this.splits, findCorners(pts, ds, designed));
+    const trail = new Trail(pts, this.feats, this.markers, ds, this.splits, findCorners(pts, ds, designed));
+    if (this.rockSpecs.length || this.rootSpecs.length) {
+      // Rocks and roots, from trail coordinates to the world, indexed for the physics and the meshes.
+      const rocks = this.rockSpecs.map((r) => {
+        const p = trail.poseAt(r.s, r.lat);
+        return makeRock(r, p.x, p.z, -p.yaw + r.yaw);
+      });
+      const roots: DetailRootSeg[] = [];
+      this.rootSpecs.forEach((r, root) => {
+        for (let q = 0; q + 1 < r.pts.length; q++) {
+          const a = r.pts[q];
+          const b = r.pts[q + 1];
+          const pa = trail.poseAt(a.s, a.lat);
+          const pb = trail.poseAt(b.s, b.lat);
+          const rad = Math.max(a.r, b.r);
+          roots.push({
+            kind: 'root',
+            root,
+            ax: pa.x,
+            az: pa.z,
+            bx: pb.x,
+            bz: pb.z,
+            ra: a.r,
+            rb: b.r,
+            ca: a.proud - a.r,
+            cb: b.proud - b.r,
+            cx: (pa.x + pb.x) / 2,
+            cz: (pa.z + pb.z) / 2,
+            bound: Math.hypot(pb.x - pa.x, pb.z - pa.z) / 2 + rad,
+          });
+        }
+      });
+      trail.detail = new TrailDetail(rocks, roots);
+    }
+    trail.roughs = this.roughs;
+    return trail;
   }
 }
 
@@ -1337,6 +1756,14 @@ export class Trail {
   private buckets = new Map<number, number[]>();
   /** Per sample: index of the split whose corridor covers it, or -1. */
   private splitIdx: Int16Array;
+  /** Solid rocks and roots on the tread (`techRocks`, `techRoots`); null on a trail without them. */
+  public detail: TrailDetail | null = null;
+  /** The rough pieces and the lines through them, in trail order. */
+  public roughs: RoughPiece[] = [];
+  /** True when any of the trail is cut as a tight bench (SegOpts.bench). */
+  public readonly hasBench: boolean;
+  /** True when the trail has braking bumps anywhere (SegOpts.bumps). */
+  public readonly hasBumps: boolean;
 
   constructor(
     public readonly pts: TrailPoint[],
@@ -1348,6 +1775,8 @@ export class Trail {
     public readonly corners: TrailCorner[] = []
   ) {
     this.length = pts[pts.length - 1].s;
+    this.hasBench = pts.some((p) => p.bench > 0);
+    this.hasBumps = pts.some((p) => p.bumps > 0);
     this.splitIdx = new Int16Array(pts.length).fill(-1);
     for (const sp of splits) {
       for (let i = 0; i < pts.length; i++) if (pts[i].s >= sp.s0 - ds && pts[i].s <= sp.end) this.splitIdx[i] = sp.index;
@@ -1443,6 +1872,11 @@ export class Trail {
       const u = clamp(((loc.lat * Math.sign(berm)) / halfW + 0.35) / 1.35, 0, 1.12);
       h += Math.abs(berm) * u * u;
     }
+    // Wear: braking bumps across the worn line, a rut in it.
+    const bump = a.bumps + (b.bumps - a.bumps) * loc.t;
+    if (bump > 1e-4) h += bump * brakeBump(loc.s, loc.lat, lerp(a.halfW, b.halfW, loc.t));
+    const rut = a.rut + (b.rut - a.rut) * loc.t;
+    if (rut > 1e-4) h -= rut * rutShape(loc.s, loc.lat);
     const feats = a.feats;
     for (let k = 0; k < feats.length; k++) {
       const f = this.feats[feats[k]];
@@ -1455,7 +1889,8 @@ export class Trail {
     return h;
   }
 
-  public surfaceAt(loc: TrailLocation): SurfaceType {
+  /** Surface of the tread. With the world position, a point on one of the trail's rocks is rock. */
+  public surfaceAt(loc: TrailLocation, x?: number, z?: number): SurfaceType {
     const a = this.pts[loc.i];
     const si = this.splitIdx[loc.i];
     const sp = si >= 0 ? this.splits[si] : null;
@@ -1464,6 +1899,7 @@ export class Trail {
       ih = (splitRamp(sp, loc.s) * sp.island) / 2;
       if (ih > 0.45 && Math.abs(loc.lat) < ih - 0.2) return 'grass';
     }
+    if (this.detail && x !== undefined && z !== undefined && this.detail.kindAt(x, z) === 'rock') return 'rock';
     for (let k = 0; k < a.feats.length; k++) {
       const f = this.feats[a.feats[k]];
       if (!f.surface) continue;
@@ -1533,6 +1969,74 @@ export class Trail {
     // Only the outside lane needs it: cutting the inside lane's bend runs onto the verge, not the island.
     if (lat * curv <= 0) return lat;
     return lat + clamp(curv * look * look * LANE_AIM_K, -1.5, 1.5) * splitRamp(sp, sAhead);
+  }
+
+  // ---- technical singletrack -------------------------------------------------------------------
+
+  /**
+   * The clean line through a rough piece (`techRocks`, `techRoots`): lateral offset (m, + = rider's
+   * right) from the lane centre at s, or null where no rough piece is near. It eases in over the 8 m
+   * before the piece, so a rider is lined up for the first rock, and back out over 4 m after it.
+   * Pieces inside a split lane count only for a rider in that lane (`lane`, as for `laneLat`).
+   * The straight rough line is the piece's `straight` (the middle of the tread).
+   */
+  public cleanLineAt(s: number, lane: LanePref = 'safe'): number | null {
+    const LEAD = 8;
+    const TAIL = 4;
+    for (const p of this.roughs) {
+      if (s < p.s0 - LEAD || s > p.s0 + p.len + TAIL) continue;
+      if (!this.inLane(p, lane)) continue;
+      let lat = p.clean(clamp(s - p.s0, 0, p.len));
+      if (s < p.s0) lat *= smoothstep(p.s0 - LEAD, p.s0 - 1.5, s);
+      else if (s > p.s0 + p.len) lat *= 1 - smoothstep(p.s0 + p.len, p.s0 + p.len + TAIL, s);
+      return lat;
+    }
+    return null;
+  }
+
+  /**
+   * For autopilots threading the clean line (tools/sim/rider.ts, src/engine/Autopilot.ts): null with
+   * no rough piece within 8 m of s; otherwise how close it is (`near`, 0..1, easing in over those 8 m)
+   * and the line's lateral offset, heading (radians, + = left) and curvature (1/m, + = left) at any s.
+   * A wiggly line needs a closer look-ahead and its own bends fed forward.
+   */
+  public lineGuide(s: number, lane: LanePref = 'safe'): LineGuide | null {
+    let gap = Infinity;
+    for (const p of this.roughs) gap = Math.min(gap, Math.max(0, p.s0 - 8 - s, s - (p.s0 + p.len + 4)));
+    if (!(gap < 8)) return null;
+    const lat = (q: number): number => this.cleanLineAt(q, lane) ?? 0;
+    // Moving right as the line runs on is turning right (negative yaw).
+    const heading = (q: number): number => -Math.atan(lat(q + 0.5) - lat(q - 0.5));
+    return { near: 1 - smoothstep(0, 8, gap), lat, heading, curv: (q) => (heading(q + 0.75) - heading(q - 0.75)) / 1.5 };
+  }
+
+  /** Does a lane feature (or rough piece) lie in the lane a rider with this preference takes? Main-line ones always do. */
+  public inLane(f: { lane?: -1 | 1; split?: number }, lane: LanePref): boolean {
+    if (f.lane === undefined) return true;
+    const sp = this.splits[f.split ?? 0];
+    if (!sp) return true;
+    const want = lane === 'hard' ? sp.hard : lane === 'safe' ? (sp.hard === 'left' ? 'right' : 'left') : lane;
+    return (want === 'left' ? -1 : 1) === f.lane;
+  }
+
+  /** Crest height of the braking bumps at s (0 where there are none). */
+  public bumpsAt(s: number): number {
+    const f = clamp(s / this.ds, 0, this.pts.length - 1.0001);
+    const i = Math.floor(f);
+    return lerp(this.pts[i].bumps, this.pts[i + 1].bumps, f - i);
+  }
+
+  /** The rough piece covering s (from its start to its end), if any. */
+  public roughAt(s: number): RoughPiece | null {
+    for (const p of this.roughs) if (s >= p.s0 && s <= p.s0 + p.len) return p;
+    return null;
+  }
+
+  /** How far the ground at a location is cut as a tight bench (0..1), and the verge left beside the tread there. */
+  public benchAt(loc: TrailLocation): { bench: number; verge: number } {
+    const a = this.pts[loc.i];
+    const b = this.pts[loc.i + 1];
+    return { bench: lerp(a.bench, b.bench, loc.t), verge: lerp(a.verge, b.verge, loc.t) };
   }
 
   /**

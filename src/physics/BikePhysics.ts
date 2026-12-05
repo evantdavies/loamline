@@ -1,6 +1,7 @@
 import { BikePhysicsState, BikeSpec, InputState } from '../types';
 import type { TrailFeature } from '../world/Trail';
-import { WorldData } from '../world/ZoneStructures';
+import type { Envelope, TrailDetail } from '../world/TrailDetail';
+import { SURFACE_PROPS, WorldData } from '../world/ZoneStructures';
 import { AIR_WIND_ALONG, AIR_WIND_K, GROUND_WIND_K } from '../world/Conditions';
 import { Difficulty, RIDE_TUNING, RideTuning } from './Difficulty';
 import * as Style from '../bike/whipStyle';
@@ -22,6 +23,8 @@ export interface PhysicsCallbacks {
   onStoppieComplete: (timeSec: number) => void;
   onCrash: (reason: string) => void;
   onBump?: (severity: number) => void;
+  /** A wheel met a rock or root edge: how tall it was (m) and the speed it cost the bike (m/s). */
+  onEdge?: (e: { wheel: 'front' | 'rear'; kind: 'rock' | 'root'; height: number; loss: number }) => void;
 }
 
 export const GRAVITY = 9.81;
@@ -87,6 +90,20 @@ const PUMP_GAIN = 1.1; // share of the extra slope a pump turns into drive
 const PUMP_FACE = 0.6; // and what pushing into a face costs
 const PUMP_MAX_SLOPE = 0.22; // a steeper backside than this pumps no harder
 const PUMP_TREND = 11; // metres over which the trail's running slope is averaged
+// ---- rocks and roots on the tread ---------------------------------------------------------------
+// A tyre meets a rock along its own arc (TrailDetail.envelope). Meeting an edge of height H square on,
+// a wheel of radius R keeps about cos(phi) of its speed, cos(phi) = (R - H) / R: the rest goes into the
+// edge. Suspension and the rider's arms and legs soak up part of the edge; what is left costs the bike
+// the wheel's share of its weight times that loss, and a big enough loss at the front stops the wheel
+// dead. A rock's flank pushes the wheel sideways; a root met at a shallow angle turns it along the root.
+const EDGE_SOAK = 0.03; // metres of any edge the tyre and the rider's arms swallow
+const EDGE_BITE = 0.85; // share of the front wheel's lost speed the bike loses
+const EDGE_REAR = 0.6; // the rear: the rider's legs take more of it
+const EDGE_KNOCK = 1.5; // how hard an off-centre hit throws the wheel aside, against the speed it loses
+const FLANK_PUSH = 1.0; // sideways push of a flank, as a share of the wheel's load
+const WET_ROOT = 3.5; // a wet root pushes harder: 1 + this times the grip lost to the wet
+const BUMP_SKIP = 0.3; // share of the tyres' grip lost to 5 cm braking bumps
+const ROOT_GLANCE = 50 * (Math.PI / 180); // roots met at a shallower angle than this turn the wheel along them
 
 // ---- jumps built for a speed -------------------------------------------------------------------
 // A trail piece may say what it was built for: `designSpeed` (m/s at the lip, the middle of the
@@ -290,6 +307,15 @@ export class BikePhysics {
   private noHandTime = 0;
   private noHandAwarded = false;
   private flipCommitted = false;
+  // Rocks and roots: the envelope each tyre rolls on, and whether it is climbing an edge right now.
+  private prevEnvF = 0;
+  private prevEnvR = 0;
+  private climbF = false;
+  private climbR = false;
+  private frontLight = 9; // seconds since the front wheel last carried the bike (a manual, a hop)
+  private envF: Envelope = { h: 0, at: 0, contact: 0, kind: null };
+  private envR: Envelope = { h: 0, at: 0, contact: 0, kind: null };
+  private envT: Envelope = { h: 0, at: 0, contact: 0, kind: null };
 
   constructor(spec: BikeSpec, callbacks: PhysicsCallbacks) {
     this.spec = spec;
@@ -418,6 +444,11 @@ export class BikePhysics {
     this.travel = 0;
     this.lipSlope = 0;
     this.lipSlopeTimer = 0;
+    this.prevEnvF = 0;
+    this.prevEnvR = 0;
+    this.climbF = false;
+    this.climbR = false;
+    this.frontLight = 9;
   }
 
   // ===========================================================================================
@@ -553,7 +584,9 @@ export class BikePhysics {
     // does not soak up reaches the rider. It drags, it makes the tyres skip, it knocks the bike about.
     const harsh = harshnessOf(spec);
     const rough = Math.max(0, this.rough - ROUGH_FLOOR) * harsh;
-    const skip = Math.min(0.4, rough * ROUGH_SKIP * smooth(2, 10, absV));
+    // Braking bumps: the tyres skip from crest to crest and only bite between them, at any speed.
+    const bumps = world.trail && world.trail.hasBumps && gC.trailS >= 0 ? world.trail.bumpsAt(gC.trailS) : 0;
+    const skip = Math.min(0.4, rough * ROUGH_SKIP * smooth(2, 10, absV) + (bumps > 0 ? (bumps / 0.05) * BUMP_SKIP * smooth(0.8, 3, absV) : 0));
     // Friction coefficient of these tyres on this ground.
     const mu = gC.grip * tyreMu(spec) * tune.gripScale * (1 - skip) * (off > 0 ? 1 - (1 - tune.roughGrip) * Math.min(1, off / 2) : 1);
 
@@ -619,6 +652,23 @@ export class BikePhysics {
         const d = Math.max(1, c.s0 - gC.trailS);
         const pred2 = v * v + 2 * GRAVITY * Math.max(0, s.y - c.y) - 2 * d * (rollDecel + kAir * v * v);
         if (pred2 > hold * hold) aidBrake = Math.max(aidBrake, Math.min(tune.cornerTrim, ((pred2 - hold * hold) / (2 * d)) * 1.3));
+      }
+      // Rocks and roots: into them no faster than they were built for, and no faster than the top of
+      // their window through them (the clean line is only clean at that speed).
+      const trail = world.trail;
+      if (trail && trail.roughs && trail.roughs.length) {
+        for (const rp of trail.roughs) {
+          const f = trail.feats[rp.feature];
+          if (f.designSpeed === undefined || rp.s0 + rp.len < gC.trailS || rp.s0 > gC.trailS + tune.cornerTrimReach) continue;
+          // (A piece in one lane of a split only for a rider heading down that side.)
+          if (rp.lane !== undefined && rp.lane * gC.trailLat < 0) continue;
+          const inside = rp.s0 <= gC.trailS;
+          const hold = inside ? (f.speedWindow?.[1] ?? f.designSpeed) : f.designSpeed + 0.5;
+          const d = Math.max(1, rp.s0 - gC.trailS);
+          const pred2 = inside ? v * v : v * v + 2 * GRAVITY * Math.max(0, s.y - trail.poseAt(rp.s0).y) - 2 * d * (rollDecel + kAir * v * v);
+          if (pred2 > hold * hold) aidBrake = Math.max(aidBrake, Math.min(tune.cornerTrim, inside ? (v - hold) * 2.5 : ((pred2 - hold * hold) / (2 * d)) * 1.3));
+          break;
+        }
       }
     }
 
@@ -789,8 +839,26 @@ export class BikePhysics {
 
     const gF = world.sampleGround(s.x + fwdX * halfWB, s.z + fwdZ * halfWB, probeY);
     const gR = world.sampleGround(s.x - fwdX * halfWB, s.z - fwdZ * halfWB, probeY);
-    const hF = gF.height;
-    const hR = gR.height;
+    let hF = gF.height;
+    let hR = gR.height;
+    // Rocks and roots: each tyre rolls on its own circle over them (not on the point under its axle).
+    const det: TrailDetail | null = world.trail ? world.trail.detail : null;
+    let envF = 0;
+    let envR = 0;
+    if (det) {
+      const sl = Math.tan(base);
+      const R = spec.wheelRadius;
+      if (!gF.onStructure) {
+        det.envelope(s.x + fwdX * halfWB, s.z + fwdZ * halfWB, fwdX, fwdZ, sl, R, this.envF);
+        envF = this.envF.h;
+        hF += envF - this.envF.at;
+      }
+      if (!gR.onStructure) {
+        det.envelope(s.x - fwdX * halfWB, s.z - fwdZ * halfWB, fwdX, fwdZ, sl, R, this.envR);
+        envR = this.envR.h;
+        hR += envR - this.envR.at;
+      }
+    }
     const newBase = Math.atan2(hF - hR, wb);
     s.groundHeightBelow = Math.max(hF, hR);
 
@@ -805,11 +873,14 @@ export class BikePhysics {
       // not roughness).
       const dF = riseF / Math.max(0.03, dxz);
       const dR = riseR / Math.max(0.03, dxz);
+      // The ground's own part of each rise: rocks and roots are edges for the tyres (below), not drops.
+      const groundF = det ? riseF - (envF - this.prevEnvF) : riseF;
+      const groundR = det ? riseR - (envR - this.prevEnvR) : riseR;
       // Only a wheel rolling on the ground feels it: not one lifted in a manual or stoppie, not the
       // rear still above a landing face while the bike pivots on the front, and not a wheel the
       // ground has just fallen away from (a drop's edge: that is handled below, as an edge).
-      const feelF = this.mode !== 'rear' && !(riseF < -0.11 && riseF / dxz < -1.1);
-      const feelR = this.mode !== 'front' && !(riseR < -0.11 && riseR / dxz < -1.1);
+      const feelF = this.mode !== 'rear' && !(groundF < -0.11 && groundF / dxz < -1.1);
+      const feelR = this.mode !== 'front' && !(groundR < -0.11 && groundR / dxz < -1.1);
       if (feelF || feelR) {
         const follow = Math.min(1, dt * 8);
         if (feelF) this.meanF += (dF - this.meanF) * follow;
@@ -820,16 +891,17 @@ export class BikePhysics {
       }
       s.rough = clamp(Math.max(0, this.rough - ROUGH_FLOOR) * 6, 0, 1);
       if (this.mode === 'both') {
-        // Ground vanished under one wheel: hang off the other instead of pivoting into the hole.
+        // Ground vanished under one wheel (a drop's edge, the back of a big rock): hang off the other
+        // instead of pivoting into the hole.
         if (riseF < -0.11 && riseF / dxz < -1.1) this.mode = 'rear';
         else if (riseR < -0.11 && riseR / dxz < -1.1 && riseF > -0.05) this.mode = 'front';
         // Front wheel over the top of a jump's lip (onto a deck, a gap, the back of a kicker): it
         // carries on along the lip's line while the rear wheel finishes the ramp, and the bike leaves
         // when the rear does.
-        else if (this.lipSlope > 0.2 && v > 5 && riseF < -0.03 && riseF / dxz < -0.3) this.mode = 'rear';
+        else if (this.lipSlope > 0.2 && v > 5 && groundF < -0.03 && groundF / dxz < -0.3) this.mode = 'rear';
       }
       // Square-edged hits (logs, cased landings).
-      const hit = Math.max(this.mode !== 'rear' ? riseF : 0, riseR * 0.6);
+      const hit = Math.max(this.mode !== 'rear' ? groundF : 0, groundR * 0.6);
       if (hit > 0.035 && hit / dxz > 1.15 && v > 1.5) {
         this.bumpAccum += hit;
         this.bumpTimer = 0.18;
@@ -843,8 +915,14 @@ export class BikePhysics {
         }
       }
     }
+    if (det) {
+      v = this.meetDetail(dt, det, v, absV, dxz, contact, fwdX, fwdZ, rightX, rightZ, base, brakeDecel, envF, envR, gF.grip / SURFACE_PROPS[gF.surface].grip, gR.grip / SURFACE_PROPS[gR.surface].grip);
+      if (s.crashed) return;
+    }
     this.prevHF = hF;
     this.prevHR = hR;
+    this.prevEnvF = envF;
+    this.prevEnvR = envR;
     this.prevValid = true;
 
     // ---- pitch: both wheels down, or balancing on one -----------------------------------------
@@ -985,8 +1063,11 @@ export class BikePhysics {
     // ---- vertical: sprung mass riding on the wheels (one-way contact) ----------------------------
     const sp = Math.sin(s.pitch) * halfWB;
     const support = this.mode === 'both' ? (hF + hR) * 0.5 : this.mode === 'rear' ? hR + sp : hF - sp;
-    const rate = this.supportValid ? clamp((support - this.prevSupport) / dt, -60, 60) : s.vy;
-    this.prevSupport = support;
+    // The damping sees how fast the ground moves the wheels. A rock or root moves them far faster than
+    // any ramp, and a real damper blows off at those shaft speeds: it passes on the ground's motion only.
+    const onRocks = this.mode === 'both' ? (envF + envR) * 0.5 : this.mode === 'rear' ? envR : envF;
+    const rate = this.supportValid ? clamp((support - onRocks - this.prevSupport) / dt, -60, 60) : s.vy;
+    this.prevSupport = support - onRocks;
     this.supportValid = true;
     let compress = support - this.ext;
     let force = 0;
@@ -1028,7 +1109,8 @@ export class BikePhysics {
     // Only ground that is actually carrying the bike can redirect it; a face falling away cannot.
     if (compress > 0 || pinned) {
       this.travel = travelNext;
-      if (travelNext > 0.16) {
+      // (A wheel climbing a rock or a root pitches the bike up too: that is not a jump's lip.)
+      if (travelNext > 0.16 && !(det && (envF > 0.003 || envR > 0.003))) {
         this.lipSlope = Math.max(this.lipSlope, travelNext);
         this.lipSlopeTimer = 0.09;
       } else if (this.lipSlopeTimer > 0) {
@@ -1111,6 +1193,134 @@ export class BikePhysics {
     } else {
       s.mudSplashIntensity = 0;
     }
+  }
+
+  /**
+   * Rocks and roots under the tyres (src/world/TrailDetail.ts). Each wheel rolls on its envelope over
+   * them (sampled in stepGround). When a wheel starts up a new edge it is an impact: square on, it costs
+   * the bike the wheel's share of its weight times the speed the wheel drives into the edge, and at
+   * the front a big enough hit stops the wheel dead; off centre, it turns the wheel aside. On a flank
+   * (a rock's side, a root crossed at a shallow angle) the wheel is pushed sideways, harder on wet roots.
+   * Returns the speed after any hit.
+   */
+  private meetDetail(
+    dt: number,
+    det: TrailDetail,
+    v: number,
+    absV: number,
+    dxz: number,
+    contact: boolean,
+    fwdX: number,
+    fwdZ: number,
+    rightX: number,
+    rightZ: number,
+    base: number,
+    brakeDecel: number,
+    envF: number,
+    envR: number,
+    dryF: number,
+    dryR: number
+  ): number {
+    const s = this.state;
+    const spec = this.spec;
+    const tune = this.tune;
+    const halfWB = spec.wheelbase * 0.5;
+    const R = spec.wheelRadius;
+    const sl = Math.tan(base);
+    const xF = s.x + fwdX * halfWB;
+    const zF = s.z + fwdZ * halfWB;
+    const xR = s.x - fwdX * halfWB;
+    const zR = s.z - fwdZ * halfWB;
+    this.frontLight = this.mode === 'rear' ? 0 : this.frontLight + dt;
+    if (!(this.prevValid && dxz > 1e-4 && contact)) {
+      // Just put down (a landing, a skip off a rock): an edge still being climbed next step is a hit.
+      this.climbF = false;
+      this.climbR = false;
+      return v;
+    }
+    // Who carries the weight: hips back unload the front wheel; braking and a steep face load it.
+    const back = -s.weightShift;
+    let loadF = clamp(0.5 - 0.24 * back + 0.4 * clamp(brakeDecel / GRAVITY, 0, 1) + 0.25 * Math.max(0, -Math.sin(base)), 0.1, 0.9);
+    if (this.mode === 'rear') loadF = 0;
+    else if (this.mode === 'front') loadF = 1;
+    const loads = [loadF, 1 - loadF];
+    const harsh = harshnessOf(spec);
+    const slopeAcross = (x: number, z: number): number =>
+      (det.envelope(x + rightX * 0.06, z + rightZ * 0.06, fwdX, fwdZ, sl, R, this.envT).h - det.envelope(x - rightX * 0.06, z - rightZ * 0.06, fwdX, fwdZ, sl, R, this.envT).h) / 0.12;
+
+    let pushF = 0;
+    let pushR = 0;
+    for (let w = 0; w < 2; w++) {
+      const front = w === 0;
+      const x = front ? xF : xR;
+      const z = front ? zF : zR;
+      const env = front ? envF : envR;
+      const prev = front ? this.prevEnvF : this.prevEnvR;
+      const load = loads[w];
+      const kind = (front ? this.envF : this.envR).kind ?? 'rock';
+      const climb = env - prev;
+      const wasClimbing = front ? this.climbF : this.climbR;
+      const climbing = climb > 0.003 || (wasClimbing && climb > 0.0005);
+      if (front) this.climbF = climbing;
+      else this.climbR = climbing;
+      if (load <= 0.02 || env < 0.003) continue;
+      const gf = climb / Math.max(0.03, dxz);
+      const gl = slopeAcross(x, z);
+      // A flank pushes the wheel down its slope, across the bike.
+      const wet = kind === 'root' ? 1 + WET_ROOT * (1 - Math.min(1, front ? dryF : dryR)) : 1;
+      const push = (-GRAVITY * load * FLANK_PUSH * tune.rockKnock * wet * gl) / Math.sqrt(1 + gf * gf + gl * gl);
+      if (front) pushF = push;
+      else pushR = push;
+
+      if (!climbing || wasClimbing) continue;
+      // ---- a new edge: how tall it is, from where the tyre rolls now to the top of what it has met ----
+      const H = det.topAhead(x, z, fwdX, fwdZ, R) - prev;
+      // The front's fork and the rider's arms, or the rider's legs behind (more so just after the
+      // front was lifted over it), swallow part of it.
+      const soak = front ? EDGE_SOAK : EDGE_SOAK + 0.02 + (this.frontLight < 0.6 ? 0.05 : 0);
+      const hEff = H * (0.55 + 0.45 * harsh) - soak;
+      if (hEff <= 0) continue;
+      const c = clamp((R - hEff) / R, 0, 1);
+      const bite = 1 - c;
+      // Square on, or a flank that turns the wheel aside: which way the edge the tyre has met faces.
+      const ahead = (det.envelope(x + fwdX * 0.06, z + fwdZ * 0.06, fwdX, fwdZ, sl, R, this.envT).h - det.envelope(x - fwdX * 0.06, z - fwdZ * 0.06, fwdX, fwdZ, sl, R, this.envT).h) / 0.12;
+      const gn = Math.hypot(Math.max(0, ahead), gl) || 1;
+      const head = Math.max(0, ahead) / gn;
+      const across = gl / gn;
+      const into = absV * bite * head * head;
+      const impact = into * load;
+      if (front && impact > tune.rockStop && absV > 2.5) {
+        s.speed = v;
+        this.triggerCrash('Front wheel stopped dead');
+        return v;
+      }
+      const loss = Math.min(Math.abs(v), impact * EDGE_BITE * tune.rockBite * (front ? 1 : EDGE_REAR * (this.frontLight < 0.6 ? 0.4 : 1)));
+      v -= Math.sign(v) * loss;
+      // Off centre: a flank rising to the right throws the wheel left (and the other way round).
+      const aside = absV * bite * head * across * load * EDGE_KNOCK * tune.rockKnock;
+      this.yawRate += ((front ? 1 : -0.6) * aside) / spec.wheelbase;
+      this.slip -= aside * 0.35;
+      if (kind === 'root') {
+        // A root met at a shallow angle does not let the tyre climb it square: the wheel skates along
+        // it, turned toward the root's line. The bigger and wetter the root, the further.
+        const angle = Math.atan2(head, Math.abs(across));
+        const dry = Math.min(1, front ? dryF : dryR);
+        const slick = clamp(0.3 + 1.75 * (1 - dry), 0.3, 1);
+        const turn = angle * clamp(1 - angle / ROOT_GLANCE, 0, 1) * clamp(hEff / 0.05, 0, 1) * slick * tune.rockKnock;
+        const kick = absV * Math.sin(turn) * Math.sign(across);
+        this.yawRate += ((front ? 1 : -0.6) * kick) / spec.wheelbase;
+        this.slip -= kick * (front ? 0.5 : 0.3);
+      }
+      if (front) s.frontCompression = Math.min(1, s.frontCompression + hEff * 3);
+      else s.rearCompression = Math.min(1, s.rearCompression + hEff * 3);
+      this.cb.onBump?.(H);
+      this.cb.onEdge?.({ wheel: front ? 'front' : 'rear', kind, height: H, loss });
+    }
+    if (pushF !== 0 || pushR !== 0) {
+      this.slip += (pushF + pushR) * dt;
+      this.yawRate -= ((pushF - pushR) / (0.6 * spec.wheelbase)) * dt;
+    }
+    return v;
   }
 
   // ===========================================================================================
@@ -1197,6 +1407,8 @@ export class BikePhysics {
     this.mode = 'both';
     this.prevValid = false;
     this.load = 0;
+    // (In the air the front is light: a rock under the rear just after landing is ridden over.)
+    this.frontLight = 0;
     // Nothing rough reaches the rider in the air, and the landing is felt afresh (the edge of a drop
     // or a lip must not carry over and knock the bike about after a clean touchdown).
     this.rough = 0;

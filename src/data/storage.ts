@@ -2,7 +2,7 @@ import { BIKES, getBikeById } from './bikes';
 import { BikeUpgrades, GameSettings, LiveryConfig, PlayerProfile, SavedReplay } from '../types';
 import { cleanDifficulty } from '../physics/Difficulty';
 import { cleanLevelRecords } from './levelRecords';
-import { DATA_EPOCH, LEGACY_PROFILE_KEY, migrateProfile, migrateSideStores, needsMigration, PROFILE_KEY, REPLAYS_KEY, StorageLike } from './migration';
+import { DATA_EPOCH, epochOf, LEGACY_PROFILE_KEY, migrateProfile, migrateSideStores, needsMigration, PROFILE_KEY, REPLAYS_KEY, StorageLike } from './migration';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   cameraMode: 'first_person',
@@ -49,18 +49,20 @@ export function createDefaultProfile(): PlayerProfile {
  */
 export function loadProfile(storage?: StorageLike): PlayerProfile {
   let migrated = false;
+  let fromEpoch = 1;
   let profile: PlayerProfile;
   let store: StorageLike | null = null;
   try {
     store = storage ?? localStorage;
-    profile = readProfile(store, () => {
+    profile = readProfile(store, (from) => {
       migrated = true;
+      fromEpoch = from;
     });
   } catch {
     profile = createDefaultProfile();
   }
   if (migrated && store) {
-    migrateSideStores(store);
+    migrateSideStores(store, fromEpoch);
     try {
       store.setItem(PROFILE_KEY, JSON.stringify(profile));
     } catch {
@@ -70,7 +72,7 @@ export function loadProfile(storage?: StorageLike): PlayerProfile {
   return profile;
 }
 
-function readProfile(store: StorageLike, onMigrate: () => void): PlayerProfile {
+function readProfile(store: StorageLike, onMigrate: (fromEpoch: number) => void): PlayerProfile {
   try {
     const raw = store.getItem(PROFILE_KEY);
     if (!raw) {
@@ -87,8 +89,8 @@ function readProfile(store: StorageLike, onMigrate: () => void): PlayerProfile {
           def.upgrades = { ...def.upgrades, ...(old.upgrades ?? {}) };
           // Bikes were redesigned, so liveries reset to the new defaults.
           // A returning player from before the overhaul: same migration, same notice.
-          onMigrate();
-          return migrateProfile(def, createDefaultProfile());
+          onMigrate(1);
+          return migrateProfile(def, createDefaultProfile(), 1);
         }
       } catch {
         // ignore unreadable legacy data
@@ -119,8 +121,9 @@ function readProfile(store: StorageLike, onMigrate: () => void): PlayerProfile {
       merged.selectedBikeId = merged.unlockedBikes[0];
     }
     if (needsMigration(parsed)) {
-      onMigrate();
-      return migrateProfile(merged, def);
+      const from = epochOf(parsed);
+      onMigrate(from);
+      return migrateProfile(merged, def, from);
     }
     return merged;
   } catch {

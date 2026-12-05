@@ -103,6 +103,7 @@ test('rider levels: a room snapshot reads a missing or unreadable level as Easy 
   for (const bad of ['', 'EXPERT', 'hard', 3, null, { a: 1 }, ['expert'], '__proto__']) {
     assert.equal(parseRoom({ ...base, dl: bad })?.dl, 'easy', `reads ${JSON.stringify(bad)} as Easy`);
   }
-  // Levels alone rode as an optional field (no bump); the realism overhaul (rebuilt trails) made it 4.
-  assert.equal(NET_PROTOCOL, 4, 'levels ride as an optional field: only the overhaul bumped the protocol');
+  // Levels alone rode as an optional field (no bump); only rebuilt trails bump it: the realism overhaul
+  // made it 4, the singletrack rebuild of four trails 5.
+  assert.equal(NET_PROTOCOL, 5, 'levels ride as an optional field: only trail rebuilds bumped the protocol');
 });

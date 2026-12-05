@@ -23,10 +23,21 @@
  * nothing, and anything unreadable is replaced by defaults rather than trusted.
  */
 import { BIKES } from './bikes';
-import type { BikeUpgrades, LiveryConfig, LiveryPattern, PlayerProfile } from '../types';
+import type { BikeUpgrades, LiveryConfig, LiveryPattern, PlayerProfile, ZoneId } from '../types';
 
-/** Data epoch of this build. 1 (absent) = before the realism overhaul. */
-export const DATA_EPOCH = 2;
+/**
+ * Data epoch of this build. 1 (absent) = before the realism overhaul; 2 = after it; 3 = after the
+ * singletrack rebuild of the four technical trails (only their records are cleared on the way to 3).
+ */
+export const DATA_EPOCH = 3;
+
+/**
+ * Trails rebuilt as narrow technical singletrack at epoch 3: new layout, new medal times. Their old
+ * times can no longer be ridden, so they go; every other trail's records stay. Ghosts, rival ghosts
+ * and replays of these trails need no clearing: each carries the layout signature it was recorded on
+ * and is refused on a different layout.
+ */
+export const SINGLETRACK_REBUILT: readonly ZoneId[] = ['slate_works', 'mossback', 'whiteout', 'first_light'];
 
 /** localStorage keys this migration reads or clears (owned by storage.ts, Ghost.ts and share/rivals.ts). */
 export const PROFILE_KEY = 'loamline_profile_v3';
@@ -50,8 +61,53 @@ const MAX_COINS = 1e9;
 /** True when a profile read from storage predates this build's data epoch. */
 export function needsMigration(profile: unknown): boolean {
   if (!isObj(profile)) return false;
+  return epochOf(profile) < DATA_EPOCH;
+}
+
+/** The epoch a stored profile was saved at: 1 when absent or unreadable (before the overhaul). */
+export function epochOf(profile: unknown): number {
+  if (!isObj(profile)) return 1;
   const e = profile.dataEpoch;
-  return !(typeof e === 'number' && Number.isFinite(e) && e >= DATA_EPOCH);
+  return typeof e === 'number' && Number.isFinite(e) && e >= 1 ? e : 1;
+}
+
+/** Drop every record of a ride on the singletrack-rebuilt trails. True if anything was removed. */
+function clearRebuiltTrails(p: PlayerProfile): boolean {
+  let gone = false;
+  const ids = new Set<string>(SINGLETRACK_REBUILT);
+  const dropKeys = (m: unknown): void => {
+    if (!isObj(m)) return;
+    for (const k of Object.keys(m)) {
+      if (ids.has(k)) {
+        delete m[k];
+        gone = true;
+      }
+    }
+  };
+  // Condition records: key `<zone id>|<condition code>`.
+  const dropCond = (m: unknown): void => {
+    if (!isObj(m)) return;
+    for (const k of Object.keys(m)) {
+      if (ids.has(k.split('|')[0])) {
+        delete m[k];
+        gone = true;
+      }
+    }
+  };
+  dropKeys(p.bestTimes);
+  dropKeys(p.bestScores);
+  dropKeys(p.bestSplits);
+  dropCond(p.condRecords);
+  if (isObj(p.levelRecords)) {
+    for (const set of Object.values(p.levelRecords)) {
+      if (!isObj(set)) continue;
+      dropKeys(set.bestTimes);
+      dropKeys(set.bestScores);
+      dropKeys(set.bestSplits);
+      dropCond(set.cond);
+    }
+  }
+  return gone;
 }
 
 function cleanCoins(v: unknown, def: number): number {
@@ -98,8 +154,20 @@ function cleanFlags(v: unknown): Record<string, boolean> {
  * this epoch. Pure apart from mutating and returning `p`. Never throws.
  *
  * `fresh`: defaults for anything unreadable (a new profile from `createDefaultProfile`).
+ * `from`: the epoch it was saved at (`loadProfile` passes `epochOf` of what it read). Left out, the
+ * full overhaul migration runs, which also covers the singletrack rebuild.
  */
-export function migrateProfile(p: PlayerProfile, fresh: PlayerProfile): PlayerProfile {
+export function migrateProfile(p: PlayerProfile, fresh: PlayerProfile, from = 1): PlayerProfile {
+  if (from >= 2) {
+    // Past the overhaul already: only the four rebuilt trails lose their records.
+    try {
+      if (clearRebuiltTrails(p) && p.rebuildNotice !== true) p.rebuildNotice = 'singletrack';
+    } catch {
+      // unreadable records: the loader has already cleaned them, nothing more to do
+    }
+    p.dataEpoch = DATA_EPOCH;
+    return p;
+  }
   try {
     // What is kept: repaired where it is unreadable, never dropped while it is valid.
     p.mudCoins = cleanCoins(p.mudCoins, fresh.mudCoins);
@@ -149,7 +217,9 @@ export function migrateReplays(raw: unknown): unknown[] {
  * replays of rebuilt trails. Never throws; a store that cannot be written is left for the next load
  * (ghosts and rivals from another layout or version are refused on their own anyway).
  */
-export function migrateSideStores(store: StorageLike): void {
+export function migrateSideStores(store: StorageLike, from = 1): void {
+  // From epoch 2 on, ghosts, rivals and replays are checked against the layout signature when used.
+  if (from >= 2) return;
   for (const key of [GHOSTS_KEY, RIVALS_KEY]) {
     try {
       store.removeItem(key);
@@ -183,3 +253,6 @@ export function clearRebuildNotice(p: PlayerProfile): void {
 /** Plain words for the notice (one line, no jargon). */
 export const REBUILD_NOTICE_TITLE = 'The trails have been rebuilt';
 export const REBUILD_NOTICE_TEXT = 'Speed now comes from the hill. Best times, medals and ghosts are reset; your credits, bikes and tasks are kept.';
+/** The notice after the singletrack rebuild (epoch 3), shown only to players with records on those trails. */
+export const SINGLETRACK_NOTICE_TITLE = 'Four trails are now real singletrack';
+export const SINGLETRACK_NOTICE_TEXT = 'Slate Works, Mossback, Whiteout and First Light are narrow, rocky and rooty. Their best times and medals are reset; everything else is kept.';

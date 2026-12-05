@@ -222,6 +222,13 @@ for (const z of ZONES) {
       const reach = ob.radius + 0.6;
       g.ih = Math.min(g.ih, tr.splitGeom(sp, loc.s - reach).ih, tr.splitGeom(sp, loc.s + reach).ih);
       assert.ok(Math.abs(loc.lat) + ob.radius + 0.36 <= g.ih + 0.05, `${ob.label} at s=${loc.s.toFixed(1)} lat=${loc.lat.toFixed(2)} r=${ob.radius.toFixed(2)} reaches into a lane (ih ${g.ih.toFixed(2)})`);
+      // The fork sign stands back from the nose: a rider still swinging out into a lane through the
+      // opening runs along the island's edge, so its posts wait until the island is 1.5 m wider than
+      // they stand from its middle (or as wide as it gets).
+      if (ob.label === 'a signpost') {
+        const ih = tr.splitGeom(sp, loc.s).ih;
+        assert.ok(ih - Math.abs(loc.lat) >= 1.45 || ih >= sp.island / 2 - 0.01, `fork sign at s=${loc.s.toFixed(1)} only ${(ih - Math.abs(loc.lat)).toFixed(2)} m inside the island's edge`);
+      }
     }
     // The spawn / multiplayer grid area is a normal single trail.
     assert.equal(tr.splitAt(w.startS + 20), null);

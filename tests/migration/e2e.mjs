@@ -81,7 +81,7 @@ await ready();
 const notice = await page.evaluate(() => document.querySelector('.rb-notice')?.textContent?.replace(/\s+/g, ' ').trim() ?? null);
 ok(!!notice && /rebuilt/i.test(notice) && /credits/i.test(notice), `menu notice shown: "${notice}"`);
 const p = await stored('loamline_profile_v3');
-ok(p.dataEpoch === 2 && p.rebuildNotice === true, 'profile migrated to epoch 2 with the notice pending');
+ok(p.dataEpoch === 3 && p.rebuildNotice === true, 'profile migrated to epoch 3 with the overhaul notice pending');
 ok(p.mudCoins === 4875 && p.unlockedBikes.join() === 'camber_ht,timber_150,kicker_dj' && p.selectedBikeId === 'kicker_dj', 'credits and bikes kept');
 ok(p.upgrades.timber_150.fork === 3 && p.liveries.kicker_dj.pattern === 'camo', 'upgrades and paint kept');
 ok(p.settings.cameraMode === 'chase' && p.settings.units === 'mph' && p.settings.fov === 95, 'settings kept');
@@ -106,7 +106,7 @@ await ready();
 await page.waitForTimeout(500);
 ok(!(await page.$('.rb-notice')), 'no notice after a reload');
 const p2 = await stored('loamline_profile_v3');
-ok(p2.mudCoins === 4875 && Object.keys(p2.bestTimes).length === 0 && p2.dataEpoch === 2, 'reload: migration did not run again');
+ok(p2.mudCoins === 4875 && Object.keys(p2.bestTimes).length === 0 && p2.dataEpoch === 3, 'reload: migration did not run again');
 
 // 4: an old generated-trail link
 await page.goto(`${URL0}?trail=${encodeURIComponent('gen:1.d20261203')}`, { waitUntil: 'domcontentloaded' });

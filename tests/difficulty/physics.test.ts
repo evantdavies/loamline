@@ -435,7 +435,11 @@ test('each level is at least as strict as the one before it', () => {
     assert.ok(b.gripScale <= a.gripScale && b.slipHold <= a.slipHold && b.washAngle <= a.washAngle && b.overAsk >= a.overAsk);
     assert.ok(b.brakeLock <= a.brakeLock && b.steepBack <= a.steepBack && (a.brakeHelp || !b.brakeHelp));
     assert.ok(b.jumpTrim <= a.jumpTrim && b.chuteBrake <= a.chuteBrake && b.cornerTrim <= a.cornerTrim);
+    // Rocks and roots on the tread bite at least as hard, knock at least as far, stop the wheel sooner.
+    assert.ok(b.rockBite >= a.rockBite && b.rockKnock >= a.rockKnock && b.rockStop <= a.rockStop, 'rocks and roots');
   }
+  assert.deepEqual([RIDE_TUNING.expert.rockBite, RIDE_TUNING.expert.rockKnock], [1, 1]);
+  assert.ok(RIDE_TUNING.easy.rockStop >= 50, 'a rock never stops the front wheel dead on Easy');
   // Expert is the real thing: no aids and no extra grip. Normal has no aids either.
   const x = RIDE_TUNING.expert;
   assert.deepEqual([x.gripScale, x.slipHold, x.jumpTrim, x.chuteBrake, x.cornerTrim, x.brakeHelp, x.steepBack], [1, 1, 0, 0, 0, false, 0]);
@@ -524,4 +528,19 @@ test('riding beside the trail is forgiven on Easy, slow on Normal and ends the r
   assert.ok(expert.crashes.some((c) => c.reason === 'Left the trail'), 'expert loses the trail');
   assert.ok(rideTrail(worldOf('honey_run'), HARDTAIL, 'normal', { policy: 'judged', lat: 10 }).crashes.some((c) => c.reason === 'Left the trail'));
   assert.ok(!rideTrail(worldOf('honey_run'), HARDTAIL, 'easy', { policy: 'judged', lat: 10 }).crashes.some((c) => c.reason === 'Left the trail'));
+});
+
+test('Slate Works by level: flat out down the straight line, the slate stops the front wheel on Expert; Easy never throws the rider', () => {
+  const w = worldOf('slate_works');
+  const flat = (level: Difficulty) => rideTrail(w, HARDTAIL, level, { policy: 'pedal', line: 'straight', sampleEvery: 0 });
+  const expert = flat('expert');
+  assert.ok(expert.crashes.some((c) => c.reason === 'Front wheel stopped dead'), `Expert: ${expert.crashes.map((c) => c.reason).join(', ') || 'no crash'}`);
+  const easy = flat('easy');
+  assert.ok(easy.finished && easy.crashes.length === 0, `Easy: ${easy.crashes.map((c) => c.reason).join(', ')}`);
+  // At the speed the rock gardens are built for, the straight line rides but costs time: line choice matters.
+  const straight = rideTrail(w, HARDTAIL, 'expert', { policy: 'judged', line: 'straight', sampleEvery: 0 });
+  const clean = rideTrail(w, HARDTAIL, 'expert', { policy: 'judged', sampleEvery: 0 });
+  assert.equal(straight.crashes.length, 0, `judged, straight: ${straight.crashes.map((c) => c.reason).join(', ')}`);
+  assert.ok(straight.time > clean.time + 1, `the straight line ${straight.time.toFixed(1)} s against the clean line ${clean.time.toFixed(1)} s`);
+  assert.ok(straight.edges.reduce((a, e) => a + e.loss, 0) > 3 * clean.edges.reduce((a, e) => a + e.loss, 0), 'the rocks cost the straight line speed');
 });

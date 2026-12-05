@@ -9,7 +9,7 @@ import { buildWorld } from '../../src/world/WorldBuilder';
 import { rideTrail, type RideOptions, type RideResult, type SimWorld } from '../sim/rider';
 import { simWorld } from '../sim/world';
 import { TRAIL_FIT } from '../../src/world/trailFit';
-import { airAt, classify, landingZone, lipSpeedOf, measureCorner, rollingOpts, speedAt, speedStats, sweepJump, techLimits, trailProfile, triangleCount, type JumpReport } from './lib';
+import { airAt, classify, landingZone, lipSpeedOf, measureCorner, rollingOpts, roughReport, speedAt, speedStats, sweepJump, techLimits, trailProfile, triangleCount, type JumpReport } from './lib';
 
 const argv = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -64,6 +64,13 @@ function withTech(world: SimWorld, opts: RideOptions, scale: number): RideOption
   };
 }
 
+/** A rough piece's clean line, every half metre. */
+function sampleLine(rp: { len: number; clean: (d: number) => number }): number[] {
+  const out: number[] = [];
+  for (let d = 0; d <= rp.len; d += 0.5) out.push(rp.clean(d));
+  return out;
+}
+
 function describe(f: TrailFeature): string {
   const lane = f.lane === undefined ? '' : f.lane < 0 ? ' (left lane)' : ' (right lane)';
   return `${f.style ?? f.kind}${lane}`;
@@ -111,8 +118,9 @@ function report(name: string, world: SimWorld, extra: { buildMs?: number; tris?:
   console.log('grade bands (share of length): ' + prof.bands.map((b) => `${b.label} ${(b.share * 100).toFixed(0)} %`).join(' · '));
   if (extra.buildMs !== undefined && extra.tris) {
     const t = extra.tris;
-    console.log(`build ${f1(extra.buildMs, 0)} ms · triangles: terrain ${t.terrain}, trail ribbon ${t.ribbon}, far terrain ${t.far}, scenery ${t.scenery}, total ${t.total}`);
+    console.log(`build ${f1(extra.buildMs, 0)} ms · triangles: terrain ${t.terrain}, trail ribbon ${t.ribbon}, far terrain ${t.far}, rocks and roots ${t.detail}, scenery ${t.scenery}, total ${t.total}`);
   }
+  if (trail.detail) console.log(`on the tread: ${trail.detail.rocks.length} rocks, ${new Set(trail.detail.roots.map((e) => e.root)).size} roots in ${trail.roughs.length} rough pieces`);
 
   // ---- reference rides ----
   const rides = referenceRides(world).map((d) => ({ name: d.name, what: d.what, r: rideTrail(world, spec, level, { ...d.opts, sampleEvery: 1 }) }));
@@ -168,6 +176,19 @@ function report(name: string, world: SimWorld, extra: { buildMs?: number; tris?:
     for (const f of tech) {
       const entries = rides.map(({ name: n, r }) => `${n} ${f1(speedAt(r, f.s0))}→${f1(speedAt(r, f.s0 + f.len))}`).join(', ');
       console.log(`  @${f1(f.s0, 0)}-${f1(f.s0 + f.len, 0)} m  ${describe(f)} · built for ${f1(f.designSpeed ?? NaN)} m/s [${f1(f.speedWindow?.[0] ?? NaN)}-${f1(f.speedWindow?.[1] ?? NaN)}] · in→out: ${entries}`);
+      const rp = f.rough !== undefined ? trail.roughs[f.rough] : null;
+      if (rp) {
+        // Rough pieces: what each ride hit, and which line it took.
+        const rocks = trail.detail?.rocks.filter((k) => k.s >= rp.s0 && k.s <= rp.s0 + rp.len) ?? [];
+        const big = rocks.filter((k) => k.h >= 0.15).length;
+        console.log(`       ${rp.kind === 'rocks' ? `${rocks.length} rocks (${big} of 15 cm or more)` : `${new Set(trail.detail?.roots.filter((e) => { const m = trail.locate(e.cx, e.cz, 4); return m && m.s >= rp.s0 - 2 && m.s <= rp.s0 + rp.len + 2; }).map((e) => e.root)).size} roots`}; clean line ${rp.lane === undefined ? '' : `in the ${rp.lane < 0 ? 'left' : 'right'} lane, `}${f1(Math.min(...sampleLine(rp)), 2)} to ${f1(Math.max(...sampleLine(rp)), 2)} m across`);
+        for (const { name: n, r } of rides) {
+          if (r.s < rp.s0) continue;
+          const q = roughReport(world, r, rp);
+          const line = q.onClean >= 0.7 ? 'clean line' : q.onStraight >= 0.6 ? 'straight line' : `mixed (${f1(q.onClean * 100, 0)} % clean)`;
+          console.log(`       ${pad(n, 8)} ${f1(q.vin)}→${f1(q.vout)} m/s · ${line} · ${q.hits} hits${q.hits ? `, tallest ${f1(q.tallest * 100, 0)} cm, cost ${f1(q.lost)} m/s` : ''}${q.crash ? ` · CRASH "${q.crash}"` : ''}`);
+        }
+      }
     }
   }
 
@@ -199,7 +220,15 @@ function pieceWorld(kind: string): SimWorld {
   else if (kind === 'rhythm') t.rhythm(num('count', 3), { ...o, spacing: num('spacing', 2) });
   else if (kind === 'chute') t.chute(num('drop', 6), { face: num('face', -0.5), v: o.v });
   else if (kind === 'slab') t.slab(num('drop', 5), { face: num('face', -0.62), v: o.v });
-  else throw new Error(`unknown piece "${kind}"`);
+  else if (kind === 'techRocks') {
+    const w = num('width', 2);
+    t.seg(10, { width: w });
+    t.techRocks(num('len', 24), { v: o.v, width: w, size: [num('hmin', 0.16), num('hmax', 0.28)], density: num('density', 1), clean: (flag('clean') as 'left' | 'right' | 'weave' | undefined) ?? 'weave' });
+  } else if (kind === 'techRoots') {
+    const w = num('width', 1.8);
+    t.seg(10, { width: w });
+    t.techRoots(num('len', 20), { v: o.v, width: w, from: (flag('from') as 'left' | 'right' | undefined) ?? 'left', thick: [num('tmin', 0.07), num('tmax', 0.11)] });
+  } else throw new Error(`unknown piece "${kind}"`);
   t.seg(60, { grade });
   return simWorld(t.build());
 }
@@ -309,7 +338,7 @@ if (has('fit')) {
 } else {
   const zones = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--') && !['--sweep', '--no-sweep', '--no-corners', '--open', '--fit'].includes(argv[i - 1])));
   if (!zones.length) {
-    console.error('usage: node tools/trailcheck/run.mjs <trail id>... [--bike n] [--level easy|normal|expert] [--sweep] [--no-sweep] [--no-corners] [--json file]\n       node tools/trailcheck/run.mjs --piece tabletop|gap|stepDown|stepUp|hip|drop|rhythm|chute|slab --v 9 [--grade -0.1] [--lip 24] [--window 3.5] [--step 1.2] [--h 1.4]');
+    console.error('usage: node tools/trailcheck/run.mjs <trail id>... [--bike n] [--level easy|normal|expert] [--sweep] [--no-sweep] [--no-corners] [--json file]\n       node tools/trailcheck/run.mjs --piece tabletop|gap|stepDown|stepUp|hip|drop|rhythm|chute|slab|techRocks|techRoots --v 9 [--grade -0.1] [--lip 24] [--window 3.5] [--step 1.2] [--h 1.4] [--width 2 --len 24]');
     process.exit(2);
   }
   for (const id of zones) {

@@ -16,8 +16,10 @@ import type { Difficulty } from '../physics/Difficulty';
  * 3: riding conditions (wet, wind, light, fog) in the room state: everyone races the host's condition.
  * 4: the realism overhaul (gravity 9.81, hill-driven speed, every trail rebuilt, generated trails
  *    `gen:2`): an older page would build and race different trails, so it cannot join.
+ * 5: the singletrack rebuild (Slate Works, Mossback, Whiteout and First Light narrowed, with rocks and
+ *    roots on the line, and new rock and root physics): same reason.
  */
-export const NET_PROTOCOL = 4;
+export const NET_PROTOCOL = 5;
 export const MAX_RIDERS = 8;
 /** Pose broadcasts per second while racing. */
 export const POSE_HZ = 15;

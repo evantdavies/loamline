@@ -20,6 +20,7 @@ import {
   PROFILE_KEY,
   REPLAYS_KEY,
   RIVALS_KEY,
+  SINGLETRACK_REBUILT,
   StorageLike,
 } from '../../src/data/migration';
 
@@ -311,4 +312,74 @@ test('replay filter keeps only generated trails', () => {
     (migrateReplays(replays) as { id: string }[]).map((r) => r.id),
     ['r2']
   );
+});
+
+// ------------------------------------------------------------- epoch 2 -> 3: the singletrack rebuild
+
+/** A profile saved after the overhaul (epoch 2), with records on rebuilt and untouched trails. */
+function epoch2Profile(): Record<string, unknown> {
+  return {
+    dataEpoch: 2,
+    mudCoins: 3100,
+    bestTimes: { honey_run: 101.2, slate_works: 82.4, mossback: 99.9, red_mesa: 80.1 },
+    bestScores: { honey_run: 5200, whiteout: 4100 },
+    bestSplits: { first_light: [30, 61, 95], tinderbox: [20, 40] },
+    condRecords: { 'whiteout|120000': { t: 95, s: 3000, d: 1 }, 'headland|110000': { t: 88, s: 2500, d: 1 } },
+    levelRecords: {
+      expert: {
+        bestTimes: { mossback: 97, night_shift: 74.5 },
+        bestScores: { first_light: 7000, honey_run: 6100 },
+        bestSplits: { slate_works: [20, 44] },
+        cond: { 'first_light|110000': { t: 130, s: 1, d: 1 }, 'red_mesa|120000': { t: 81, s: 1, d: 1 } },
+      },
+    },
+    completedChallenges: { sw_9: true },
+    collectedTags: { mossback_bell_0: true },
+  };
+}
+
+test('epoch 2 -> 3: only the four rebuilt trails lose their records, with the singletrack notice', () => {
+  const ghosts = { slate_works: { time: 82.4, hz: 10, f: [], sig: 'old' }, honey_run: { time: 101.2, hz: 10, f: [], sig: 'h' } };
+  const store = new MemStore({ [PROFILE_KEY]: epoch2Profile(), [GHOSTS_KEY]: ghosts, [RIVALS_KEY]: ['code'] });
+  const p = loadProfile(store);
+  assert.deepEqual(p.bestTimes, { honey_run: 101.2, red_mesa: 80.1 });
+  assert.deepEqual(p.bestScores, { honey_run: 5200 });
+  assert.deepEqual(p.bestSplits, { tinderbox: [20, 40] });
+  assert.deepEqual(Object.keys(p.condRecords ?? {}), ['headland|110000']);
+  const ex = p.levelRecords!.expert!;
+  assert.deepEqual(ex.bestTimes, { night_shift: 74.5 });
+  assert.deepEqual(ex.bestScores, { honey_run: 6100 });
+  assert.deepEqual(ex.bestSplits, {});
+  assert.deepEqual(Object.keys(ex.cond ?? {}), ['red_mesa|120000']);
+  assert.equal(p.mudCoins, 3100);
+  assert.equal(p.completedChallenges.sw_9, true, 'tasks already paid stay done');
+  assert.equal(p.collectedTags.mossback_bell_0, true);
+  assert.equal(p.rebuildNotice, 'singletrack');
+  assert.equal(p.dataEpoch, DATA_EPOCH);
+  // Ghost and rival stores are left alone: each ghost is checked against the layout when used.
+  assert.deepEqual(store.json(GHOSTS_KEY), ghosts);
+  assert.ok(store.map.has(RIVALS_KEY));
+  assert.equal((store.json(PROFILE_KEY) as { dataEpoch: number }).dataEpoch, DATA_EPOCH, 'written back once');
+  const writes = store.writes;
+  assert.equal(loadProfile(store).rebuildNotice, 'singletrack');
+  assert.equal(store.writes, writes, 'a second load changes nothing');
+});
+
+test('epoch 2 -> 3: a player with no records on the rebuilt trails sees no notice', () => {
+  const store = new MemStore({ [PROFILE_KEY]: { dataEpoch: 2, bestTimes: { honey_run: 100 }, bestScores: {}, bestSplits: {} } });
+  const p = loadProfile(store);
+  assert.deepEqual(p.bestTimes, { honey_run: 100 });
+  assert.equal(p.rebuildNotice, undefined);
+  assert.equal(p.dataEpoch, DATA_EPOCH);
+});
+
+test('epoch 2 -> 3: an overhaul notice not yet dismissed is kept (it says more)', () => {
+  const store = new MemStore({ [PROFILE_KEY]: { ...epoch2Profile(), rebuildNotice: true } });
+  const p = loadProfile(store);
+  assert.equal(p.rebuildNotice, true);
+  assert.equal(p.bestTimes.slate_works, undefined);
+});
+
+test('the rebuilt list names real built-in trails', () => {
+  assert.deepEqual([...SINGLETRACK_REBUILT].sort(), ['first_light', 'mossback', 'slate_works', 'whiteout']);
 });

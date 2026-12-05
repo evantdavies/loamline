@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { hash1, hash2, makeRng } from './noise';
-import { merge, part, windUniforms } from './Scenery';
+import { CORRIDOR_TAPE, merge, part, windUniforms } from './Scenery';
+import { corridorWeights } from './Terrain';
 import { ZoneTheme } from './Themes';
 import { Trail } from './Trail';
 
@@ -364,6 +365,8 @@ export function buildCourseTape(
   const white = new THREE.Color(0xf4f1ea);
   const SPACING = 3.6;
   const finishS = trail.markers.find((m) => m.kind === 'finish')?.s ?? trail.length;
+  // Singletrack has its own tape, tied to the trees beside it (Scenery.ts, dressCorridor).
+  const corridor = corridorWeights(trail);
 
   let run: { x: number; y: number; z: number }[] = [];
   const flush = (): void => {
@@ -396,7 +399,7 @@ export function buildCourseTape(
     const k = trail.pts[pose.i].curv;
     // Skip timber: the tape would hang in mid-air beside a bridge.
     const onWood = trail.markers.some((m) => (m.kind === 'bridge' || m.kind === 'kicker') && Math.abs(m.s - s) < m.data.len / 2 + 3);
-    if (Math.abs(k) < 0.028 || onWood) {
+    if (Math.abs(k) < 0.028 || onWood || (corridor && corridor[pose.i] >= CORRIDOR_TAPE)) {
       flush();
       continue;
     }
