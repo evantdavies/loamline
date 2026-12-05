@@ -94,6 +94,8 @@ export interface GameSettings {
   miniMap?: boolean;
   /** Rider level for solo runs (src/physics/Difficulty.ts); absent = Easy. Applies from the next start. */
   difficulty?: import('./physics/Difficulty').Difficulty;
+  /** Post finished solo runs to the world boards (src/ui/WorldBoardUI.ts); absent = on. */
+  worldPost?: boolean;
 }
 
 export interface ChallengeDef {

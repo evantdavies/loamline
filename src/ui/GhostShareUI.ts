@@ -186,6 +186,30 @@ export class GhostShareUI {
     if (this.engine.mode === 'menu') this.host.render();
   }
 
+  /**
+   * Race a ghost from a world board (src/ui/WorldBoardUI.ts): the same as opening its link and
+   * pressing Ride. It is saved as a rival on its trail (in its condition and at its level), then
+   * that trail starts. Resolves to a sentence for the player when it cannot, else null.
+   */
+  public async raceCode(code: string): Promise<string | null> {
+    if (this.engine.net.state.status !== 'idle') return 'Leave the multiplayer room first.';
+    let res;
+    try {
+      const { decodeRun } = await import('../share/codec');
+      res = await decodeRun(code);
+    } catch {
+      res = { ok: false as const, error: 'This ghost could not be read.', reason: 'load' };
+    }
+    if (!res.ok) return res.error;
+    const run = res.run;
+    const known = knownSignature(run.zoneId);
+    if (!run.sig || (known !== undefined && known !== run.sig)) return staleRivalText(run.name, getZoneMeta(run.zoneId).name);
+    addRival({ zoneId: run.zoneId, name: run.name, time: run.time, bikeId: run.bikeId, date: run.date, code, ...(run.cond && run.cond !== STANDARD_CODE ? { cond: run.cond } : {}), ...(run.level && run.level !== 'easy' ? { level: run.level } : {}) }, true);
+    this.cache = null;
+    this.ride(run, code);
+    return null;
+  }
+
   // ==================== finish ====================
 
   private onFinish(stats: RunStats, newRecord: boolean): void {

@@ -54,6 +54,23 @@ import { Autopilot } from './Autopilot';
 import type { BikeSpec } from '../types';
 import { STANDARD_CODE } from '../world/Conditions';
 import { fitCondition, isHome, recordConditionFinish, rideCondition } from '../ui/conditionsStore';
+import { trailSignature } from '../share/trailSig';
+import {
+  checkpointPassed,
+  FIXED_DT,
+  modelPose,
+  placeRider,
+  rewindPoint,
+  SoloRun,
+  spawnRider,
+  STEP_CHECKPOINT,
+  STEP_GO,
+  STEP_HZ,
+} from '../verify/runCore';
+import { ProofRecorder } from '../verify/recorder';
+import { trailBoardReason, type WorldRun } from '../verify/rules';
+
+export type { WorldRun } from '../verify/rules';
 
 export type EngineMode = 'menu' | 'garage' | 'riding' | 'replay';
 export type ReplayCamMode = 'chase' | 'orbit' | 'helmet' | 'trackside';
@@ -192,7 +209,22 @@ export class GameEngine {
   private headQuat = new THREE.Quaternion();
 
   private sessionMarker: { x: number; y: number; z: number; yaw: number } | null = null;
-  private lastSafeS = 3;
+  /**
+   * The run being ridden, step by step (src/verify/runCore.ts: the start gate, the clock, checkpoints
+   * and the finish for a solo run; shared with the server's verifier). Null before the first run.
+   */
+  private run: SoloRun | null = null;
+  /** This solo run's proof for the world boards (src/verify/recorder.ts), or null (races). */
+  private proofRec: ProofRecorder | null = null;
+  /** The last finished run's proof, until the UI takes it (takeWorldRun). */
+  private worldRun: WorldRun | null = null;
+  /** This run was driven by a debug hook (debugSim, debugAutoRide). */
+  private runDebug = false;
+  /**
+   * Test hook: runs driven by the debug autopilot (debugSim, debugAutoRide) get a world-board proof
+   * like any other run. Off, they are marked not eligible.
+   */
+  public debugWorldPost = false;
   private splitTimes: number[] = [];
   private clearedLogIds = new Set<string>();
   private logState = new Map<string, number>();
@@ -373,6 +405,52 @@ export class GameEngine {
       totalCheckpoints: this.world?.checkpoints.length ?? 3,
       collectedTagIds: Object.keys(this.profile.collectedTags).filter((k) => this.profile.collectedTags[k]),
     };
+  }
+
+  // ============== WORLD BOARDS ==============
+  /**
+   * After a solo finish: this run's proof for the world boards, handed out once (null if there is
+   * none). See src/verify/rules.ts for WorldRun.
+   */
+  public takeWorldRun(): WorldRun | null {
+    const r = this.worldRun;
+    this.worldRun = null;
+    return r;
+  }
+
+  /** Test hook: the last finished run's WorldRun, whether or not the UI has taken it. */
+  public debugLastWorldRun: WorldRun | null = null;
+
+  /** The finished run as a WorldRun: its proof, and whether it may go on a board. */
+  private makeWorldRun(): WorldRun {
+    const rec = this.proofRec;
+    const run = this.run;
+    const zoneId = this.currentZoneId;
+    const timeCs = run && run.finished && !this.mpRace ? Math.round(((run.finishStep - run.goStep) * 100) / STEP_HZ) : Math.round(this.runStats.finishTime * 100);
+    let reason: string | null = null;
+    if (this.mpRace || !rec) reason = 'Multiplayer races have no world board';
+    else reason = trailBoardReason(zoneId, this.condition) ?? rec.ineligible ?? (this.runDebug && !this.debugWorldPost ? 'Autopilot runs have no world board' : null);
+    let bytes: Uint8Array = new Uint8Array(0);
+    if (rec && rec.done) {
+      try {
+        bytes = rec.encode() ?? bytes;
+      } catch (err) {
+        console.error('world run', err);
+        reason ??= 'This run could not be recorded';
+      }
+    }
+    if (!bytes.length) reason ??= 'This run could not be recorded';
+    return (this.debugLastWorldRun = {
+      bytes,
+      zoneId,
+      sig: rec ? rec.header.sig : this.world ? trailSignature(this.world) : '',
+      cond: this.condition,
+      level: this.difficulty,
+      bikeId: rec ? rec.header.bikeId : this.profile.selectedBikeId,
+      timeCs,
+      eligible: reason === null,
+      reason,
+    });
   }
 
   public getActiveBikeSpec() {
@@ -621,6 +699,7 @@ export class GameEngine {
     saveProfile(this.profile);
     this.callbacks.onProfileChange(this.profile);
     if (this.mpRace) this.mpRace.finished = true;
+    this.worldRun = this.makeWorldRun();
     try {
       this.net.reportFinish(Math.round(rs.finishTime * 1000) / 1000, Math.round(rs.score));
     } catch (err) {
@@ -822,6 +901,10 @@ export class GameEngine {
   public refreshBikeAppearance(): void {
     const spec = this.getActiveBikeSpec();
     const upg = getBikeUpgrades(this.profile, this.profile.selectedBikeId);
+    const rec = this.proofRec;
+    if (rec && this.mode === 'riding' && (rec.header.bikeId !== this.profile.selectedBikeId || JSON.stringify(rec.header.upgrades) !== JSON.stringify(upg))) {
+      rec.disqualify('The bike changed during the run');
+    }
     const liv = getBikeLivery(this.profile, this.profile.selectedBikeId);
     this.physics.setSpec(spec);
     this.activeWheelbase = spec.wheelbase;
@@ -877,8 +960,7 @@ export class GameEngine {
 
   private positionBikeAtSpawn(): void {
     if (!this.world) return;
-    const sp = this.world.spawn;
-    this.physics.reset(sp.x, sp.y, sp.z, sp.yaw);
+    spawnRider(this.physics, this.world);
     this.poseEpoch++;
     this.applyToModel(this.physics.state);
     this.camInitialized = false;
@@ -903,6 +985,8 @@ export class GameEngine {
   }
 
   private beginZone(zoneId: ZoneId): void {
+    this.proofRec = null;
+    this.worldRun = null;
     this.wrongWayTimer = 0;
     this.pendHop = false;
     this.pendBarspin = false;
@@ -930,6 +1014,21 @@ export class GameEngine {
     this.positionBikeAtSpawn();
     if (this.mpRace) this.placeOnGrid();
     else this.mpGrid = null;
+    // Step by step from here: a solo run records its proof for the world boards from the spawn on.
+    this.run = new SoloRun(this.world!, this.physics, !!this.mpRace);
+    this.runDebug = false;
+    if (!this.mpRace && this.world) {
+      const bikeId = this.profile.selectedBikeId;
+      this.proofRec = new ProofRecorder({
+        zoneId,
+        sig: trailSignature(this.world),
+        cond: this.condition,
+        level: this.difficulty,
+        bikeId,
+        upgrades: { ...getBikeUpgrades(this.profile, bikeId) },
+      });
+      this.run.listener = this.proofRec;
+    }
     this.soloPoseClock = 0;
     this.runStats = this.createEmptyRunStats(zoneId);
     this.ghost.load(zoneId, this.difficulty);
@@ -938,7 +1037,6 @@ export class GameEngine {
     this.splitTimes = [];
     this.splitDelta = null;
     this.lastMedal = null;
-    this.lastSafeS = 3;
     this.prevTrailS = 3;
     this.wrongWay = false;
     this.fpBlend = 1;
@@ -969,6 +1067,7 @@ export class GameEngine {
     for (const f of w.trail.feats) if (s >= f.s0 - 2 && s <= f.s0 + f.len + 2) to = Math.max(to, f.s0 + f.len + 6);
     const finishS = w.checkpoints.length ? w.checkpoints[w.checkpoints.length - 1].s : w.trail.length;
     this.placeAt(Math.min(to, finishS - 4), 5);
+    this.proofRec?.disqualify('Carried past a stuck spot');
     this.pushPopup('BACK ON TRACK', 0, '#93c5fd');
     this.events.emit({ type: 'rewind' });
   }
@@ -977,39 +1076,11 @@ export class GameEngine {
   public respawnAtCheckpoint(): void {
     this.wrongWayTimer = 0;
     if (!this.world) return;
-    const trail = this.world.trail;
-    let s = Math.max(3, this.lastSafeS);
-    // Never drop the rider in the middle of a feature: back up to its run-in.
-    for (let pass = 0; pass < 3; pass++) {
-      for (const f of trail.feats) {
-        if (s > f.s0 - 12 && s < f.s0 + f.len + 4) s = Math.max(3, f.s0 - 14);
-      }
-      s = trail.splitSafeS(s); // a split's centreline is its island
-      for (const st of this.world.structures) {
-        if (st.id === 'start_deck') continue;
-        const m = trail.locate(st.x, st.z, 20);
-        if (m && s > m.s - st.length * 0.5 - 10 && s < m.s + st.length * 0.5 + 4) s = Math.max(3, m.s - st.length * 0.5 - 12);
-      }
-    }
-    const pose = trail.poseAt(s);
-    const g = this.world.sampleGround(pose.x, pose.z, 1e6);
-    // Speed comes from the hill now, so a fixed restart speed leaves the rider short of a jump built for
-    // rolling speed. Restart just under the next jump's design speed (if it has one close ahead).
-    let v = s > 14 ? 7.5 : 0;
-    if (s > 14) {
-      let nearest = 45;
-      let design = 0;
-      for (const f of trail.feats) {
-        if (f.lipAt === undefined || !f.designSpeed) continue;
-        const ahead = f.s0 + f.lipAt - s;
-        if (ahead > 0 && ahead < nearest) {
-          nearest = ahead;
-          design = f.designSpeed;
-        }
-      }
-      if (design > 0) v = Math.max(v, Math.min(14, design - 1));
-    }
-    this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, v);
+    // Back to the last safe point, out of any feature, at the speed the next jump wants
+    // (src/verify/runCore.ts, shared with the verifier, which re-places the rider the same way).
+    const { s, v } = rewindPoint(this.world, this.run ? this.run.lastSafeS : 3);
+    placeRider(this.physics, this.world, s, v, 0);
+    if (this.run && this.mode === 'riding') this.proofRec?.rewind(this.run, s, v);
     this.poseEpoch++;
     this.prevTrailS = s;
     this.runStats.comboScore = 0;
@@ -1321,7 +1392,10 @@ export class GameEngine {
 
     if (this.captureHold === 'photo') {
       // Photo mode: the world holds still and the capture code moves the camera.
-    } else if (this.mode === 'riding') this.updateRiding(rawDt, this.debugAutoRide > 0 ? this.autoRideInput(rawDt) : undefined);
+    } else if (this.mode === 'riding') {
+      if (this.debugAutoRide > 0) this.runDebug = true;
+      this.updateRiding(rawDt, this.debugAutoRide > 0 ? this.autoRideInput(rawDt) : undefined);
+    }
     else if (this.mode === 'menu') {
       if (!this.updateSpectating(rawDt)) this.updateMenuCamera(rawDt);
     }
@@ -1438,14 +1512,7 @@ export class GameEngine {
 
   /** Hand a physics state to the model, shifting the root so each pivot mode sits on its wheel. */
   private applyToModel(s: BikePhysicsState): void {
-    const m = this.modelState;
-    Object.assign(m, s);
-    if (s.grounded && !s.crashed) {
-      const halfWB = this.physics_wheelbase() * 0.5;
-      if (s.pivotMode === 'rear') m.y = s.y - Math.sin(s.pitch) * halfWB;
-      else if (s.pivotMode === 'front') m.y = s.y + Math.sin(s.pitch) * halfWB;
-    }
-    this.bikeModel.applyPhysicsState(m);
+    this.bikeModel.applyPhysicsState(modelPose(s, this.physics_wheelbase(), this.modelState));
   }
 
   private physics_wheelbase(): number {
@@ -1455,6 +1522,7 @@ export class GameEngine {
   /** Test hook: run the ride forward without rendering, with optional scripted input. */
   public debugSim(seconds: number, override: Partial<InputState> = {}, autopilotCap = 0): void {
     const steps = Math.round(seconds * 60);
+    if (this.mode === 'riding') this.runDebug = true;
     let spec: BikeSpec | undefined;
     for (let i = 0; i < steps; i++) {
       const o: Partial<InputState> = { ...override };
@@ -1518,12 +1586,12 @@ export class GameEngine {
     if (!this.world) return;
     const trail = this.world.trail;
     const at = Math.max(0, Math.min(trail.length, s));
-    const pose = trail.poseAt(at, trail.laneLat(at, lane));
-    const g = this.world.sampleGround(pose.x, pose.z, 1e6);
-    this.physics.reset(pose.x, g.height + 0.02, pose.z, pose.yaw, speed);
+    placeRider(this.physics, this.world, at, speed, trail.laneLat(at, lane));
+    // Anywhere on the trail, ahead too: not a ride for the world boards.
+    if (this.mode === 'riding') this.proofRec?.disqualify('Moved along the trail');
     this.poseEpoch++;
     this.prevTrailS = at;
-    this.lastSafeS = at;
+    if (this.run) this.run.lastSafeS = at;
     this.wrongWayTimer = 0;
     this.camInitialized = false;
   }
@@ -1581,17 +1649,19 @@ export class GameEngine {
     if (input.gotoMarkerPressed && this.sessionMarker) {
       const m = this.sessionMarker;
       this.physics.reset(m.x, m.y + 0.05, m.z, m.yaw);
+      this.proofRec?.disqualify('Went back to a marker');
       this.poseEpoch++;
       this.camInitialized = false;
       this.pushPopup('BACK TO MARKER', 0, '#38bdf8');
     }
 
-    const fixedDt = 1 / 120;
+    const fixedDt = FIXED_DT;
     this.physicsAccum = Math.min(0.1, this.physicsAccum + dt);
     const prevX = this.physics.state.x;
     const prevZ = this.physics.state.z;
     let first = true;
-    if (this.world) {
+    const run = this.run;
+    if (this.world && run) {
       // Edge-triggered inputs fire on exactly one sub-step. On displays faster than the physics
       // rate some frames run no sub-step at all, so the edge is held until one does.
       if (input.hopJustReleased) {
@@ -1599,18 +1669,21 @@ export class GameEngine {
         this.pendHopCharge = input.hopCharge;
       }
       if (input.barspinPressed) this.pendBarspin = true;
-      if (this.world.wind) this.world.wind.t = this.runStats.elapsedTime; // gusts follow the run clock
+      // (A solo run's gusts follow its step clock, set in run.step; a race's follow the race clock.)
+      if (mp && this.world.wind) this.world.wind.t = this.runStats.elapsedTime;
       while (this.physicsAccum >= fixedDt) {
         input.hopJustReleased = first && this.pendHop;
         input.barspinPressed = first && this.pendBarspin;
         if (input.hopJustReleased) input.hopCharge = this.pendHopCharge;
-        this.physics.step(fixedDt, input, this.world);
+        // Quantises the input, steps the physics, and (solo) finds GO, checkpoints and the finish.
+        const flags = run.step(input);
         this.physicsAccum -= fixedDt;
         if (first) {
           this.pendHop = false;
           this.pendBarspin = false;
         }
         first = false;
+        if (!mp) this.afterSoloStep(run, flags);
       }
     }
 
@@ -1639,23 +1712,11 @@ export class GameEngine {
       if (this.runStarted) this.mpClock = Math.max(this.mpClock + dt, Number.isFinite(rc) ? rc : -Infinity);
       else this.mpClock = Number.isFinite(rc) ? rc : this.mpClock + dt;
       if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime = Math.max(0, this.mpClock);
-    } else {
-      if (!this.runStarted && this.world && !s.crashed) {
-        if (s.trailS >= this.world.startS || Math.hypot(s.x - this.world.spawn.x, s.z - this.world.spawn.z) > 16) {
-          this.runStarted = true;
-          this.sound.playCheckpoint();
-          this.pushPopup('GO', 0, '#a3e635');
-          this.events.emit({ type: 'run_go' });
-        }
-      }
-      if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime += dt;
     }
+    // (Solo: the start gate and the clock run on the physics steps, see afterSoloStep.)
 
-    // ---- progress, wrong way, safe respawn point ---------------------------------------------
+    // ---- progress, wrong way (the safe respawn point is kept per step: SoloRun.lastSafeS) -------
     if (s.trailS >= 0 && !s.crashed) {
-      if (s.grounded && s.onTrail && s.speed > 3) {
-        if (s.trailS > this.lastSafeS + 1) this.lastSafeS = s.trailS - 16;
-      }
       const ds = s.trailS - this.prevTrailS;
       if (ds < -0.02 && s.speed > 2.5 && !this.runStats.finished) this.wrongWayTimer += dt;
       else if (ds > 0.01) this.wrongWayTimer = 0;
@@ -1698,7 +1759,8 @@ export class GameEngine {
     }
 
     this.emitTrailParticles(dt, s);
-    this.checkCheckpoints(s);
+    // (Solo runs find their checkpoints step by step, in afterSoloStep.)
+    if (mp && !this.runStats.finished && this.world && checkpointPassed(this.world, s, this.runStats.currentCheckpoint)) this.reachCheckpoint(this.runStats.currentCheckpoint);
     this.tutorial.update(dt);
     this.checkCargoTags(s);
     this.evaluateZoneChallenges();
@@ -1870,15 +1932,24 @@ export class GameEngine {
     }
   }
 
-  private checkCheckpoints(s: BikePhysicsState): void {
-    if (!this.world || this.runStats.finished || s.crashed) return;
-    const cpIdx = this.runStats.currentCheckpoint;
-    if (cpIdx >= this.world.checkpoints.length) return;
-    const cp = this.world.checkpoints[cpIdx];
-    if (s.trailS < cp.s || s.trailS > cp.s + 30) return;
-    if (Math.hypot(s.x - cp.x, s.z - cp.z) > cp.width + 28) return;
+  /** After each physics step of a solo run: the start gate, the clock and checkpoints, on the step clock. */
+  private afterSoloStep(run: SoloRun, flags: number): void {
+    if (flags & STEP_GO) {
+      this.runStarted = true;
+      this.sound.playCheckpoint();
+      this.pushPopup('GO', 0, '#a3e635');
+      this.events.emit({ type: 'run_go' });
+    }
+    // Whole steps since GO: exactly the time the server computes from the run's proof.
+    if (this.runStarted && !this.runStats.finished) this.runStats.elapsedTime = run.elapsed;
+    if (flags & STEP_CHECKPOINT && this.mode === 'riding' && !this.runStats.finished) this.reachCheckpoint(run.lastCheckpoint);
+  }
 
-    this.runStats.currentCheckpoint += 1;
+  /** The rider went through checkpoint `cpIdx` (the last one is the finish). */
+  private reachCheckpoint(cpIdx: number): void {
+    if (!this.world || this.runStats.finished || cpIdx >= this.world.checkpoints.length) return;
+    const cp = this.world.checkpoints[cpIdx];
+    this.runStats.currentCheckpoint = cpIdx + 1;
     this.splitTimes.push(this.runStats.elapsedTime);
     const best = this.mpRace || !this.conditionHome ? undefined : splitsAt(this.profile, this.currentZoneId, this.difficulty);
     const delta = best && best[cpIdx] !== undefined ? this.runStats.elapsedTime - best[cpIdx] : null;
@@ -1896,6 +1967,8 @@ export class GameEngine {
         this.finishNetRace();
         return;
       }
+      // This run's proof for the world boards, ready before anyone hears about the finish.
+      this.worldRun = this.makeWorldRun();
       if (this.currentZoneId === 'skills_park') {
         // The skills park keeps no records (best time, ghost, medal, replay): the tutorial shows its own card.
         this.events.emit({ type: 'finish', stats: { ...this.runStats }, newRecord: false, race: false });

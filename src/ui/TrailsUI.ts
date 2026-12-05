@@ -30,6 +30,8 @@ export interface TrailsHost {
   rivalsHtml?(zone: ZoneId): string;
   /** Wire up the buttons from rivalsHtml inside `el`. */
   bindRivals?(el: HTMLElement): void;
+  /** The world-record line for a trail card ('' when the trail has no world board). */
+  worldHtml?(zone: ZoneId): string;
 }
 
 type MedalName = 'gold' | 'silver' | 'bronze';
@@ -281,6 +283,14 @@ export class TrailsUI {
       ${this.rivals(id as ZoneId)}`;
   }
 
+  private world(id: ZoneId): string {
+    try {
+      return this.host.worldHtml?.(id) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
   private rivals(id: ZoneId): string {
     try {
       return this.host.rivalsHtml?.(id) ?? '';
@@ -314,6 +324,7 @@ export class TrailsUI {
         <div class="tg-eyebrow">TRAIL OF THE DAY · ${esc(formatYmd(today).toUpperCase())}</div>
         ${this.cardBodyHtml(id, meta)}
         ${dailyConditionHtml(id)}
+        ${this.world(id)}
         <div class="zone-stats tg-stats">
           <div><span>Best today</span><strong>${best !== undefined ? formatTime(best) : '—'}</strong></div>
           <div><span>Streak</span><strong>${streak} day${streak === 1 ? '' : 's'}</strong></div>

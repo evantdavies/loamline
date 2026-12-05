@@ -1,3 +1,6 @@
+// First, before any trail is built: the same Math on every browser, so world-board runs re-run
+// exactly on the server (src/verify/detmath.ts).
+import './verify/detmath';
 import './style.css';
 import { GameEngine } from './engine/GameEngine';
 import { UIManager } from './ui/UIManager';

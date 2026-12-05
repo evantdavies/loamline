@@ -161,12 +161,14 @@ interface TrimCorner {
   /** Height of the ground at the middle of the corner. */
   y: number;
 }
+// (Keyed by the world's ground sampler, not the trail: the corners' grip is read through it, and a
+// condition swaps the sampler, so a trail ridden dry and then wet must not keep the dry grip.)
 const trimCornerCache = new WeakMap<object, TrimCorner[]>();
 /** Share of the tyres' grip Easy's corner trim plans with: a beginner's line is not the fastest one. */
 const CORNER_TRIM_MARGIN = 0.8;
 function nextCorner(world: WorldData, trailS: number, reach: number): TrimCorner | null {
   const trail = world.trail;
-  let list = trimCornerCache.get(trail);
+  let list = trimCornerCache.get(world.sampleGround);
   if (!list) {
     list = [];
     for (const c of trail.corners ?? []) {
@@ -180,7 +182,7 @@ function nextCorner(world: WorldData, trailS: number, reach: number): TrimCorner
       list.push({ s0: c.s0, s1: c.s1, radius: c.radius, bankTan, grip: mid.grip, y: mid.height });
     }
     list.sort((a, b) => a.s0 - b.s0);
-    trimCornerCache.set(trail, list);
+    trimCornerCache.set(world.sampleGround, list);
   }
   for (const c of list) {
     if (c.s1 < trailS) continue;
@@ -232,6 +234,65 @@ const wrapPi = (a: number): number => {
 };
 
 type Mode = 'both' | 'rear' | 'front';
+
+// ---- save and restore helpers --------------------------------------------------------------------
+const KNOCK_SEED = 0x2f6b1e93;
+/** Configuration, not riding state: never saved (the run's proof says which bike and level). */
+const CONFIG_KEYS = new Set(['state', 'spec', 'cb', 'tune', 'level', 'pristine']);
+const keyCache = new WeakMap<object, string[]>();
+function riderKeys(p: object): string[] {
+  let keys = keyCache.get(p);
+  if (!keys) {
+    keys = Object.keys(p)
+      .filter((k) => !CONFIG_KEYS.has(k) && typeof (p as Record<string, unknown>)[k] !== 'function')
+      .sort();
+    keyCache.set(p, keys);
+  }
+  return keys;
+}
+/** Strings (and null) as numbers: 0 is null, any string 1 + its FNV-1a hash. Every code seen is remembered for loading. */
+const stringOf = new Map<number, string>();
+export function stateCode(v: string | null | undefined): number {
+  if (v === null || v === undefined) return 0;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < v.length; i++) h = Math.imul(h ^ v.charCodeAt(i), 0x01000193) >>> 0;
+  const c = h + 1;
+  if (!stringOf.has(c)) stringOf.set(c, v);
+  return c;
+}
+for (const v of ['', 'both', 'rear', 'front', 'center', 'rock', 'root', ...Object.keys(SURFACE_PROPS)]) stateCode(v);
+function walkSave(v: unknown, out: number[]): void {
+  if (typeof v === 'number') out.push(v);
+  else if (typeof v === 'boolean') out.push(v ? 1 : 0);
+  else if (typeof v === 'string' || v === null || v === undefined) out.push(stateCode(v as string | null | undefined));
+  else if (typeof v === 'object') for (const k of Object.keys(v as object).sort()) walkSave((v as Record<string, unknown>)[k], out);
+}
+function walkLoad(cur: unknown, a: ArrayLike<number>, pos: { i: number }): unknown {
+  if (typeof cur === 'number') return a[pos.i++];
+  if (typeof cur === 'boolean') return a[pos.i++] !== 0;
+  if (typeof cur === 'string' || cur === null || cur === undefined) {
+    const c = a[pos.i++];
+    if (c === 0) return null;
+    if (stateCode(cur as string | null | undefined) === c) return cur;
+    return stringOf.get(c) ?? '';
+  }
+  if (typeof cur === 'object') {
+    const o = cur as Record<string, unknown>;
+    for (const k of Object.keys(o).sort()) o[k] = walkLoad(o[k], a, pos);
+    return o;
+  }
+  return cur;
+}
+function walkKinds(v: unknown, out: number[]): void {
+  if (typeof v === 'number') out.push(0);
+  else if (typeof v === 'boolean') out.push(1);
+  else if (typeof v === 'string' || v === null || v === undefined) out.push(2);
+  else if (typeof v === 'object') for (const k of Object.keys(v as object).sort()) walkKinds((v as Record<string, unknown>)[k], out);
+}
+function walkNames(v: unknown, name: string, out: string[]): void {
+  if (v !== null && typeof v === 'object') for (const k of Object.keys(v as object).sort()) walkNames((v as Record<string, unknown>)[k], `${name}.${k}`, out);
+  else out.push(name);
+}
 
 /**
  * The bike.
@@ -316,12 +377,83 @@ export class BikePhysics {
   private envF: Envelope = { h: 0, at: 0, contact: 0, kind: null };
   private envR: Envelope = { h: 0, at: 0, contact: 0, kind: null };
   private envT: Envelope = { h: 0, at: 0, contact: 0, kind: null };
+  /** State of the generator behind the knock off line on a heavy landing (see `knockRandom`). */
+  private knock = KNOCK_SEED;
+  /** Every riding field as constructed: `reset` starts from it, so nothing carries over from an earlier ride. */
+  private readonly pristine: Float64Array;
 
   constructor(spec: BikeSpec, callbacks: PhysicsCallbacks) {
     this.spec = spec;
     // Whips and tabletops are scored by the landing that follows them (see bankStyle).
     this.cb = { ...callbacks, onLanding: (q, ...rest) => (this.bankStyle(q), callbacks.onLanding(q, ...rest)) };
     this.state = this.createInitialState(0, 0, 0, 0);
+    this.pristine = this.saveState();
+  }
+
+  // ===========================================================================================
+  // SAVE AND RESTORE
+  // ===========================================================================================
+  // A run's proof (src/verify) carries the whole riding state every couple of seconds, and the
+  // server re-runs the physics from it. The state is found by walking the instance, so a field added
+  // later is covered without touching this: `state` first, then every own field in key order, minus
+  // the configuration (spec, callbacks, tuning, level). Numbers are stored as they are, booleans as
+  // 0 / 1, strings and null as a code (see stateCode), nested plain objects (the wheel envelopes)
+  // field by field.
+
+  /** Every field that changes while riding, as numbers (layout: `stateLayout`). */
+  public saveState(): Float64Array {
+    const out: number[] = [];
+    walkSave(this.state, out);
+    for (const k of riderKeys(this)) walkSave((this as unknown as Record<string, unknown>)[k], out);
+    return Float64Array.from(out);
+  }
+
+  /** Put back a state from `saveState` (of a physics with the same code). False, and nothing changed, if it does not fit. */
+  public loadState(a: ArrayLike<number>): boolean {
+    if (a.length !== this.stateLength()) return false;
+    for (let i = 0; i < a.length; i++) if (typeof a[i] !== 'number') return false;
+    const pos = { i: 0 };
+    this.state = walkLoad(this.state, a, pos) as BikePhysicsState;
+    const self = this as unknown as Record<string, unknown>;
+    for (const k of riderKeys(this)) self[k] = walkLoad(self[k], a, pos);
+    return true;
+  }
+
+  /** Name of each number in `saveState` ('state.x', 'slip', 'envF.h'...), for reports. */
+  public stateLayout(): string[] {
+    const names: string[] = [];
+    walkNames(this.state, 'state', names);
+    for (const k of riderKeys(this)) walkNames((this as unknown as Record<string, unknown>)[k], k, names);
+    return names;
+  }
+
+  /** What each number in `saveState` is: 0 a number, 1 a boolean, 2 a string or null (a code). */
+  public stateKinds(): Uint8Array {
+    const kinds: number[] = [];
+    walkKinds(this.state, kinds);
+    for (const k of riderKeys(this)) walkKinds((this as unknown as Record<string, unknown>)[k], kinds);
+    return Uint8Array.from(kinds);
+  }
+
+  private stateLength(): number {
+    const out: number[] = [];
+    walkSave(this.state, out);
+    let n = out.length;
+    for (const k of riderKeys(this)) {
+      out.length = 0;
+      walkSave((this as unknown as Record<string, unknown>)[k], out);
+      n += out.length;
+    }
+    return n;
+  }
+
+  /** 0..1 from the knock generator (mulberry32): random-looking, but the same for every replay of a run. */
+  private knockRandom(): number {
+    this.knock = (this.knock + 0x6d2b79f5) >>> 0;
+    let t = this.knock;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
 
   public setSpec(spec: BikeSpec): void {
@@ -399,10 +531,15 @@ export class BikePhysics {
       trailS: 0,
       onTrail: true,
       sliding: 0,
+      rough: 0,
     };
   }
 
   public reset(x: number, y: number, z: number, yaw: number, speed = 0): void {
+    // Everything back to as built first (spin timers, wobble phase, the knock generator...), so where
+    // the bike is put down is all that decides what it does next: a replay of a run from any reset
+    // rides exactly the same.
+    if (this.pristine) this.loadState(this.pristine);
     this.state = this.createInitialState(x, y, z, yaw);
     this.state.speed = speed;
     this.mode = 'both';
@@ -1787,7 +1924,7 @@ export class BikePhysics {
     if (heavy > 0) {
       // A landing that cost speed beyond the soft part (cased, or long to the flat) is not a clean
       // one: it does not bank the combo. Near the limit it knocks the bike off line as well.
-      if (heavy > 0.3) this.yawRate += (Math.random() - 0.5) * 1.2 * heavy;
+      if (heavy > 0.3) this.yawRate += (this.knockRandom() - 0.5) * 1.2 * heavy;
       this.cb.onLanding('sketchy', into, peak, airTime, isDrop, heavy);
     } else if (absErr < 0.24 && sideways < 0.3 && into <= soft) {
       this.cb.onLanding('stomped', into, peak, airTime, isDrop, heavy);
@@ -1795,7 +1932,7 @@ export class BikePhysics {
       this.cb.onLanding('clean', into, peak, airTime, isDrop, heavy);
     } else {
       s.speed *= 0.8;
-      this.yawRate += (Math.random() - 0.5) * 1.2;
+      this.yawRate += (this.knockRandom() - 0.5) * 1.2;
       this.cb.onLanding('sketchy', into, peak, airTime, isDrop, heavy);
     }
   }

@@ -18,6 +18,10 @@
     "test:map": "node tests/minimap/run.mjs",
     "test:migration": "node tests/migration/run.mjs",
     "test:relay": "node tests/relay/public.test.mjs",
+    "test:verify": "node tests/verify/run.mjs",
+    "build:verifier": "node tools/verify/build-server-bundle.mjs",
+    "test:leaderboard": "node tests/leaderboard/run.mjs",
+    "test:online": "node tests/online/run.mjs",
     "icons": "node tools/icons/render.mjs"
   },
   "dependencies": {

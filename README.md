@@ -333,10 +333,52 @@ as a link, with no server or account: the whole run is packed into the link itse
   and best split times are dropped (the best time stays), and an older rival link says so: a link
   recorded before the trails were rebuilt is refused with a note that the trail has changed since.
 - **Times in links are not verified.** Anyone can edit a link, so this is for racing friends, not a
-  leaderboard.
+  leaderboard (the [world boards](#world-boards) are).
 - The run sits in the `#g=` part of the address, which browsers never send to a web server. If a
   page address has several things, a `?room=` invite wins, then a ghost, then a `?trail=`.
 - `npm run test:ghost` runs the link codec, fuzz and storage tests.
+
+## World boards
+
+Every built-in trail and the trail of the day has a world board at each rider level (Easy, Normal and
+Expert are separate boards). No time on a board comes from the game: the game sends a record of the
+run (the input on every physics step, plus a snapshot of the bike every 2 s), and the server rebuilds
+the trail, rides the run again and times it itself.
+
+- **Posting:** a solo finish on a board trail posts by itself. The finish card shows **World #12 of
+  340 · new personal best** (or **your best 1:29.41**) and a **World board ›** button. The first
+  time, the card asks for a rider name: the made-up "Rider 1234" is never posted, and a name that
+  the filter refuses says so before anything is sent (the server checks again).
+- **What counts:** solo runs in the trail's own conditions (standard; the trail of the day in the
+  day's conditions, for a day either side of its date). Rewinds (**R**, a crash, the stuck rewind)
+  only cost time; anything that puts you further down the trail (the stuck rule's carry past a hole,
+  the session marker warp) leaves the run off the board, and the card says why. Multiplayer, replays,
+  the skills park, random trails and the builder have no board. The time is the simulation's own
+  (physics steps from the start gate to the finish), the same time the finish card shows, so a lag
+  spike never costs time.
+- **Trail cards:** a **World record 1:23.45 · Name** line at the picked level; it opens the board.
+  The records are fetched once when the trail list opens, and kept for a minute.
+- **The board:** level tabs (LB / RB, Q / E), the top 20 with bike and date, your own row
+  highlighted (or added below with your place). **Race** on any entry loads its ghost and starts the
+  trail against it, as a ghost link does (the ghost is kept with your rivals on that trail).
+- **No connection:** a run that could not be posted (offline, or the server busy or down) waits on
+  this device (five at most, the best per board) and posts at the next start, when the connection
+  comes back, or after the next finish. **Update the game to post to the world board** means this
+  version and the server's differ: reload (a run is kept for an hour in case the server is the one
+  catching up).
+- **Settings:** **Post my times to the world boards** (on). Your rider name, bike and times are shown
+  publicly; nothing else is sent. The player id is a random number made on this device (it is the
+  key to your entries), and the server keeps only a hash of it.
+- **Where:** the boards are served by the multiplayer server (`relay/lan-host.mjs`, see
+  [`relay/README.md`](relay/README.md)). The game finds it from `VITE_RELAY_URL` (`wss://host` →
+  `https://host`), or the LAN host's page; with neither, or with `?net=local` / `?net=p2p` (which keep
+  the page off the relay), the boards are hidden. Test hook: `localStorage.loamline_lb_base` (a base
+  URL, or `off`).
+- Code: `src/online/` (API client, pending queue), `src/ui/WorldBoardUI.ts` (finish row, trail cards,
+  board panel, setting), `src/verify/` (proofs and the verifier). Tests: `npm run test:online`
+  (client and queue, mocked); `node tests/online/e2e.mjs <game url>` (a browser against a fake API:
+  post, board, Race, the queue across a reload; `LB_BASE=<url>` runs it against a real server,
+  `SHOTS=<dir>` saves screenshots).
 
 ## How it works
 

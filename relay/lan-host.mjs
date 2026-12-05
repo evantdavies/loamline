@@ -16,6 +16,15 @@
 //   RELAY_SHOW_FORWARDING=1  makes /relay-info and the welcome frame also show the caller its own
 //                  forwarding headers and the address the caps use, to find TRUST_PROXY on a new host.
 //
+// World boards (relay/leaderboard*.mjs, see relay/README.md) are on only when LEADERBOARD_DB is set:
+//   LEADERBOARD_DB     path of the SQLite file (created with its folder if missing)
+//   LB_ADMIN_TOKEN     enables the admin endpoints (Authorization: Bearer <token>)
+//   TRUST_PROXY_HTTP   proxy hops in front of plain HTTP requests (default TRUST_PROXY); some hosts
+//                      add one more hop to HTTP than to WebSocket upgrades
+//   LB_VERIFIER        verifier bundle (default relay/dist/verifier.mjs next to this file)
+//   LB_VERIFY_TIMEOUT_MS, LB_WORKER_HEAP_MB, LB_WORLD_CACHE  time and heap limits of the checker,
+//                      and how many built trails it keeps
+//
 // Relay protocol (see src/net/transports/relay.ts for the client):
 //   connect   ws://host:port/room/<room>?id=<peerId>&k=<secret>
 //             (k: random per connection attempt series; only the same k may take over a live id)
@@ -88,6 +97,7 @@ if (!Number.isInteger(trustProxy) || trustProxy < 0 || trustProxy > 5) {
 }
 const distDir = distArg ? path.resolve(distArg) : path.resolve(here, '../dist');
 const serveStatic = fs.existsSync(path.join(distDir, 'index.html'));
+const boardsDb = process.env.LEADERBOARD_DB || '';
 
 // ---- static files -------------------------------------------------------------------------------
 const TYPES = {
@@ -205,6 +215,10 @@ function onHttp(req, res) {
     plain(res, 400, 'Bad request\n');
     return;
   }
+  if (url.pathname === '/api/lb' || url.pathname.startsWith('/api/lb/')) {
+    onBoards(req, res, url);
+    return;
+  }
   if (url.pathname === '/relay-info') {
     // Readable from any page: the game checks the relay is up before choosing it, and this holds
     // nothing private.
@@ -276,17 +290,17 @@ const rooms = new Map();
 /** ip -> { sockets, rooms: Map<roomName, count> } */
 const perIp = new Map();
 
-function ipOf(req) {
+function ipOf(req, hops = trustProxy) {
   const socketIp = (req.socket.remoteAddress || '?').replace(/^::ffff:/, '');
-  if (trustProxy === 0) return socketIp;
-  // Each proxy appends the address it heard from, so the client is `trustProxy` entries from the
-  // end. Anything further left was written by the client and can't be trusted.
+  if (hops === 0) return socketIp;
+  // Each proxy appends the address it heard from, so the client is `hops` entries from the end.
+  // Anything further left was written by the client and can't be trusted.
   const raw = req.headers['x-forwarded-for'];
   const chain = (Array.isArray(raw) ? raw.join(',') : raw || '')
     .split(',')
     .map((a) => a.trim())
     .filter(Boolean);
-  const ip = chain[chain.length - trustProxy];
+  const ip = chain[chain.length - hops];
   return ip ? ip.replace(/^::ffff:/, '').toLowerCase() : socketIp;
 }
 
@@ -536,6 +550,68 @@ const sweeper = setInterval(() => {
   }
 }, SWEEP_MS);
 
+// ---- world boards (only with LEADERBOARD_DB) -----------------------------------------------------
+/** null: off; 'starting' | 'failed' while not serving; else the running boards. */
+let boards = boardsDb ? 'starting' : null;
+
+function onBoards(req, res, url) {
+  if (boards && typeof boards === 'object') {
+    // The boards answer every error themselves; this only guards the relay against a bug in them.
+    boards.handle(req, res, url).catch((err) => {
+      console.error('[boards] unexpected error:', err && err.stack ? err.stack : err);
+      if (!res.headersSent) res.writeHead(500).end();
+    });
+    return;
+  }
+  const off = boards === null;
+  // Readable across origins too, so a page elsewhere learns "no boards here" instead of a network error.
+  const origin = req.headers.origin;
+  const cors = typeof origin === 'string' && originAllowed(req) ? { 'access-control-allow-origin': origin, vary: 'origin' } : {};
+  res.writeHead(off ? 404 : 503, { ...BASE_HEADERS, ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(
+    JSON.stringify(
+      off
+        ? { ok: false, code: 'bad', reason: 'World boards are not enabled on this server.' }
+        : { ok: false, code: 'busy', reason: 'The world boards are not available right now.' },
+    ),
+  );
+}
+
+/** Loaded on demand so the LAN host never touches SQLite or the verifier. Never stops the relay. */
+async function startBoards() {
+  try {
+    const hopsRaw = process.env.TRUST_PROXY_HTTP;
+    const httpHops = hopsRaw === undefined || hopsRaw === '' ? trustProxy : Number(hopsRaw);
+    if (!Number.isInteger(httpHops) || httpHops < 0 || httpHops > 5) throw new Error('TRUST_PROXY_HTTP needs a whole number from 0 to 5');
+    const { startLeaderboard } = await import('./leaderboard.mjs');
+    const lb = await startLeaderboard({
+      dbPath: boardsDb,
+      verifierPath: process.env.LB_VERIFIER || path.join(here, 'dist/verifier.mjs'),
+      adminToken: process.env.LB_ADMIN_TOKEN || '',
+      clientIp: (req) => ipOf(req, httpHops),
+      originAllowed,
+      showForwarding,
+      timeoutMs: Number(process.env.LB_VERIFY_TIMEOUT_MS) || 0,
+      heapMb: Number(process.env.LB_WORKER_HEAP_MB) || 0,
+      worldCache: Number(process.env.LB_WORLD_CACHE) || 0,
+    });
+    if (shuttingDown) {
+      lb.close();
+      return;
+    }
+    boards = lb;
+    const i = lb.info;
+    console.log(
+      `World boards on: ${path.resolve(boardsDb)}, rules ${i.rules}, season ${i.season}, ` +
+        `${Math.round(i.timeoutMs / 1000)} s per proof, ${i.worldCache} trail${i.worldCache === 1 ? '' : 's'} cached, ` +
+        `admin ${process.env.LB_ADMIN_TOKEN ? 'on' : 'off'}`,
+    );
+  } catch (err) {
+    boards = 'failed';
+    console.error(`World boards OFF (the relay is unaffected): ${err && err.message ? err.message : err}`);
+  }
+}
+
 // ---- start --------------------------------------------------------------------------------------
 const server = http.createServer(onHttp);
 server.on('upgrade', onUpgrade);
@@ -560,11 +636,17 @@ server.listen(port, bindHost, () => {
   for (const a of addrs) console.log(`  other devices:   http://${a}:${port}/`);
   if (!addrs.length) console.log('  (no network address found: are you connected to Wi-Fi/Ethernet?)');
   console.log('Press Ctrl+C to stop.');
+  if (boardsDb) startBoards();
 });
 
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   clearInterval(sweeper);
   for (const ws of wss.clients) ws.terminate();
+  // The database closes first and synchronously, so a deploy's SIGTERM always leaves it clean.
+  if (boards && typeof boards === 'object') boards.close().catch(() => {});
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 500).unref();
 }

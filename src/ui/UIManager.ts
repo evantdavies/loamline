@@ -9,6 +9,7 @@ import { MultiplayerUI } from './MultiplayerUI';
 import { TutorialUI } from './TutorialUI';
 import { CaptureUI } from './CaptureUI';
 import { GhostShareUI } from './GhostShareUI';
+import { WorldBoardUI } from './WorldBoardUI';
 import { TrailsUI } from './TrailsUI';
 import { ConditionsUI, pickerHtml } from './ConditionsUI';
 import { bindLevelSetting, LevelsUI, levelPickerHtml, levelSettingRowHtml, levelTagHtml } from './LevelsUI';
@@ -55,6 +56,8 @@ export class UIManager {
   private capture: CaptureUI;
   /** Ghost links: challenge card, rival chips, share buttons, HUD gap (see GhostShareUI). */
   private ghostShare: GhostShareUI;
+  /** World boards: finish row, trail-card records, the board panel, posting (see WorldBoardUI). */
+  private boards: WorldBoardUI;
   /** Generated trails: daily, random, shared trail links, the builder (see TrailsUI). */
   private trails: TrailsUI;
   /** Riding conditions: trail-card pickers, finish block, HUD chip (see ConditionsUI). */
@@ -98,8 +101,10 @@ export class UIManager {
         this.render();
       },
     });
+    this.boards = new WorldBoardUI(engine, { race: (code) => this.ghostShare.raceCode(code) });
     this.trails = new TrailsUI(engine, {
       render: () => this.render(),
+      worldHtml: (z) => this.boards.cardHtml(z),
       openIntro: (z) => {
         this.pendingZone = z;
         this.menuSub = 'intro';
@@ -169,6 +174,7 @@ export class UIManager {
       this.render();
       return;
     }
+    this.boards.onRunFinished();
     this.finishModalData = { stats, newRecord, coinsEarned };
     this.render();
   }
@@ -388,6 +394,7 @@ export class UIManager {
             </div>
             <span class="btn accent zone-cta">Ride →</span>
           </div>
+          ${this.boards.cardHtml(z.id)}
           ${this.ghostShare.zoneCardHtml(z.id)}
           ${pickerHtml(this.engine, z.id)}
           <div class="progress-track" title="Tasks ${doneCount}/${z.challenges.length}"><div class="progress-fill" style="width:${pct}%;background:${z.accent}"></div></div>
@@ -698,6 +705,7 @@ ${musicSettingRowHtml(s)}
               </div>
               <span class="ui-switch"><input id="set-ghost" type="checkbox" ${s.ghost ? 'checked' : ''} /><i></i></span>
             </label>
+${this.boards.settingsRowHtml()}
 
             <label class="setting-row clickable">
               <div>
@@ -843,6 +851,7 @@ ${musicSettingRowHtml(s)}
     this.levels.bind(this.root);
     this.bindSettingsControls();
     bindInstall(this.root);
+    if (this.menuSub === 'zones') this.boards.onTrailList();
   }
 
   private bindSettingsControls(): void {
@@ -940,6 +949,7 @@ ${musicSettingRowHtml(s)}
         this.engine.applySettings();
       });
     }
+    this.boards.bindSettings(this.root);
   }
 
   // ==================== MY GARAGE (INTERACTIVE 3D!) ====================
@@ -1611,6 +1621,7 @@ ${musicSettingRowHtml(s)}
           <div class="panel-body">
             ${offCond ? '' : `<div class="fin-targets">${row('gold')}${row('silver')}${row('bronze')}</div>
             <div class="fin-chase${chase ? '' : ' done'}">${chaseHtml}</div>`}
+            ${this.boards.finishHtml()}
             ${this.conditions.finishHtml(st)}
             ${this.levels.nudgeHtml(st)}
             <div class="fin-grid">
@@ -1673,6 +1684,7 @@ ${musicSettingRowHtml(s)}
 
     this.bindSettingsControls();
     this.trails.bindFinish(this.root);
+    this.boards.bindFinish(this.root);
     this.tutorialUi.bindPause(this.root);
 
     this.root.querySelectorAll('[data-finish-act]').forEach((el) => {
