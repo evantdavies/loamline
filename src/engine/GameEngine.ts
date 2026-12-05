@@ -1321,7 +1321,7 @@ export class GameEngine {
 
     if (this.captureHold === 'photo') {
       // Photo mode: the world holds still and the capture code moves the camera.
-    } else if (this.mode === 'riding') this.updateRiding(rawDt);
+    } else if (this.mode === 'riding') this.updateRiding(rawDt, this.debugAutoRide > 0 ? this.autoRideInput(rawDt) : undefined);
     else if (this.mode === 'menu') {
       if (!this.updateSpectating(rawDt)) this.updateMenuCamera(rawDt);
     }
@@ -1474,6 +1474,35 @@ export class GameEngine {
       }
       this.updateRiding(1 / 60, o);
     }
+  }
+
+  /**
+   * Test hook: let the debugSim autopilot ride in real time (frames rendered as a player sees them), for
+   * recording and frame-rate checks. 0 = off; otherwise the pedalling cap in m/s, as in `debugSim`.
+   */
+  public debugAutoRide = 0;
+  /** Test hook for `debugAutoRide`: throw a whip off every jump, -1 left / 1 right (0 = none). */
+  public debugAutoWhip = 0;
+
+  private autoRideInput(dt: number): Partial<InputState> {
+    if (!this.world || this.paused) return {};
+    const a = this.debugPilot.step(this.world, this.physics.state, this.getActiveBikeSpec(), this.difficulty, Math.min(dt, 1 / 20), { pedalTo: this.debugAutoRide, lane: this.debugLane });
+    const o: Partial<InputState> = { steer: a.steer, lean: a.lean, throttle: a.throttle, brake: a.brake };
+    // Optional whips, thrown as the skills park teaches: lean from just before the lip, let go at the top.
+    if (this.debugAutoWhip !== 0) {
+      const st = this.physics.state;
+      let nearLip = false;
+      for (const f of this.world.trail.feats) {
+        if (f.lipAt === undefined) continue;
+        const d = f.s0 + f.lipAt - st.trailS;
+        if (d > -0.5 && d < Math.max(1.5, st.speed * 0.25)) nearLip = true;
+      }
+      if ((st.grounded && nearLip) || (!st.grounded && st.vy > 0.3)) o.lean = this.debugAutoWhip;
+    }
+    if (a.hopHeld) o.hopHeld = true;
+    if (a.hopJustReleased) o.hopJustReleased = true;
+    if (a.hopHeld || a.hopJustReleased) o.hopCharge = a.hopCharge;
+    return o;
   }
 
   /** Test hook: put the rider on the trail at distance s (see `placeAt`). */
