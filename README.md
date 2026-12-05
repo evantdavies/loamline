@@ -279,8 +279,12 @@ Ride with up to eight friends live, on desktop or phone.
   marked DNF, and riders who left or retired are flagged. The host chooses **Race again** or
   **Back to lobby**.
 - Everyone needs the same version of the game: a player on an older page is told to reload.
-- **Same network, public site:** everyone opens the normal link and shares a room code. Browsers
-  connect directly to each other; the internet is only used to find each other.
+- **Anywhere, public site:** everyone opens the normal link and shares the room code or invite
+  link. Rooms run through Loamline's multiplayer server (the relay below, hosted online), which
+  works on any network, phones on mobile data included. If the server doesn't answer within a few
+  seconds, the room connects browsers directly to each other instead (that can fail on mobile data
+  and strict school or office networks), and its invite link sends friends the same way.
+  `?net=p2p` forces direct connections. See [`relay/README.md`](relay/README.md#online-server).
 - **Same network, no internet:** run `npm run build && npm run lan` on one computer and open the
   address it prints on every device. See [`relay/README.md`](relay/README.md). Phones should use
   this route.
