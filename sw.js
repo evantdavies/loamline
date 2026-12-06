@@ -1,5 +1,5 @@
-const LL_VERSION = "3ea4f0070e29";
-const LL_PRECACHE = ["assets/ClipExport-BRWd5d8b.js","assets/MusicEngine-FBDA2ybW.js","assets/MusicScore-Ds4nSOQ3.js","assets/PhotoMode-BM0coOub.js","assets/RecordedMusic-CO8lK35x.js","assets/TrailBuilderUI-D2vMDLx-.js","assets/TrailBuilderUI-hLLMEanR.css","assets/captureShared-DtNtvcLn.js","assets/common-BokmEV9Y.js","assets/index-BSPmXOGA.css","assets/index-uakWY9zA.js","assets/local-_tXoY66v.js","assets/p2p-CvWZ0K6i.js","assets/relay-CrNXZNkt.js","icons/apple-touch-icon.png","icons/favicon-32.png","icons/icon-192.png","icons/icon-512.png","icons/icon.svg","icons/maskable-192.png","icons/maskable-512.png","index.html","manifest.webmanifest"];
+const LL_VERSION = "be0bffe573b6";
+const LL_PRECACHE = ["assets/ClipExport-BRWd5d8b.js","assets/MusicEngine-FBDA2ybW.js","assets/MusicScore-Ds4nSOQ3.js","assets/PhotoMode-kZWwcOg0.js","assets/RecordedMusic-CO8lK35x.js","assets/TrailBuilderUI-DpK8vCNv.js","assets/TrailBuilderUI-hLLMEanR.css","assets/captureShared-DtNtvcLn.js","assets/common-BokmEV9Y.js","assets/index-BSPmXOGA.css","assets/index-T_4cuUba.js","assets/local-_tXoY66v.js","assets/p2p-CvWZ0K6i.js","assets/relay-CrNXZNkt.js","icons/apple-touch-icon.png","icons/favicon-32.png","icons/icon-192.png","icons/icon-512.png","icons/icon.svg","icons/maskable-192.png","icons/maskable-512.png","index.html","manifest.webmanifest","sfx/bike.0c4cae7daf.mp3","sfx/weather.21a63125e1.mp3"];
 /* Loamline service worker. Hand-written, no dependencies.
  *
  * The build (tools/pwa/swPlugin.ts) prepends two constants to this file:
@@ -11,6 +11,8 @@ const LL_PRECACHE = ["assets/ClipExport-BRWd5d8b.js","assets/MusicEngine-FBDA2yb
  *   built assets (hashed names)                          cache first, then network (and keep it)
  *   music/*.mp3                                          cache on first play, bounded (MUSIC_LIMIT)
  *   music/manifest.json                                  network first, then cache
+ *   sfx/* (sound bundles, content-hashed names)          cache first; bike and weather are precached,
+ *                                                        a theme's ambience is kept once heard
  *   Google Fonts                                         cache first, refreshed in the background
  *   everything else (multiplayer, other sites)           not touched
  *
@@ -25,6 +27,7 @@ const LL_PRECACHE = ["assets/ClipExport-BRWd5d8b.js","assets/MusicEngine-FBDA2yb
 const SHELL = `loamline-shell-${LL_VERSION}`;
 const MUSIC = 'loamline-music-v1';
 const FONTS = 'loamline-fonts-v1';
+const SFX = 'loamline-sfx-v1';
 const META = 'loamline-meta';
 const MUSIC_LIMIT = 48 * 1024 * 1024;
 const NET_TIMEOUT = 3500;
@@ -180,6 +183,26 @@ async function trimMusic(cache, url, size) {
   await meta.put('music', new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
 }
 
+/**
+ * Sound bundles. The name carries a content hash, so a cached copy is never stale. The precached
+ * ones (bike, weather) are found in the shell cache; a theme's ambience is kept in its own cache on
+ * first use, and older versions of the same set are dropped then.
+ */
+async function sfx(request, path) {
+  const hit = await caches.match(request);
+  if (hit) return hit;
+  const res = await fetch(request);
+  if (res.ok && res.type === 'basic' && res.status === 200) {
+    const cache = await caches.open(SFX);
+    const set = path.slice('sfx/'.length).split('.')[0];
+    for (const req of await cache.keys()) {
+      if (req.url !== request.url && rel(new URL(req.url)).startsWith(`sfx/${set}.`)) await cache.delete(req);
+    }
+    await cache.put(request, res.clone());
+  }
+  return res;
+}
+
 async function fonts(request) {
   const cache = await caches.open(FONTS);
   const hit = await cache.match(request);
@@ -220,6 +243,10 @@ self.addEventListener('fetch', (event) => {
     if (path === 'music/manifest.json') event.respondWith(networkFirst(req, MUSIC, null));
     else if (req.headers.has('range')) return;
     else event.respondWith(music(req));
+    return;
+  }
+  if (path.startsWith('sfx/')) {
+    if (!req.headers.has('range')) event.respondWith(sfx(req, path));
     return;
   }
   if (path.startsWith('assets/') || path.startsWith('icons/')) {
