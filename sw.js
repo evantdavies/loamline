@@ -1,5 +1,5 @@
-const LL_VERSION = "9cbf1b5657b9";
-const LL_PRECACHE = ["assets/ClipExport-BRWd5d8b.js","assets/MusicEngine-FBDA2ybW.js","assets/MusicScore-Ds4nSOQ3.js","assets/PhotoMode-D5ylJA0K.js","assets/RecordedMusic-CO8lK35x.js","assets/TrailBuilderUI-1b8oISco.js","assets/TrailBuilderUI-hLLMEanR.css","assets/captureShared-DtNtvcLn.js","assets/common-BokmEV9Y.js","assets/index-DPSxeykw.css","assets/index-DWLuJEH4.js","assets/local-_tXoY66v.js","assets/p2p-CvWZ0K6i.js","assets/relay-CrNXZNkt.js","icons/apple-touch-icon.png","icons/favicon-32.png","icons/icon-192.png","icons/icon-512.png","icons/icon.svg","icons/maskable-192.png","icons/maskable-512.png","index.html","manifest.webmanifest"];
+const LL_VERSION = "3ea4f0070e29";
+const LL_PRECACHE = ["assets/ClipExport-BRWd5d8b.js","assets/MusicEngine-FBDA2ybW.js","assets/MusicScore-Ds4nSOQ3.js","assets/PhotoMode-BM0coOub.js","assets/RecordedMusic-CO8lK35x.js","assets/TrailBuilderUI-D2vMDLx-.js","assets/TrailBuilderUI-hLLMEanR.css","assets/captureShared-DtNtvcLn.js","assets/common-BokmEV9Y.js","assets/index-BSPmXOGA.css","assets/index-uakWY9zA.js","assets/local-_tXoY66v.js","assets/p2p-CvWZ0K6i.js","assets/relay-CrNXZNkt.js","icons/apple-touch-icon.png","icons/favicon-32.png","icons/icon-192.png","icons/icon-512.png","icons/icon.svg","icons/maskable-192.png","icons/maskable-512.png","index.html","manifest.webmanifest"];
 /* Loamline service worker. Hand-written, no dependencies.
  *
  * The build (tools/pwa/swPlugin.ts) prepends two constants to this file:
