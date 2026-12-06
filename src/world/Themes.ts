@@ -13,6 +13,22 @@ export type PropKind =
   | 'yucca'
   | 'fern';
 
+export interface ThemeLook {
+  /** Low haze layer, as a multiple of the default (1). */
+  haze?: number;
+  /** Colour grade: tint multiplied into the shadows and into the highlights. */
+  shadowTint?: [number, number, number];
+  highTint?: [number, number, number];
+  saturation?: number;
+  contrast?: number;
+  /** Ripple strength on open water, 0..1 (default 1; ice and still pools take less). */
+  waves?: number;
+  /** Bedding lines and stains on steep rock, 0..1 (default 0.5). */
+  rock?: number;
+  /** Light shafts from the sun, 0..1. */
+  rays?: number;
+}
+
 export interface ZoneTheme {
   // --- sky & light ---
   skyTop: number;
@@ -79,6 +95,8 @@ export interface ZoneTheme {
   motes: { color: number; count: number; size: number; drift: [number, number, number]; opacity: number };
   birds: number;
   ambience: { wind: number; tone: number; birdsong: number };
+  /** Rendering-only finish: haze and the colour grade (src/world/Look.ts, src/engine/PostFx.ts). All optional. */
+  look?: ThemeLook;
   /** Night ride: stars and a moon in the sky, a lamp on the bars, lanterns along the trail. */
   night?: { stars: number; lantern: number; lamp: number };
 }
@@ -151,6 +169,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xfff2b0, count: 340, size: 0.055, drift: [0.5, 0.12, 0.25], opacity: 0.6 },
     birds: 7,
     ambience: { wind: 0.45, tone: 420, birdsong: 1.6 },
+    look: { haze: 1, shadowTint: [0.94, 0.98, 1.08], highTint: [1.05, 1.01, 0.94], contrast: 1.03, rays: 0.5 },
   },
 
   // Desert sunset: red rock, long shadows, big sky.
@@ -219,6 +238,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xffc890, count: 300, size: 0.07, drift: [1.6, 0.05, 0.5], opacity: 0.6 },
     birds: 4,
     ambience: { wind: 0.8, tone: 620, birdsong: 0.25 },
+    look: { rock: 0.8, haze: 0.8, shadowTint: [0.98, 0.93, 1.1], highTint: [1.06, 1.0, 0.92], contrast: 1.04, rays: 0.6 },
   },
 
   // Misty old-growth forest: dark, damp and close.
@@ -290,6 +310,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xe6ffd0, count: 420, size: 0.055, drift: [0.15, -0.22, 0.1], opacity: 0.55 },
     birds: 3,
     ambience: { wind: 0.3, tone: 300, birdsong: 2.4 },
+    look: { haze: 1.3, shadowTint: [0.9, 1.0, 1.03], highTint: [1.07, 1.04, 0.9], contrast: 1.02, rays: 0.9 },
   },
 
   // Abandoned slate quarry under a crisp midday sky.
@@ -357,6 +378,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xf0f4f8, count: 220, size: 0.06, drift: [0.8, 0.04, 0.3], opacity: 0.5 },
     birds: 6,
     ambience: { wind: 0.55, tone: 520, birdsong: 0.9 },
+    look: { rock: 1, haze: 1.25, shadowTint: [0.95, 0.98, 1.07], highTint: [1.03, 1.01, 0.97], contrast: 1.04, rays: 0.5 },
   },
 
   // Late-October woodland an hour before sunset: copper, gold and long shadows.
@@ -428,6 +450,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xf0a23c, count: 460, size: 0.1, drift: [0.7, -0.75, 0.3], opacity: 0.85 },
     birds: 5,
     ambience: { wind: 0.5, tone: 380, birdsong: 0.9 },
+    look: { haze: 1.1, shadowTint: [0.96, 0.94, 1.07], highTint: [1.07, 1.0, 0.9], contrast: 1.03, rays: 0.8 },
   },
 
   // A lantern-lit jump park under a full moon.
@@ -495,6 +518,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xd8ff6a, count: 300, size: 0.085, drift: [0.12, 0.05, 0.1], opacity: 0.95 },
     birds: 0,
     ambience: { wind: 0.35, tone: 260, birdsong: 0 },
+    look: { haze: 0.6, shadowTint: [0.9, 0.96, 1.1], highTint: [1.0, 1.0, 1.0], rays: 0.3 },
     night: { stars: 1, lantern: 0xffc46a, lamp: 0xfff0d2 },
   },
 
@@ -563,6 +587,7 @@ export const THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xffffff, count: 520, size: 0.07, drift: [1.4, -1.1, 0.4], opacity: 0.8 },
     birds: 3,
     ambience: { wind: 1.0, tone: 760, birdsong: 0.1 },
+    look: { haze: 1, shadowTint: [0.93, 0.96, 1.1], highTint: [1.07, 1.0, 0.94], contrast: 1.03, rays: 0.7 },
   },
 };
 

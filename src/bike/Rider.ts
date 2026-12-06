@@ -382,6 +382,10 @@ const OPEN_FINGER = [-0.42, -1.0, -1.4];
 const SPREAD_FINGER = [-0.1, -0.3, -0.48];
 const OPEN_INDEX = [-0.3, -0.8, -1.15];
 
+/** Crease angles (degrees) below which the kit and the helmet shell are shaded smooth. */
+const SOFT = 58;
+const SHELL_SOFT = 38;
+
 export class Rider {
   public group = new THREE.Group();
   public triangles = 0;
@@ -441,8 +445,8 @@ export class Rider {
     this.group.clear();
   }
 
-  private mesh(builder: GeoBuilder, mat: THREE.Material, parent: THREE.Object3D = this.group): THREE.Mesh {
-    const geo = builder.build();
+  private mesh(builder: GeoBuilder, mat: THREE.Material, parent: THREE.Object3D = this.group, smooth = 0): THREE.Mesh {
+    const geo = builder.build(smooth);
     this.triangles += builder.triangles;
     return this.meshOf(geo, mat, parent);
   }
@@ -462,13 +466,16 @@ export class Rider {
     const hero = this.detail === 'hero';
     const ctx: PartCtx = { kit: buildRiderKit(livery), hero, pattern: typeof livery === 'object' && livery ? livery.pattern : undefined };
 
-    this.pelvis = this.mesh(buildPelvis(ctx), matte);
-    this.torso = this.mesh(buildTorso(ctx), matte);
-    this.neck = { mesh: this.mesh(buildNeck(ctx), matte), rest: 1 };
+    // Cloth over a body is shaded as a soft surface (edges sharper than SOFT stay crisp: hems,
+    // straps, plates); the helmet shell keeps its moulded edges but loses its facets.
+    const kit = this.mats.kit;
+    this.pelvis = this.mesh(buildPelvis(ctx), kit, this.group, SOFT);
+    this.torso = this.mesh(buildTorso(ctx), kit, this.group, SOFT);
+    this.neck = { mesh: this.mesh(buildNeck(ctx), matte, this.group), rest: 1 };
 
     // Helmet: gloss shell, soft goggle frame and strap, tinted lens.
     const head = buildHead(ctx);
-    const shell = this.mesh(head.shell, this.mats.paint, this.head);
+    const shell = this.mesh(head.shell, this.mats.paint, this.head, SHELL_SOFT);
     const soft = this.mesh(head.soft, matte, this.head);
     const lens = this.mesh(head.lens, this.lensMat, this.head);
     this.group.add(this.head);
@@ -476,8 +483,8 @@ export class Rider {
 
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? 1 : -1;
-      this.upperArm.push({ mesh: this.mesh(buildUpperArm(ctx), matte), rest: BODY.upperArm });
-      this.forearm.push({ mesh: this.mesh(buildForearm(ctx, side), matte), rest: BODY.forearm });
+      this.upperArm.push({ mesh: this.mesh(buildUpperArm(ctx), kit, this.group, SOFT), rest: BODY.upperArm });
+      this.forearm.push({ mesh: this.mesh(buildForearm(ctx, side), kit, this.group, SOFT), rest: BODY.forearm });
       const hand = new RiderHand(ctx.kit, side, hero);
       this.hands.push(hand);
       this.triangles += hand.triangles;
@@ -485,8 +492,8 @@ export class Rider {
     }
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? 1 : -1;
-      this.thigh.push({ mesh: this.mesh(buildThigh(ctx, side), matte), rest: BODY.thigh });
-      this.shin.push({ mesh: this.mesh(buildShin(ctx, side), matte), rest: BODY.shin });
+      this.thigh.push({ mesh: this.mesh(buildThigh(ctx, side), kit, this.group, SOFT), rest: BODY.thigh });
+      this.shin.push({ mesh: this.mesh(buildShin(ctx, side), kit, this.group, SOFT), rest: BODY.shin });
       this.foot.push(this.mesh(buildFoot(ctx, side), matte));
     }
   }
@@ -508,7 +515,7 @@ export class Rider {
       }
       this.limbSaved.length = 0;
       while (this.fpArmMat.length < 2) {
-        const m = this.mats.matte.clone();
+        const m = this.mats.kit.clone();
         m.transparent = true;
         m.depthWrite = false;
         this.fpArmMat.push(m);
@@ -516,10 +523,10 @@ export class Rider {
       for (const seg of this.upperArm) this.limbSaved.push(seg.mesh.material as THREE.Material);
       for (const seg of this.thigh) this.limbSaved.push(seg.mesh.material as THREE.Material);
     } else {
-      for (let i = 0; i < this.fpHidden.length; i++) this.fpHidden[i].material = this.fpSaved[i] ?? this.mats.matte;
+      for (let i = 0; i < this.fpHidden.length; i++) this.fpHidden[i].material = this.fpSaved[i] ?? this.mats.kit;
       for (let i = 0; i < 2; i++) {
-        this.upperArm[i].mesh.material = this.limbSaved[i] ?? this.mats.matte;
-        this.thigh[i].mesh.material = this.limbSaved[2 + i] ?? this.mats.matte;
+        this.upperArm[i].mesh.material = this.limbSaved[i] ?? this.mats.kit;
+        this.thigh[i].mesh.material = this.limbSaved[2 + i] ?? this.mats.kit;
       }
     }
   }

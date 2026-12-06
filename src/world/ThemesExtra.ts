@@ -72,6 +72,7 @@ export const EXTRA_THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xffffff, count: 260, size: 0.05, drift: [1.8, 0.1, 0.6], opacity: 0.5 },
     birds: 9,
     ambience: { wind: 0.9, tone: 560, birdsong: 0.5 },
+    look: { haze: 1, shadowTint: [0.93, 1.0, 1.06], highTint: [1.04, 1.02, 0.97], contrast: 1.03, rays: 0.5 },
   },
 
   // Snowbound fir forest late on a winter afternoon: blue shade, a low warm sun, snow falling.
@@ -84,7 +85,7 @@ export const EXTRA_THEMES: Record<string, ZoneTheme> = {
     sunIntensity: 2.6,
     sunDisc: 0xfff0d6,
     hemiSky: 0xb2caff,
-    hemiGround: 0x8791aa,
+    hemiGround: 0xa9b6d0,
     hemiIntensity: 1.52,
     fogColor: 0xc6d3e6,
     fogNear: 32,
@@ -105,7 +106,7 @@ export const EXTRA_THEMES: Record<string, ZoneTheme> = {
       dirtDark: 0x66584c,
       dirtLight: 0xa2b3ca,
       mud: 0x545c68,
-      trailRock: 0x687280,
+      trailRock: 0x554e49,
     },
     terrain: {
       noiseAmp: 4.0,
@@ -128,7 +129,8 @@ export const EXTRA_THEMES: Record<string, ZoneTheme> = {
     groveBias: -0.3,
     understory: [{ kind: 'bush', weight: 1, tint: [0xcfdbe8, 0xa9bccb, 0x7f9a94, 0xdfe7f0] }],
     understoryDensity: 0.5,
-    rockTint: [0x5a6270, 0x6e7786, 0xd4deea],
+    // Dark, warm stone: grey-blue rock vanished against the snow.
+    rockTint: [0x5a524c, 0x6c635a, 0x4a4541],
     rockDensity: 0.45,
     boulderDensity: 0.25,
     grassTint: [0xb8a878, 0xa89868, 0xc8c0a0],
@@ -140,5 +142,6 @@ export const EXTRA_THEMES: Record<string, ZoneTheme> = {
     motes: { color: 0xffffff, count: 700, size: 0.085, drift: [0.5, -1.5, 0.25], opacity: 0.9 },
     birds: 2,
     ambience: { wind: 0.6, tone: 480, birdsong: 0.15 },
+    look: { waves: 0.3, haze: 1.2, shadowTint: [0.9, 0.96, 1.1], highTint: [1.03, 1.01, 0.98], contrast: 1.02, rays: 0.6 },
   },
 };

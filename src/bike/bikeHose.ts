@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BuildCtx } from './bikeKit';
+import { blankUvs } from './geo';
 
 /**
  * Hoses and cables that run from the handlebar to the frame. One end turns with the bar, the
@@ -79,6 +80,7 @@ export function buildFlexHoses(ctx: BuildCtx, strands: Strand[], parent: THREE.O
   attr.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('position', attr);
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('uv', blankUvs(pos.length / 3));
   const hoses: FlexHoses = { mesh: new THREE.Mesh(geo, ctx.mats.metal), rest, weight, first, count, radius, pts: new Float32Array(total * 3), ring: new Float32Array(total * 12), attr, angle: NaN };
   poseFlexHoses(hoses, 0);
   // Same attributes as every other part (flat shading ignores the normals, the far stand-in wants them).

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GeoBuilder, v3 } from './geo';
+import { GeoBuilder, blankUvs, v3 } from './geo';
 import { RiderKit } from './riderKit';
 import { Ring, Sec, domeRings, faces, plate, ringY, secRings, skin } from './riderGeo';
 
@@ -244,6 +244,8 @@ export class RiderHand {
     this.position.setUsage(THREE.DynamicDrawUsage);
     this.geometry.setAttribute('position', this.position);
     this.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    // (Same attributes as every other part, so a far stand-in can merge the hand with them.)
+    this.geometry.setAttribute('uv', blankUvs(verts));
     this.triangles = verts / 3;
 
     // Bind pose: closed on the grip. (Also what a far stand-in bake or a static copy will see.)

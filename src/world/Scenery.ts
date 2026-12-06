@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { beginDetail, foliageLight, plantDetail, registerDetail, withAtmo } from './Look';
 import { clamp, fbm, hash2, lerp, makeRng, smoothstep } from './noise';
 import { corridorWeights, Terrain } from './Terrain';
 import { PropKind, ZoneTheme } from './Themes';
@@ -181,6 +182,8 @@ function blob(r: number, seed: number, x: number, y: number, z: number, yaw: num
 interface PropGeo {
   /** Tinted per instance (foliage). */
   foliage: THREE.BufferGeometry | null;
+  /** Tinted like the foliage, drawn only at full detail: branch tips, the crown's smaller lobes. */
+  extra?: THREE.BufferGeometry | null;
   /** Untinted (trunks, stems). */
   trunk: THREE.BufferGeometry | null;
   /** Collision radius at scale 1 (0 = none). */
@@ -197,6 +200,10 @@ interface ConiferLook {
   overlap: number;
   /** Sideways drift of the leader at the tip, metres. */
   bend: number;
+  /** Crown width as a multiple of the base radius (visual only; the collision radius never changes). Default 1. */
+  girth?: number;
+  /** Drooping branch tips poking out past each skirt's hem, per tier. Default 0. */
+  tips?: number;
   /** One-sidedness of the crown, 0..0.3. */
   asym: number;
   /** Bare dead branches under the crown. */
@@ -224,10 +231,11 @@ function conifer(tiers: number, baseR: number, height: number, trunkH: number, d
     return [Math.sin(bendA) * d, y, Math.cos(bendA) * d];
   };
   const f = new Soup();
+  const fx = new Soup();
   for (let i = 0; i < tiers; i++) {
     const u = i / tiers;
     const last = i === tiers - 1;
-    const r = baseR * (1 - u * 0.93) * (0.92 + hash2(seed + i, 4.1) * 0.16);
+    const r = baseR * (o.girth ?? 1) * (1 - u * 0.93) * (0.92 + hash2(seed + i, 4.1) * 0.16);
     const h = last ? height - (trunkH + canopyH * u - droop) : (canopyH / tiers) * (o.overlap - u * 0.3);
     const y0 = trunkH + canopyH * u - droop;
     const c0 = leader(y0);
@@ -250,14 +258,34 @@ function conifer(tiers: number, baseR: number, height: number, trunkH: number, d
       f.tri(rim[j], rim[j1], apex, inside, rv[j], rv[j1], last ? 1 : v * 0.6);
       if (i < o.caps) f.tri(rim[j], rim[j1], under, inside, v * 0.56, v * 0.56, v * 0.4);
     }
+    // Branch tips: boughs that reach past the hem and hang, so the crown is not a stack of clean cones.
+    if (!last) {
+      for (let k = 0; k < (o.tips ?? 0); k++) {
+        const a = rot + ((k + hash2(seed + i * 13, k + 3.3) * 0.8) / (o.tips ?? 1)) * TAU;
+        const rr = r * (0.62 + hash2(seed + i * 17, k + 1.1) * 0.2) * (1 + o.asym * Math.cos(a - asymA));
+        const out = r * (0.3 + hash2(seed + i * 19, k + 9.7) * 0.28);
+        const by = y0 + h * 0.2;
+        fx.spike(
+          [c0[0] + Math.sin(a) * rr * 0.55, by + h * 0.12, c0[2] + Math.cos(a) * rr * 0.55],
+          [c0[0] + Math.sin(a) * (rr + out), by - h * (0.22 + hash2(seed + i, k + 5.5) * 0.2) - o.ragged * h * 0.4, c0[2] + Math.cos(a) * (rr + out)],
+          r * 0.2,
+          v * 0.74,
+          Math.min(1, v * 1.02),
+          3,
+          k
+        );
+      }
+    }
   }
   const t = new Soup(new THREE.Color(o.bark));
   const topY = trunkH + canopyH * o.trunkTo;
   const midY = trunkH * 0.48;
   t.tube(
     [
-      { c: [0, -0.35, 0], r: baseR * 0.165, v: 0.54 },
-      { c: [0, 0.22, 0], r: baseR * 0.135, v: 0.66 },
+      // The butt flares into the ground and darkens where it meets it.
+      { c: [0, -0.35, 0], r: baseR * 0.27, v: 0.3 },
+      { c: [0, 0.07, 0], r: baseR * 0.2, v: 0.42 },
+      { c: [0, 0.5, 0], r: baseR * 0.142, v: 0.64 },
       { c: leader(midY), r: baseR * 0.1, v: 0.82 },
       { c: leader(topY), r: baseR * 0.042, v: 1 },
     ],
@@ -270,20 +298,40 @@ function conifer(tiers: number, baseR: number, height: number, trunkH: number, d
     const len = baseR * (0.3 + hash2(seed + k, 67.3) * 0.28);
     t.spike([0, y, 0], [Math.sin(a) * len, y + len * (0.25 - hash2(seed + k, 71.9) * 0.5), Math.cos(a) * len], baseR * 0.028, 0.95, 0.7, 6, k);
   }
-  return { foliage: merge([f.geo()]), trunk: merge([t.geo()]), radius: baseR * 0.14 + 0.1, height };
+  return { foliage: merge([f.geo()]), extra: (o.tips ?? 0) > 0 ? merge([fx.geo()]) : null, trunk: merge([t.geo()]), radius: baseR * 0.14 + 0.1, height };
 }
 
-const PINE: ConiferLook = { sides: 12, caps: 3, overlap: 1.72, bend: 0.5, asym: 0.22, stubs: 4, ragged: 0.18, trunkSides: 10, trunkTo: 0.34, bark: 0x5a3a24 };
-const FIR: ConiferLook = { sides: 12, caps: 2, overlap: 1.88, bend: 0.3, asym: 0.12, stubs: 3, ragged: 0.18, trunkSides: 10, trunkTo: 0.34, bark: 0x4a3322 };
+const PINE: ConiferLook = { tips: 5, sides: 12, caps: 3, overlap: 1.72, bend: 0.5, asym: 0.22, stubs: 4, ragged: 0.18, trunkSides: 10, trunkTo: 0.34, bark: 0x5a3a24 };
+const FIR: ConiferLook = { tips: 5, sides: 12, caps: 2, overlap: 1.88, bend: 0.3, asym: 0.12, stubs: 3, ragged: 0.18, trunkSides: 10, trunkTo: 0.34, bark: 0x4a3322 };
 // Larch: slim and airy, steep skirts with long uneven hems, the pole showing between them.
-const LARCH: ConiferLook = { sides: 11, caps: 3, overlap: 1.34, bend: 0.4, asym: 0.2, stubs: 2, ragged: 0.38, trunkSides: 10, trunkTo: 0.9, bark: 0x5b4634 };
+const LARCH: ConiferLook = { tips: 4, sides: 11, caps: 3, overlap: 1.34, bend: 0.4, asym: 0.2, stubs: 2, ragged: 0.38, trunkSides: 10, trunkTo: 0.9, bark: 0x5b4634 };
 
-function coniferOf(kind: 'pine' | 'fir' | 'larch', far: boolean): PropGeo {
+/**
+ * Each conifer comes in three builds so a stand is not one tree stamped out: 0 the type, 1 broad and
+ * lopsided, 2 slim and bent. Radius and height are the same for all three (they are collision data).
+ */
+export const TREE_VARIANTS = 3;
+
+function coniferOf(kind: 'pine' | 'fir' | 'larch', far: boolean, variant = 0, young = false): PropGeo {
   const look = kind === 'pine' ? PINE : kind === 'fir' ? FIR : LARCH;
-  const o: ConiferLook = far ? { ...look, sides: 7, caps: 1, stubs: 0, trunkSides: 5 } : look;
-  if (kind === 'pine') return conifer(far ? 4 : 6, 2.0, 8.6, 2.4, 0.2, 11, o);
-  if (kind === 'fir') return conifer(far ? 4 : 8, 1.8, 12.5, 1.7, 0.5, 23, o);
-  return conifer(far ? 4 : 7, 1.5, 7.4, 1.8, 0.1, 37, o);
+  // Young trees stand at the trail's edge at eye level: few tiers like the far model, but with its
+  // ragged hems and branch tips, so they are small trees and not green pyramids.
+  let o: ConiferLook = young ? { ...look, sides: 8, caps: 1, stubs: 0, trunkSides: 5, tips: 4, ragged: look.ragged + 0.12 } : far ? { ...look, sides: 7, caps: 1, stubs: 0, trunkSides: 5, tips: 0 } : look;
+  let dt = 0;
+  let droop = 0;
+  if (variant === 1) {
+    o = { ...o, girth: 1.14, asym: o.asym + 0.09, ragged: o.ragged + 0.1, bend: o.bend * 0.6 };
+    dt = -1;
+    droop = 0.1;
+  } else if (variant === 2) {
+    o = { ...o, girth: 0.85, bend: o.bend * 1.9, ragged: o.ragged + 0.05, overlap: o.overlap + 0.12 };
+    dt = 1;
+    droop = 0.22;
+  }
+  const sd = variant * 101;
+  if (kind === 'pine') return conifer((far ? 4 : 6) + dt, 2.0, 8.6, 2.4, 0.2 + droop, 11 + sd, o);
+  if (kind === 'fir') return conifer((far ? 4 : 8) + dt, 1.8, 12.5, 1.7, 0.5 + droop, 23 + sd, o);
+  return conifer((far ? 4 : 7) + dt, 1.5, 7.4, 1.8, 0.1 + droop, 37 + sd, o);
 }
 
 /** Broadleaf / shrub tree: a forked trunk carrying a few leaf clumps. Blobs are [x, y, z, r]. */
@@ -295,6 +343,8 @@ function blobTree(trunkH: number, trunkR: number, trunkColor: number, blobs: [nu
     yMax = Math.max(yMax, y + r);
   }
   const main = blobs[0];
+  const top = (yy: number): number => 0.8 + 0.2 * clamp((yy - yMin) / (yMax - yMin), 0, 1);
+  const lobes: THREE.BufferGeometry[] = [];
   const foliage = far
     ? [
         // One clump standing in for the crown, shaded over the same height range as the near model.
@@ -306,14 +356,24 @@ function blobTree(trunkH: number, trunkR: number, trunkColor: number, blobs: [nu
           1
         ),
       ]
-    : blobs.map(([x, y, z, r], i) =>
-        blob(r, seed + i * 5, x, y, z, i * 1.3, 1 + hash2(seed, i) * 0.12, 0.8 + hash2(i, seed) * 0.1, 1, 0.8 + 0.2 * clamp((y + r - yMin) / (yMax - yMin), 0, 1))
-      );
+    : blobs.flatMap(([x, y, z, r], i) => {
+        const out = [blob(r, seed + i * 5, x, y, z, i * 1.3, 1 + hash2(seed, i) * 0.12, 0.8 + hash2(i, seed) * 0.1, 1, top(y + r))];
+        // Smaller lobes budding off each clump: a crown built of masses, not of four balls.
+        for (let k = 0; k < 3; k++) {
+          const a = hash2(seed + i * 7, k + 0.7) * TAU;
+          const up = (hash2(seed + i * 3, k + 4.1) - 0.35) * r * 0.8;
+          const d = r * (0.62 + hash2(seed + k, i + 2.2) * 0.2);
+          const rs = r * (0.42 + hash2(seed + i, k + 8.8) * 0.16);
+          if (!far) lobes.push(blob(rs, seed + i * 5 + k * 31 + 9, x + Math.sin(a) * d, y + up, z + Math.cos(a) * d, k * 2.1, 1.1, 0.82, 1, top(y + up + rs), 0.24, 0));
+        }
+        return out;
+      });
   const t = new Soup(new THREE.Color(trunkColor));
   const lean = trunkH * 0.05;
   t.tube(
     [
-      { c: [0, -0.25, 0], r: trunkR * 1.32, v: 0.48 },
+      { c: [0, -0.25, 0], r: trunkR * 2.0, v: 0.3 },
+      { c: [lean * 0.06, 0.1, -lean * 0.03], r: trunkR * 1.42, v: 0.44 },
       { c: [lean * 0.25, trunkH * 0.18, -lean * 0.12], r: trunkR * 1.06, v: 0.72 },
       { c: [lean, trunkH * 0.48, -lean * 0.5], r: trunkR * 0.85, v: 0.96 },
       { c: [(lean + main[0]) * 0.5, trunkH * 0.76, (-lean * 0.5 + main[2]) * 0.5], r: trunkR * 0.66, v: 0.94 },
@@ -328,7 +388,7 @@ function blobTree(trunkH: number, trunkR: number, trunkColor: number, blobs: [nu
       t.spike([lean, trunkH * (0.44 + bIdx * 0.08), -lean * 0.5], [side[0], side[1], side[2]], trunkR * 0.48, 1, 0.85, 6, bIdx);
     }
   }
-  return { foliage: merge(foliage), trunk: merge([t.geo()]), radius: trunkR + 0.08, height: trunkH + 2 };
+  return { foliage: merge(foliage), extra: lobes.length ? merge(lobes) : null, trunk: merge([t.geo()]), radius: trunkR + 0.08, height: trunkH + 2 };
 }
 
 const BIRCH_BLOBS: [number, number, number, number][] = [
@@ -343,16 +403,26 @@ const JUNIPER_BLOBS: [number, number, number, number][] = [
   [-0.7, 1.75, -0.4, 0.8],
 ];
 
-function buildProp(kind: PropKind, far = false): PropGeo {
+/** A crown's clumps shuffled for a variant: same trunk, same size, a different head of leaves. */
+function varyBlobs(blobs: [number, number, number, number][], variant: number): [number, number, number, number][] {
+  if (variant === 0) return blobs;
+  return blobs.map(([x, y, z, r], i) => {
+    const j = (k: number): number => hash2(variant * 13.7 + i, k) - 0.5;
+    // The first clump carries the trunk top: it only changes size.
+    return i === 0 ? [x, y, z, r * (1 + j(1.1) * 0.2)] : [x * (1 + j(2.3) * 0.7) + j(3.1) * 0.3, y + j(4.7) * 0.5, z * (1 + j(5.9) * 0.7) + j(6.3) * 0.3, r * (1 + j(7.1) * 0.3)];
+  });
+}
+
+function buildProp(kind: PropKind, far = false, variant = 0, young = false): PropGeo {
   switch (kind) {
     case 'pine':
     case 'fir':
     case 'larch':
-      return coniferOf(kind, far);
+      return coniferOf(kind, far, variant, young);
     case 'birch':
-      return blobTree(4.4, 0.13, 0xe9e4d8, BIRCH_BLOBS, 41, far);
+      return blobTree(4.4, 0.13, 0xe9e4d8, varyBlobs(BIRCH_BLOBS, variant), 41 + variant * 101, far);
     case 'juniper':
-      return blobTree(1.5, 0.2, 0x6b5440, JUNIPER_BLOBS, 53, far);
+      return blobTree(1.5, 0.2, 0x6b5440, varyBlobs(JUNIPER_BLOBS, variant), 53 + variant * 101, far);
     case 'snag': {
       // Weathered, broken-topped trunk with a kink and a handful of dead limbs.
       const t = new Soup(new THREE.Color(0x8a7a68));
@@ -498,24 +568,54 @@ function sprayGeo(): THREE.BufferGeometry {
 }
 
 /** Surface root along +z (length 1, radius 1): wanders a little and arches out of the soil, its ends buried. */
+/** Bark of a root: the trunks' browns, a shade darker for the damp. */
+const ROOT_BARK = 0x4f3a28;
+
 function rootGeo(): THREE.BufferGeometry {
-  const s = new Soup(new THREE.Color(0x6a4a2c));
+  const s = new Soup(new THREE.Color(ROOT_BARK));
   // Built up the y axis with tube(), then laid down along +z: ring centres are [wobble, along, -height].
+  // Thick and knuckled where it leaves the bank, snaking, tapering to a tip that dives back into the soil.
   const rings: { c: P3; r: number; v: number }[] = [];
-  for (let k = 0; k <= 5; k++) {
-    const u = k / 5;
-    rings.push({ c: [Math.sin(u * 5.1) * 0.5, u, -(Math.sin(u * Math.PI) * 1.3 - 0.75 + Math.sin(u * 9.3) * 0.15)], r: 1 - u * 0.55, v: 0.7 + 0.3 * Math.sin(u * Math.PI) });
+  const N = 9;
+  const at = (u: number): P3 => [Math.sin(u * 5.1) * 0.62 + Math.sin(u * 12.7 + 1) * 0.16, u, -(Math.sin(u * Math.PI) * 1.3 - 0.75 + Math.sin(u * 9.3) * 0.2)];
+  for (let k = 0; k <= N; k++) {
+    const u = k / N;
+    const knuckle = 1 + 0.2 * Math.sin(u * 17.3 + 0.6) + (k === 2 || k === 5 ? 0.16 : 0);
+    // Worn pale along the crest where it stands proud, dark where it goes to ground at either end.
+    rings.push({ c: at(u), r: (1.12 - u * 0.86) * knuckle, v: 0.48 + 0.52 * Math.pow(Math.sin(u * Math.PI), 0.7) });
   }
-  s.tube(rings, 6, 0.4);
+  s.tube(rings, 7, 0.4);
+  // Two rootlets forking off and down into the soil.
+  for (const [u, side, len] of [
+    [0.34, 1, 0.3],
+    [0.62, -1, 0.24],
+  ] as const) {
+    const p = at(u);
+    s.spike(p, [p[0] + side * 1.9, u + len, p[2] + 1.5], 0.42 * (1.12 - u * 0.86), 0.8, 0.42, 5, u * 9);
+  }
   const g = s.geo();
   g.rotateX(Math.PI / 2);
   g.computeVertexNormals();
   return g;
 }
 
-/** One link of a root laid in a chain along the ground (`rootChain`): along +z, length 1, radius 1 tapering a little. */
+/**
+ * One link of a root laid in a chain along the ground (`rootChain`): along +z, length 1, radius 1
+ * tapering a little, swollen in the middle like a knuckle, darker underneath where it sits in the soil.
+ */
 function rootLinkGeo(): THREE.BufferGeometry {
-  const g = part(new THREE.CylinderGeometry(0.88, 1, 1, 6, 1, true), 0x6a4a2c, xf(0, 0, 0.5, Math.PI / 2, 0, 0));
+  const g = part(new THREE.CylinderGeometry(0.88, 1, 1, 7, 2, true), ROOT_BARK, xf(0, 0, 0.5, Math.PI / 2, 0, 0));
+  const p = g.attributes.position as THREE.BufferAttribute;
+  const c = g.attributes.color as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const z = p.getZ(i);
+    const mid = z > 0.25 && z < 0.75;
+    const a = Math.atan2(p.getX(i), p.getY(i));
+    const k = mid ? 1.12 + 0.1 * Math.sin(a * 3 + 1.3) : 1;
+    p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * (mid ? 0.94 : 1), z);
+    const v = 0.62 + 0.38 * smoothstep(-0.5, 0.8, p.getY(i));
+    c.setXYZ(i, c.getX(i) * v, c.getY(i) * v, c.getZ(i) * v);
+  }
   g.computeVertexNormals();
   return g;
 }
@@ -659,24 +759,47 @@ function grassGeo(): THREE.BufferGeometry {
 }
 
 function flowerGeo(): THREE.BufferGeometry {
-  // A main bloom and a lower bud on a forked stem. Stems are baked dark so the instance colour
-  // (the petal colour) leaves them reading as stalks.
+  // An open bloom of five petals round a dark eye, a half-open bud on a side stalk and two leaves
+  // at the foot. Stems and leaves are baked dark so the instance colour (the petal colour) leaves
+  // them reading as green-brown stalks rather than as part of the flower.
   const s = new Soup();
-  s.spike([0, 0, 0], [0.012, 0.25, 0], 0.011, 0.2, 0.3, 6);
-  s.spike([0.004, 0.09, 0], [0.085, 0.17, 0.03], 0.008, 0.22, 0.3, 5);
-  const head = shadeY(part(new THREE.IcosahedronGeometry(0.055, 1), 0xffffff, xf(0.012, 0.26, 0, 0.25, 0.4, 0, 1, 0.6, 1)), 0.225, 0.29, 0.6, 1);
-  const bud = shadeY(part(new THREE.ConeGeometry(0.028, 0.06, 6, 1), 0xffffff, xf(0.09, 0.19, 0.032, 0, 0, -0.5)), 0.16, 0.22, 0.62, 0.95);
-  return merge([head, bud, s.geo()]);
+  s.spike([0, 0, 0], [0.012, 0.25, 0], 0.009, 0.2, 0.3, 5);
+  s.spike([0.004, 0.09, 0], [0.085, 0.17, 0.03], 0.007, 0.22, 0.3, 4);
+  /** Petals as kites from the eye to the tip, cupped upward; drawn from both sides. */
+  const bloom = (c: P3, r: number, petals: number, cup: number, lean: number, spin: number): void => {
+    for (let i = 0; i < petals; i++) {
+      const a = spin + (i / petals) * TAU;
+      const at = (ang: number, rad: number, up: number): P3 => [c[0] + Math.cos(ang) * rad + lean * up, c[1] + up, c[2] + Math.sin(ang) * rad];
+      const tip = at(a, r, r * cup);
+      const l = at(a - 0.52, r * 0.6, r * cup * 0.42);
+      const rr = at(a + 0.52, r * 0.6, r * cup * 0.42);
+      for (const side of [-1, 1]) {
+        const inside: P3 = [c[0], c[1] + side, c[2]];
+        s.tri(c, l, tip, inside, 0.38, 0.86, 1);
+        s.tri(c, tip, rr, inside, 0.38, 1, 0.86);
+      }
+    }
+  };
+  bloom([0.012, 0.25, 0], 0.062, 5, 0.3, 0.25, 0.3);
+  bloom([0.085, 0.17, 0.03], 0.03, 4, 1.25, 0.2, 1.1);
+  s.spike([0, 0.01, 0], [-0.07, 0.07, 0.04], 0.016, 0.24, 0.34, 3);
+  s.spike([0, 0.01, 0], [0.05, 0.06, -0.06], 0.016, 0.24, 0.34, 3);
+  return s.geo();
 }
 
 // ---------------------------------------------------------------------------------------------
 // Instanced batches
 // ---------------------------------------------------------------------------------------------
 
+/** Where things stand, for the contact shade laid under them: x, z, radius, kind (0 tree, 1 rock). */
+let shadeSink: number[] | null = null;
+
 class Batch {
   private mats: number[] = [];
   private cols: number[] = [];
   public count = 0;
+  /** Set on batches whose instances get a patch of contact shade: its radius per unit of scale, and its kind. */
+  public shade: [number, number] | null = null;
 
   public add(x: number, y: number, z: number, yaw: number, sx: number, sy: number, sz: number, color?: THREE.Color, tiltX = 0, tiltZ = 0): void {
     E.set(tiltX, yaw, tiltZ);
@@ -686,10 +809,12 @@ class Batch {
     if (color) this.cols.push(color.r, color.g, color.b);
     else this.cols.push(1, 1, 1);
     this.count++;
+    if (this.shade && shadeSink) shadeSink.push(x, z, Math.max(sx, sz) * this.shade[0], this.shade[1]);
   }
 
   /** As `add`, with any orientation (a lean toward a given direction, a bough's yaw and droop). */
   public addRot(x: number, y: number, z: number, q: THREE.Quaternion, sx: number, sy: number, sz: number, color?: THREE.Color): void {
+    if (this.shade && shadeSink) shadeSink.push(x, z, Math.max(sx, sz) * this.shade[0], this.shade[1]);
     M.compose(V.set(x, y, z), q, S.set(sx, sy, sz));
     for (let i = 0; i < 16; i++) this.mats.push(M.elements[i]);
     if (color) this.cols.push(color.r, color.g, color.b);
@@ -966,7 +1091,7 @@ function dressCorridor(k: CorridorKit): void {
     for (let i = 1; i <= n; i++) {
       const f = i / n;
       // A gentle wander, none at either end.
-      const w = (hash2(ax * 7.1 + i * 1.3, az * 3.7 - i) - 0.5) * 0.22 * Math.sin(f * Math.PI);
+      const w = ((hash2(ax * 7.1 + i * 1.3, az * 3.7 - i) - 0.5) * 0.22 + Math.sin(f * 7.3 + ax) * 0.1) * Math.sin(f * Math.PI);
       const x = ax + (bx - ax) * f + nx * w;
       const z = az + (bz - az) * f + nz * w;
       const r = lerp(r0, r1, f);
@@ -975,7 +1100,8 @@ function dressCorridor(k: CorridorKit): void {
       const h = Math.hypot(x - px, z - pz);
       eul.set(Math.atan2(py - y, h), Math.atan2(x - px, z - pz), 0);
       q.setFromEuler(eul);
-      const rs = lerp(r0, r1, (i - 0.5) / n);
+      // Drawn stouter than the bare taper, swelling at knuckles: a root, not a cable.
+      const rs = lerp(r0, r1, (i - 0.5) / n) * (1.3 + 0.25 * Math.sin(i * 2.1 + az));
       links.addRot(px, py, pz, q, rs, rs, Math.hypot(h, y - py) + rs * 0.6, tone);
       px = x;
       py = y;
@@ -1524,22 +1650,36 @@ export function buildScenery(
   const foliageMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
   const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, flatShading: true });
   const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, flatShading: true });
-  addWind(foliageMat, 0.02, windMaterials, 0.02);
+  addWind(foliageMat, 0.02, windMaterials, 0.02, 0.5, 'leaf');
   // Trunks lean with their crowns, otherwise a larch's leader slides about inside its foliage.
-  addWind(trunkMat, 0.02, windMaterials);
+  addWind(trunkMat, 0.02, windMaterials, 0, 0, 'bark');
   // Knee-high plants need far more sway per metre than a tree does for it to read at all.
   const lowMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, flatShading: true });
-  addWind(lowMat, 0.085, windMaterials, 0.06);
+  addWind(lowMat, 0.085, windMaterials, 0.06, 0.5, 'leaf');
 
   const propCache = new Map<string, PropGeo>();
   const propBatches = new Map<string, { foliage: Batch; trunk: Batch }>();
-  const getProp = (kind: PropKind, far: boolean): { geo: PropGeo; batch: { foliage: Batch; trunk: Batch } } => {
-    const key = far ? `${kind}:far` : kind;
+  /** Trees stand in a pool of shade and litter about as wide as the crown. */
+  const newSlot = (kind: PropKind, geo: PropGeo): { foliage: Batch; trunk: Batch } => {
+    const slot = { foliage: new Batch(), trunk: new Batch() };
+    if (geo.height > 2 && geo.foliage) slot.trunk.shade = [kind === 'birch' || kind === 'juniper' ? 1.5 : 2.1, 0];
+    return slot;
+  };
+  const shades: number[] = [];
+  shadeSink = shades;
+  let garnish = false;
+  beginDetail();
+  const VARIED: PropKind[] = ['pine', 'fir', 'larch', 'birch', 'juniper'];
+  const getProp = (kind: PropKind, far: boolean, variant = 0, young = false): { geo: PropGeo; batch: { foliage: Batch; trunk: Batch } } => {
+    const yg = young && far && (kind === 'pine' || kind === 'fir' || kind === 'larch');
+    const v = !VARIED.includes(kind) || (far && !yg) ? 0 : variant;
+    // (`garnish`: this round of placing is decoration that the cheap look leaves out.)
+    const key = (garnish ? 'x:' : '') + (yg ? `${kind}:young${v}:far` : far ? `${kind}:far` : v ? `${kind}:v${v}` : kind);
     let geo = propCache.get(key);
     if (!geo) {
-      geo = far ? buildPropFar(kind) : buildProp(kind);
+      geo = yg ? buildProp(kind, true, v, true) : far ? buildPropFar(kind) : buildProp(kind, false, v);
       propCache.set(key, geo);
-      propBatches.set(key, { foliage: new Batch(), trunk: new Batch() });
+      propBatches.set(key, newSlot(kind, geo));
     }
     return { geo, batch: propBatches.get(key)! };
   };
@@ -1553,19 +1693,21 @@ export function buildScenery(
       if (!built) return null;
       geo = built;
       propCache.set(key, geo);
-      propBatches.set(key, { foliage: new Batch(), trunk: new Batch() });
+      propBatches.set(key, newSlot(kind, geo));
     }
     return { geo, batch: propBatches.get(key)! };
   };
 
   const place = (kind: PropKind, x: number, y: number, z: number, scale: number, tints: number[], r: number, solid: boolean, far = false): void => {
-    const { geo, batch } = getProp(kind, far);
+    // Which build of the tree: from the spot itself, so the placement stream is untouched.
+    const { geo, batch } = getProp(kind, far, Math.floor(hash2(x * 1.31 + 7.7, z * 0.77 - 3.1) * TREE_VARIANTS), scale < 0.62);
     const yaw = r * 37.7;
     const sy = scale * (0.9 + hash2(x, z) * 0.25);
     const lean = geo.radius > 0 ? 0.05 : 0.12;
     const tx = (hash2(z, x) - 0.5) * lean;
     const tz = (hash2(x * 2, z * 3) - 0.5) * lean;
-    if (geo.foliage) batch.foliage.add(x, y, z, yaw, scale, sy, scale, pickTint(tints, r, 0.12), tx, tz);
+    // (New growth under its parents stands in their shade: a fresher green keeps it from going black.)
+    if (geo.foliage) batch.foliage.add(x, y, z, yaw, scale, sy, scale, garnish ? pickTint(tints, r, 0.12).multiplyScalar(1.45) : pickTint(tints, r, 0.12), tx, tz);
     if (geo.trunk) batch.trunk.add(x, y, z, yaw, scale, sy, scale, undefined, tx, tz);
     if (solid && geo.radius > 0) {
       obstacles.push({ x, z, radius: geo.radius * scale, minY: y - 0.5, maxY: y + geo.height * sy, label: kind === 'snag' ? 'a dead tree' : 'a tree' });
@@ -1611,6 +1753,7 @@ export function buildScenery(
   // ---- understory & small rocks: only near the trail where the player can see them --------------
   const rockVariants = [rockGeo(1), rockGeo(2), rockGeo(3)];
   const rockBatches = [new Batch(), new Batch(), new Batch()];
+  for (const rb of rockBatches) rb.shade = [1.25, 1];
   const underStep = 4.2;
   for (let x = b.minX + 20; x < b.maxX - 20; x += underStep) {
     for (let z = b.minZ + 20; z < b.maxZ - 20; z += underStep) {
@@ -1699,6 +1842,40 @@ export function buildScenery(
     }
   }
 
+  // ---- short turf thickening the verge -------------------------------------------------------------
+  // Visual only, from its own random stream so nothing placed above moves. Small tufts in loose
+  // clumps from 0.7 m off the tread outward: the ground beside the trail reads as grown, not painted.
+  if (theme.grassDensity > 0) {
+    const trng = makeRng(seed * 2659 + 401);
+    for (let s = 2; s < trail.length - 1; s += 0.75) {
+      const pose = trail.poseAt(s);
+      const perRow = Math.round(9 * Math.min(1, theme.grassDensity * 1.4));
+      for (let k = 0; k < perRow; k++) {
+        const side = trng() < 0.5 ? -1 : 1;
+        const r1 = trng();
+        const r2 = trng();
+        const r3 = trng();
+        const r4 = trng();
+        const off = pose.halfW + 0.7 + r1 * r1 * 6.5;
+        const px = pose.x + pose.rx * side * off + (r2 - 0.5) * 0.8;
+        const pz = pose.z + pose.rz * side * off + (r3 - 0.5) * 0.8;
+        // Clumps: thick here, bare there.
+        if (fbm(px + 91, pz - 37, 3.2, 2) * 0.5 + 0.5 < 0.42) continue;
+        const g = terrain.sample(px, pz);
+        if (g.onTrail || g.trailDist < pose.halfW + 0.6) continue;
+        if (waterY !== undefined && g.height < waterY + 0.1) continue;
+        if (blocked(px, pz, 0.2)) continue;
+        const under = terrain.floorAt(px, pz);
+        if (under > 0 && hash2(px * 2.7, pz * 3.9) < under * 0.85) continue;
+        const sc = 0.42 + r4 * 0.4;
+        const col = pickTint(theme.grassTint, trng(), 0.16);
+        if (under > 0) col.lerp(shadeGrass, under * 0.55);
+        // Seated a little into the ground and darkened, so the blades grow out of the turf's colour.
+        grass.add(px, g.height - 0.03, pz, trng() * 6.28, sc * 1.25, sc * (0.7 + trng() * 0.5), sc * 1.25, col.multiplyScalar(0.9));
+      }
+    }
+  }
+
   // ---- wildflower drifts: one colour per patch reads better than confetti ---------------------------
   if (theme.flowerDensity > 0 && theme.flowerColors.length) {
     for (let s = 6; s < trail.length - 4; s += 7) {
@@ -1742,18 +1919,65 @@ export function buildScenery(
     mats: { foliage: foliageMat, trunk: trunkMat, rock: rockMat },
   });
 
+  // ---- saplings: the next generation coming up round the grown trees ---------------------------------
+  // Visual only, never solid, from their own random stream; small copies of the stand's own species
+  // a few metres from a parent, kept well off the tread.
+  shadeSink = null;
+  if (theme.trees.length) {
+    garnish = true;
+    const srng = makeRng(seed * 3571 + 977);
+    for (let i = 0; i < shades.length; i += 4) {
+      if (shades[i + 3] !== 0) continue;
+      const r1 = srng();
+      const r2 = srng();
+      const r3 = srng();
+      const r4 = srng();
+      if (r1 > 0.42) continue;
+      const tx = shades[i];
+      const tz = shades[i + 1];
+      const loc = trail.locate(tx, tz, 34);
+      if (!loc) continue;
+      const a = r2 * TAU;
+      const d = 1.6 + r3 * 3.2;
+      const x = tx + Math.sin(a) * d;
+      const z = tz + Math.cos(a) * d;
+      const g = terrain.sample(x, z);
+      if (g.onTrail || (g.trailS >= 0 && g.trailDist < trail.halfWidthAt(loc) + 2.2)) continue;
+      if (waterY !== undefined && g.height < waterY + 0.2) continue;
+      if (blocked(x, z, 0.6)) continue;
+      const def = weighted(theme.trees, r4);
+      if (def.kind === 'snag') continue;
+      place(def.kind, x, g.height - 0.05, z, 0.1 + srng() * 0.13, def.tint, srng(), false, true);
+    }
+    garnish = false;
+  }
+
   // ---- build instanced meshes ---------------------------------------------------------------------
   for (const [key, batch] of propBatches) {
     const geo = propCache.get(key)!;
     const far = key.endsWith(':far');
     const tall = geo.height > 2 && !far;
+    const sap = key.startsWith('x:');
     if (geo.foliage) {
       const m = batch.foliage.build(geo.foliage, geo.height > 2 ? foliageMat : lowMat, tall, true);
-      if (m) group.add(m);
+      if (m) {
+        group.add(m);
+        if (sap) registerDetail(m);
+      }
+    }
+    if (geo.extra && !sap) {
+      const m = batch.foliage.build(geo.extra, geo.height > 2 ? foliageMat : lowMat, false, true);
+      if (m) {
+        group.add(m);
+        registerDetail(m);
+      }
     }
     if (geo.trunk) {
       const m = batch.trunk.build(geo.trunk, trunkMat, !far, true);
-      if (m) group.add(m);
+      if (m) {
+        group.add(m);
+        if (sap) registerDetail(m);
+      }
     }
   }
   rockBatches.forEach((batch, i) => {
@@ -1761,8 +1985,16 @@ export function buildScenery(
     if (m) group.add(m);
   });
 
+  shadeSink = null;
+  // ---- contact shade: a soft dark patch under every tree and rock, lying on the ground ---------------
+  const shadeMesh = buildContactShade(shades, terrain, theme, waterY);
+  if (shadeMesh) {
+    group.add(shadeMesh);
+    registerDetail(shadeMesh);
+  }
+
   const grassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
-  addWind(grassMat, 0.16, windMaterials);
+  addWind(grassMat, 0.16, windMaterials, 0, 0.6);
   const gm = grass.build(grassGeo(), grassMat, false, true);
   if (gm) group.add(gm);
 
@@ -1775,6 +2007,76 @@ export function buildScenery(
 }
 
 /**
+ * Ambient occlusion you can afford: one instanced disc per tree and rock, laid on the slope, dark
+ * in the middle and fading to nothing. Under trees it is tinted like the litter that collects there
+ * (needles, leaves; blue shade on snow), under rocks like damp earth. Drawn over the ground, never solid.
+ */
+function buildContactShade(shades: number[], terrain: Terrain, theme: ZoneTheme, waterY: number | undefined): THREE.InstancedMesh | null {
+  const n = shades.length / 4;
+  if (n === 0) return null;
+  const SEG = 12;
+  const pos: number[] = [];
+  const col: number[] = [];
+  const ring = (i: number, r: number): [number, number, number] => {
+    const a = (i / SEG) * TAU;
+    // A lumpy outline, so the patches do not read as discs.
+    const rr = r * (0.86 + 0.28 * hash2(i % SEG, r * 7.7));
+    return [Math.sin(a) * rr, 0, Math.cos(a) * rr];
+  };
+  const put = (p: [number, number, number], a: number): void => {
+    pos.push(p[0], p[1], p[2]);
+    col.push(1, 1, 1, a);
+  };
+  for (let i = 0; i < SEG; i++) {
+    put([0, 0, 0], 1);
+    put(ring(i, 0.42), 0.8);
+    put(ring(i + 1, 0.42), 0.8);
+    put(ring(i, 0.42), 0.8);
+    put(ring(i, 1), 0);
+    put(ring(i + 1, 1), 0);
+    put(ring(i, 0.42), 0.8);
+    put(ring(i + 1, 1), 0);
+    put(ring(i + 1, 0.42), 0.8);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  const mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -10 });
+  const mesh = new THREE.InstancedMesh(geo, mat, n);
+  const pal = theme.palette;
+  const ground = new THREE.Color(pal.ground[0] ?? 0x3b5a2c);
+  const hsl = { h: 0, s: 0, l: 0 };
+  ground.getHSL(hsl);
+  // Snow keeps its colour in shade; turf gives way to dark litter.
+  const litter = hsl.l > 0.55 ? ground.clone().multiplyScalar(0.42) : new THREE.Color(pal.dry[0] ?? pal.dirt).lerp(new THREE.Color(pal.dirtDark), 0.6).multiplyScalar(0.3);
+  const earth = new THREE.Color(pal.dirtDark).multiplyScalar(0.2);
+  const up = new THREE.Vector3(0, 1, 0);
+  const nrm = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const m = new THREE.Matrix4();
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    const x = shades[i * 4];
+    const z = shades[i * 4 + 1];
+    const r = shades[i * 4 + 2];
+    const h = terrain.sample(x, z).height;
+    if (waterY !== undefined && h < waterY) continue;
+    const d = Math.max(0.5, r * 0.5);
+    nrm.set(terrain.sample(x - d, z).height - terrain.sample(x + d, z).height, 2 * d, terrain.sample(x, z - d).height - terrain.sample(x, z + d).height).normalize();
+    q.setFromUnitVectors(up, nrm);
+    m.compose(V.set(x, h + 0.04, z), q, S.set(r, 1, r));
+    mesh.setMatrixAt(k, m);
+    mesh.setColorAt(k, shades[i * 4 + 3] === 0 ? litter : earth);
+    k++;
+  }
+  mesh.count = k;
+  mesh.matrixAutoUpdate = false;
+  mesh.renderOrder = 1;
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+/**
  * Cheap vertex-shader wind. Everything leans downwind and rocks about that lean, scaled by height
  * above the instance's base so roots stay planted; gust fronts roll across the map so neighbours
  * move together rather than each plant nodding on its own; `flutter` adds a small quick bob to
@@ -1783,8 +2085,11 @@ export function buildScenery(
  */
 export const windUniforms = { uTime: { value: 0 } };
 
-function addWind(mat: THREE.MeshStandardMaterial, strength: number, registry: THREE.Material[], flutter = 0): void {
+function addWind(mat: THREE.MeshStandardMaterial, strength: number, registry: THREE.Material[], flutter = 0, leaf = 0, detail?: 'leaf' | 'bark'): void {
   mat.onBeforeCompile = (shader) => {
+    withAtmo(shader);
+    if (leaf > 0) foliageLight(shader, leaf);
+    if (detail) plantDetail(shader, detail, detail === 'leaf' ? 0.5 : 0.6);
     shader.uniforms.uTime = windUniforms.uTime;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime;')

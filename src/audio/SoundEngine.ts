@@ -1,15 +1,82 @@
 import { BikePhysicsState, SurfaceType } from '../types';
+import { SOUNDSCAPES, SpotDef } from './Ambience';
+import { SfxBank, SfxSeg, SfxSprite, segDur, segStart } from './SfxBank';
 
 /**
- * Procedural Web Audio for Loamline. No samples: everything is oscillators and filtered noise.
+ * Web Audio for Loamline: recorded effects with a procedural fallback.
+ *
+ * The bike, weather and each theme's soundscape are recorded sounds (generated offline by
+ * tools/sfx, packed into sprites by tools/sfx/build.mjs, loaded by SfxBank). Until a set has decoded, or if it
+ * never does, the original synthesized version of each sound plays instead, so nothing ever waits
+ * on a file. The musical cues (checkpoint, finish, trick, task, cowbell) and the bike bell stay
+ * synthesized: they are tuned to the music's key.
  *
  * Signal flow:  bed (riding loops) ┐
  *               fx  (one-shots)    ├─> compressor -> trim -> soft clip -> master volume -> out
  *               amb (trail bed)    │
  *               music -> duck      ┘   (Music.ts plays into `getMusicPort()`; loud effects duck it)
- * Continuous sounds use a fixed set of long-lived nodes created once in `unlock()`;
- * events use short-lived nodes that stop themselves. Nothing exists before `unlock()`.
+ * Continuous sounds use a fixed set of long-lived nodes created once in `unlock()` (the sample
+ * loops once the bike set has decoded); events use short-lived nodes that stop themselves.
+ * Nothing exists before `unlock()`.
  */
+
+/** Tyre loops in the bike set; the snowy theme rolls on 'snow' instead of dirt and grass. */
+type TyreKey = SurfaceType | 'snow';
+type SkidKey = 'loose' | 'hard' | 'snow' | 'wet';
+
+/**
+ * Levels of the recorded layers (the files are normalised: loops to -18 dBFS RMS, one-shots to
+ * -1 dBFS peak). Balanced against the music and against each other by offline renders
+ * (tests/audio).
+ */
+const MIX = {
+  tyre: { dirt: 0.105, grass: 0.085, rock: 0.135, wood: 0.09, mud: 0.105, metal: 0.08, concrete: 0.08, snow: 0.09 } as Record<TyreKey, number>,
+  hub: 0.055,
+  chain: 0.045,
+  brake: 0.06,
+  skid: 0.18,
+  wind: 0.18,
+  land: 0.32,
+  slap: 0.18,
+  clunk: 0.24,
+  takeoff: 0.22,
+  crash: 0.46,
+  rain: 0.3,
+  spray: 0.12,
+};
+
+interface LoopVoice {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  seg: SfxSeg;
+}
+
+/** What drives the riding loops each frame (shared by the recorded and the synthesized version). */
+interface RideDrive {
+  spd: number;
+  normSpd: number;
+  rolling: boolean;
+  slide: number;
+  alive: boolean;
+  windVol: number;
+  /** 0..1 brake drag (input x speed, less while skidding). */
+  braking: number;
+  coasting: boolean;
+  pedaling: boolean;
+  cad: number;
+}
+
+interface BikeSamples {
+  sprite: SfxSprite;
+  tyres: Partial<Record<TyreKey, LoopVoice>>;
+  /** Freehub click trains, ascending by clicks per second. */
+  hubs: LoopVoice[];
+  chain: LoopVoice | null;
+  brake: LoopVoice | null;
+  skids: Partial<Record<SkidKey, LoopVoice>>;
+  wind: LoopVoice | null;
+  windLp: BiquadFilterNode;
+}
 
 interface SurfaceProfile {
   /** Tyre band centre (Hz), how far it rises with speed, and its resonance. */
@@ -179,6 +246,21 @@ export class SoundEngine {
   private voices = 0;
   private airWhooshed = false;
   private lastWhoosh = -10;
+
+  // Recorded sounds (null until their set has decoded; the synth plays meanwhile)
+  private bank: SfxBank | null = null;
+  private smp: BikeSamples | null = null;
+  private wxSmp: { rain: LoopVoice; rainLp: BiquadFilterNode; spray: LoopVoice | null } | null = null;
+  private lastRain: { level: number; opts: { night?: boolean; trees?: boolean; snow?: boolean } } | null = null;
+  /** The trail's theme id (from the engine) and the soundscape playing for it. */
+  private themeId: string | null = null;
+  private scape: string | null = null;
+  private ambBed: { scape: string; voice: LoopVoice } | null = null;
+  private spotTimers: number[] = [];
+  private snowy = false;
+  private lastVariation: Record<string, number> = {};
+  private lastTick = 0;
+  private lastRattle = 0;
 
   /** Start audio (call from a user gesture). Tests pass an OfflineAudioContext to render the real chain. */
   public unlock(testContext?: BaseAudioContext): void {
@@ -410,6 +492,11 @@ export class SoundEngine {
         pinkSrc.start();
 
         this.initialized = true;
+        // Recorded sounds: the bike set now; weather and soundscapes when they are first needed.
+        this.bank = new SfxBank(ctx);
+        void this.bank.load('bike').then((s) => {
+          if (s) this.buildBikeSamples(s);
+        });
         this.setAmbience(this.ambience.wind, this.ambience.tone, this.ambience.birds, this.ambience.night);
       } catch {
         // ignore audio errors
@@ -542,15 +629,20 @@ export class SoundEngine {
 
   /**
    * Per-trail background: `wind` 0..1 loudness, `tone` low-pass Hz, `birds` calls per ~10 s.
-   * `night` swaps the birds for crickets and an occasional owl.
+   * `night` swaps the birds for crickets and an occasional owl. `theme` (the theme id, e.g.
+   * 'meadow') picks the recorded soundscape; leaving it out keeps the current one, so a caller that
+   * only re-lights the trail (riding conditions) need not know it. At night every trail gets the
+   * night soundscape. The synthesized bed above plays until the recording has loaded.
    */
-  public setAmbience(wind: number, tone: number, birds: number, night?: boolean): void {
+  public setAmbience(wind: number, tone: number, birds: number, night?: boolean, theme?: string | null): void {
     this.ambience = {
       wind: clamp01(wind),
       tone: Number.isFinite(tone) ? Math.max(80, Math.min(4000, tone)) : 400,
       birds: Number.isFinite(birds) ? Math.max(0, Math.min(6, birds)) : 0,
       night: !!night,
     };
+    if (theme !== undefined) this.themeId = theme || null;
+    this.snowy = this.themeId === 'winter';
     window.clearTimeout(this.birdTimer);
     window.clearInterval(this.cricketTimer);
     this.birdTimer = 0;
@@ -558,7 +650,7 @@ export class SoundEngine {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
     this.ambFilter?.frequency.setTargetAtTime(this.ambience.tone, now, 0.5);
-    this.ambGain?.gain.setTargetAtTime(this.ambience.wind * 0.13, now, 0.8);
+    this.ambGain?.gain.setTargetAtTime(this.ambBed ? 0 : this.ambience.wind * 0.13, now, 0.8);
     if (this.ambience.night) {
       this.cricketNext = [0, 0];
       this.cricketTimer = window.setInterval(() => this.scheduleCrickets(), 1500);
@@ -566,6 +658,85 @@ export class SoundEngine {
     } else if (this.ambience.birds > 0) {
       this.scheduleCreature();
     }
+    const want = this.ambience.night ? 'night' : this.themeId;
+    this.selectSoundscape(want && SOUNDSCAPES[want] ? want : null);
+  }
+
+  /** The recorded soundscape now playing ('' while the synth bed stands in), for tests. */
+  public get soundscapeState(): { wanted: string | null; playing: string | null; bike: boolean; weather: boolean; fetches: Record<string, number> } {
+    return { wanted: this.scape, playing: this.ambBed?.scape ?? null, bike: !!this.smp, weather: !!this.bank?.get('weather'), fetches: { ...(this.bank?.fetches ?? {}) } };
+  }
+
+  private selectSoundscape(id: string | null): void {
+    if (id === this.scape && (this.ambBed?.scape === id || id === null)) return;
+    const changed = id !== this.scape;
+    this.scape = id;
+    if (changed) this.stopSoundscape();
+    if (!id || !this.bank) return;
+    const sc = SOUNDSCAPES[id];
+    void this.bank.load(sc.set).then((spr) => {
+      if (spr && this.scape === id && this.ambBed?.scape !== id) this.startSoundscape(id, spr);
+    });
+  }
+
+  private stopSoundscape(): void {
+    for (const t of this.spotTimers) window.clearTimeout(t);
+    this.spotTimers = [];
+    const old = this.ambBed;
+    this.ambBed = null;
+    if (!old || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    old.voice.gain.gain.cancelScheduledValues(now);
+    old.voice.gain.gain.setTargetAtTime(0, now, 0.5);
+    try {
+      old.voice.src.stop(now + 3);
+    } catch {
+      // already stopped
+    }
+    old.voice.src.addEventListener('ended', () => old.voice.gain.disconnect());
+    this.ambGain?.gain.setTargetAtTime(this.ambience.wind * 0.13, now, 0.8);
+  }
+
+  private startSoundscape(id: string, spr: SfxSprite): void {
+    const ctx = this.ctx;
+    const sc = SOUNDSCAPES[id];
+    const seg = spr.segs[sc.bed]?.[0];
+    if (!ctx || !this.ambBus || !seg) return;
+    const voice = this.loopVoice(spr.buf, seg, this.ambBus);
+    const now = ctx.currentTime;
+    voice.gain.gain.setTargetAtTime(sc.bedGain, now, 0.8);
+    // The recording replaces the synthesized wind, birds, crickets and owl.
+    this.ambGain?.gain.setTargetAtTime(0, now, 0.8);
+    this.ambBed = { scape: id, voice };
+    for (const spot of sc.spots) this.scheduleSpot(id, spr, spot, true);
+  }
+
+  private scheduleSpot(id: string, spr: SfxSprite, spot: SpotDef, first: boolean): void {
+    const [lo, hi] = spot.every;
+    const wait = (lo + Math.random() * (hi - lo)) * (first ? 0.35 + Math.random() * 0.4 : 1);
+    const timer = window.setTimeout(() => {
+      this.spotTimers = this.spotTimers.filter((t) => t !== timer);
+      if (this.scape !== id || this.ambBed?.scape !== id) return;
+      if (this.ambienceAudible()) this.playSpot(spr, spot);
+      this.scheduleSpot(id, spr, spot, false);
+    }, wait * 1000);
+    this.spotTimers.push(timer);
+  }
+
+  private playSpot(spr: SfxSprite, spot: SpotDef): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.ambBus || this.voices >= MAX_EVENT_VOICES) return;
+    let dest: AudioNode = this.panned(this.ambBus, spot.pan ?? 0.85) ?? this.ambBus;
+    if (spot.far) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = spot.far * (0.7 + Math.random() * 0.6);
+      lp.Q.value = 0.5;
+      lp.connect(dest);
+      dest = lp;
+    }
+    const [g0, g1] = spot.gain;
+    this.playSeg(spr, spot.id, g0 + Math.random() * (g1 - g0), 0.96 + Math.random() * 0.08, 0, dest);
   }
 
   private ambienceAudible(): boolean {
@@ -579,7 +750,7 @@ export class SoundEngine {
     this.birdTimer = window.setTimeout(() => {
       const a = this.ambience;
       if (a.night !== night) return;
-      if (this.ambienceAudible()) {
+      if (this.ambienceAudible() && !this.ambBed) {
         if (night) this.playOwl();
         else if (a.birds > 0) this.playBird();
       }
@@ -680,7 +851,7 @@ export class SoundEngine {
   /** Two crickets, each a single oscillator with a scheduled pulse envelope for the next ~2 s. */
   private scheduleCrickets(): void {
     const ctx = this.ctx;
-    if (!ctx || !this.ambBus || !this.ambience.night || !this.ambienceAudible()) return;
+    if (!ctx || !this.ambBus || !this.ambience.night || !this.ambienceAudible() || this.ambBed) return;
     const now = ctx.currentTime + 0.05;
     const horizon = now + 2;
     const level = 0.0075 * (0.6 + 0.4 * Math.min(1, this.ambience.birds));
@@ -744,6 +915,97 @@ export class SoundEngine {
     this.brakeGain?.gain.setTargetAtTime(0, now, 0.05);
     this.chainGain?.gain.setTargetAtTime(0, now, 0.05);
     this.wetHissGain?.gain.setTargetAtTime(0, now, 0.05);
+    for (const v of this.bikeVoices()) v.gain.gain.setTargetAtTime(0, now, 0.05);
+    this.wxSmp?.spray?.gain.gain.setTargetAtTime(0, now, 0.05);
+  }
+
+  private bikeVoices(): LoopVoice[] {
+    const s = this.smp;
+    if (!s) return [];
+    const out: LoopVoice[] = [...Object.values(s.tyres), ...s.hubs, ...Object.values(s.skids)];
+    for (const v of [s.chain, s.brake, s.wind]) if (v) out.push(v);
+    return out;
+  }
+
+  /** A looping region of a decoded sprite, silent until its gain is raised. Starts at a random point. */
+  private loopVoice(buf: AudioBuffer, seg: SfxSeg, dest: AudioNode): LoopVoice {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.loopStart = segStart(seg);
+    src.loopEnd = segStart(seg) + segDur(seg);
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    src.connect(gain);
+    gain.connect(dest);
+    src.start(ctx.currentTime, segStart(seg) + Math.random() * segDur(seg) * 0.95);
+    return { src, gain, seg };
+  }
+
+  /** The bike set has decoded: build the riding loops; the synth layers they replace fall silent. */
+  private buildBikeSamples(sprite: SfxSprite): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.bedBus || this.smp) return;
+    const bus = this.bedBus;
+    const loop = (name: string, dest: AudioNode = bus): LoopVoice | null => {
+      const seg = sprite.segs[name]?.[0];
+      return seg?.loop ? this.loopVoice(sprite.buf, seg, dest) : null;
+    };
+    const tyres: Partial<Record<TyreKey, LoopVoice>> = {};
+    for (const k of Object.keys(MIX.tyre) as TyreKey[]) {
+      const v = loop(`tyre_${k}`);
+      if (v) tyres[k] = v;
+    }
+    const hubs = (sprite.segs.hub ?? [])
+      .filter((g) => g.loop && g.rate)
+      .sort((a, b) => (a.rate ?? 0) - (b.rate ?? 0))
+      .map((g) => this.loopVoice(sprite.buf, g, bus));
+    const skids: Partial<Record<SkidKey, LoopVoice>> = {};
+    for (const k of ['loose', 'hard', 'snow', 'wet'] as SkidKey[]) {
+      const v = loop(`skid_${k}`);
+      if (v) skids[k] = v;
+    }
+    const windLp = ctx.createBiquadFilter();
+    windLp.type = 'lowpass';
+    windLp.frequency.value = 800;
+    windLp.Q.value = 0.5;
+    windLp.connect(bus);
+    this.smp = { sprite, tyres, hubs, chain: loop('chain_pedal'), brake: loop('brake_drag'), skids, wind: loop('wind_speed', windLp), windLp };
+    const now = ctx.currentTime;
+    for (const g of [this.tireGain, this.gritGain, this.rumbleGain, this.hubGain, this.chainGain, this.skidGain, this.brakeGain]) g?.gain.setTargetAtTime(0, now, 0.05);
+    if (this.smp.wind) this.windGain?.gain.setTargetAtTime(0, now, 0.05);
+  }
+
+  /** Weather loops (rain, tyre spray) into the weather bus, once the weather set has decoded. */
+  private weatherSamples(): NonNullable<SoundEngine['wxSmp']> | null {
+    if (this.wxSmp) return this.wxSmp;
+    const spr = this.bank?.get('weather');
+    const ctx = this.ctx;
+    if (!spr || !ctx) {
+      void this.bank?.load('weather').then((s) => {
+        if (!s || this.wxSmp || !this.weather) return;
+        // Re-apply the current levels now that the recordings can take over.
+        if (this.lastRain) this.setRain(this.lastRain.level, this.lastRain.opts);
+        this.setWetGround(this.wetGround);
+      });
+      return null;
+    }
+    const w = this.weatherNodes();
+    const rainSeg = spr.segs.rain?.[0];
+    if (!w || !rainSeg) return null;
+    const rainLp = ctx.createBiquadFilter();
+    rainLp.type = 'lowpass';
+    rainLp.frequency.value = 12000;
+    rainLp.Q.value = 0.5;
+    rainLp.connect(w.bus);
+    const rain = this.loopVoice(spr.buf, rainSeg, rainLp);
+    const spraySeg = spr.segs.wet_spray?.[0];
+    const spray = spraySeg ? this.loopVoice(spr.buf, spraySeg, w.bus) : null;
+    w.srcs.push(rain.src);
+    if (spray) w.srcs.push(spray.src);
+    this.wxSmp = { rain, rainLp, spray };
+    return this.wxSmp;
   }
 
   // ======================================================================
@@ -762,12 +1024,23 @@ export class SoundEngine {
    */
   public setRain(level: number, opts: { night?: boolean; trees?: boolean; snow?: boolean } = {}): void {
     const lv = clamp01(level);
-    if (!this.ctx || !this.initialized || (lv <= 0 && !this.rain)) return;
+    this.lastRain = { level: lv, opts: { ...opts } };
+    if (!this.ctx || !this.initialized || (lv <= 0 && !this.rain && !this.wxSmp)) return;
     const w = this.weatherNodes();
     if (!w) return;
     const now = this.ctx.currentTime;
     const trees = !!opts.trees;
     const k = (opts.night ? 0.6 : 1) * (opts.snow ? 0.15 : 1);
+    const ws = lv > 0 || this.wxSmp ? this.weatherSamples() : null;
+    if (ws) {
+      // Recorded rain: darker under trees and at night, a faint hush for snow.
+      ws.rainLp.frequency.setTargetAtTime(opts.snow ? 2600 : (trees ? 5000 : 12000) * (opts.night ? 0.75 : 1), now, 0.3);
+      ws.rain.gain.gain.setTargetAtTime(lv * k * MIX.rain * (trees ? 0.85 : 1), now, 0.6);
+      this.rain?.hiss.gain.setTargetAtTime(0, now, 0.6);
+      this.rain?.patter.gain.setTargetAtTime(0, now, 0.6);
+      this.rainLevel = lv;
+      return;
+    }
     const r = this.rain ?? this.buildRain(w.bus);
     if (!r) return;
     // Under trees: drops on leaves, darker and softer; in the open, a brighter hiss.
@@ -802,6 +1075,7 @@ export class SoundEngine {
   /** How wet the ground is (0 dry .. 1 soaked): a hiss under the tyres, by speed, silent in the air. */
   public setWetGround(wet: number): void {
     this.wetGround = clamp01(wet);
+    if (this.wetGround > 0 && this.ctx && this.initialized && this.weatherSamples()?.spray) return;
     if (this.wetGround > 0 && this.ctx && this.initialized && !this.wetHissGain) {
       const w = this.weatherNodes();
       if (!w || !this.noiseBuffer) return;
@@ -845,6 +1119,8 @@ export class SoundEngine {
     this.gust = null;
     this.wetHissGain = null;
     this.wetHissBp = null;
+    this.wxSmp = null;
+    this.lastRain = null;
   }
 
   /** Test and debug view of the weather levels. */
@@ -968,11 +1244,118 @@ export class SoundEngine {
     const now = this.ctx.currentTime;
     const spd = Number.isFinite(state.speed) ? Math.abs(state.speed) : 0;
     const normSpd = Math.min(1, spd / 24);
-    const prof = SURFACES[state.surface] ?? SURFACES.dirt;
     const alive = !state.crashed;
     const rolling = state.grounded && alive && spd > 0.4;
     const slide = state.grounded && alive ? Math.max(state.skidding ? 1 : 0, clamp01(state.sliding ?? 0)) : 0;
 
+    // Shared drive values for both versions of the riding sounds
+    const airFactor = state.grounded ? 1 : 1.45;
+    const windVol = Math.pow(Math.max(0, normSpd - 0.08), 1.5) * 0.3 * airFactor;
+    const brake = clamp01(state.brakeInput);
+    const braking = rolling && brake > 0.05 && spd > 1 ? brake * Math.min(1, spd / 9) * (1 - 0.6 * slide) : 0;
+    const coasting = !pedaling && spd > 1.4 && alive;
+    const cad = clamp01(state.pedalCadence);
+    const dt = Math.min(0.1, Math.max(0, now - this.lastTick));
+    this.lastTick = now;
+
+    if (this.smp) {
+      this.updateSampleLayers(state, now, dt, { spd, normSpd, rolling, slide, alive, windVol, braking, coasting, pedaling, cad });
+    } else {
+      this.updateSynthLayers(state, now, { spd, normSpd, rolling, slide, alive, windVol, braking, coasting, pedaling, cad });
+    }
+
+    // Wet tyres: a spray on wet ground, rising in pitch and level with speed; silent in the air
+    const spray = this.wxSmp?.spray;
+    if (spray) {
+      spray.gain.gain.setTargetAtTime(rolling && this.wetGround > 0 ? MIX.spray * this.wetGround * Math.pow(normSpd, 0.8) : 0, now, 0.06);
+      spray.src.playbackRate.setTargetAtTime(0.8 + 0.45 * normSpd, now, 0.08);
+      this.wetHissGain?.gain.setTargetAtTime(0, now, 0.06);
+    } else if (this.wetHissGain && this.wetHissBp) {
+      const hiss = rolling && this.wetGround > 0 ? 0.1 * this.wetGround * Math.pow(normSpd, 0.8) : 0;
+      this.wetHissBp.frequency.setTargetAtTime(1800 + 2600 * normSpd, now, 0.08);
+      this.wetHissGain.gain.setTargetAtTime(hiss, now, 0.06);
+    }
+
+    // Take-off whoosh once per flight, after the wheels have clearly left the ground
+    if (state.grounded || !alive) {
+      this.airWhooshed = false;
+    } else if (!this.airWhooshed && (state.airTime ?? 0) > 0.1) {
+      this.airWhooshed = true;
+      if (spd > 3.5 && now - this.lastWhoosh > 0.5) this.playTakeoff(0.35 + normSpd * 0.65);
+    }
+  }
+
+  /** The recorded riding loops: tyres by surface, freehub, chain, brakes, skids and wind. */
+  private updateSampleLayers(state: BikePhysicsState, now: number, dt: number, d: RideDrive): void {
+    const S = this.smp!;
+    const { spd, normSpd, rolling, slide, alive } = d;
+    // Tyres: one loop per surface, crossfaded; pitch and level follow speed (the takes were
+    // recorded at about 6 m/s, playback rate 1).
+    const key: TyreKey = this.snowy && (state.surface === 'dirt' || state.surface === 'grass') ? 'snow' : state.surface;
+    const rate = Math.max(0.6, Math.min(1.5, 0.55 + 0.45 * Math.pow(spd / 6, 0.6)));
+    const roll = Math.min(1.2, Math.pow(spd / 12, 0.8));
+    for (const [k, v] of Object.entries(S.tyres) as Array<[TyreKey, LoopVoice]>) {
+      v.gain.gain.setTargetAtTime(rolling && k === (S.tyres[key] ? key : 'dirt') ? MIX.tyre[k] * roll : 0, now, 0.06);
+      v.src.playbackRate.setTargetAtTime(rate, now, 0.08);
+    }
+
+    // Freehub: real pawl clicks laid out as trains at fixed rates. About 36 clicks per wheel turn
+    // (2.2 m); the two trains either side of that rate are crossfaded, each rate-shifted onto it.
+    const hubs = S.hubs;
+    const want = Math.max(4, spd * 16.4);
+    let lo = 0;
+    while (lo < hubs.length - 2 && (hubs[lo + 1].seg.rate ?? 0) <= want) lo++;
+    const rLo = hubs[lo]?.seg.rate ?? 1;
+    const rHi = hubs[lo + 1]?.seg.rate ?? rLo;
+    const f = rHi > rLo ? Math.max(0, Math.min(1, Math.log(want / rLo) / Math.log(rHi / rLo))) : 0;
+    const hubLevel = d.coasting ? MIX.hub * Math.min(1, 0.35 + spd / 14) : 0;
+    hubs.forEach((v, i) => {
+      const r = v.seg.rate ?? 1;
+      const g = i === lo ? Math.cos((f * Math.PI) / 2) : i === lo + 1 ? Math.sin((f * Math.PI) / 2) : 0;
+      v.gain.gain.setTargetAtTime(hubLevel * g, now, 0.03);
+      if (g > 0) v.src.playbackRate.setTargetAtTime(Math.max(0.5, Math.min(1.7, want / r)), now, 0.03);
+    });
+
+    // Chain with cadence
+    if (S.chain) {
+      S.chain.gain.gain.setTargetAtTime(d.pedaling && alive ? MIX.chain * (0.5 + 0.5 * d.cad) : 0, now, 0.06);
+      S.chain.src.playbackRate.setTargetAtTime(0.75 + 0.5 * d.cad, now, 0.1);
+    }
+
+    // Brake drag, and a skid per surface family
+    if (S.brake) {
+      S.brake.gain.gain.setTargetAtTime(MIX.brake * d.braking, now, 0.05);
+      S.brake.src.playbackRate.setTargetAtTime(0.85 + 0.3 * normSpd, now, 0.08);
+    }
+    const s = state.surface;
+    const fam: SkidKey = s === 'mud' || (this.wetGround > 0.5 && !this.snowy && (s === 'dirt' || s === 'grass')) ? 'wet' : this.snowy && (s === 'dirt' || s === 'grass') ? 'snow' : s === 'dirt' || s === 'grass' ? 'loose' : 'hard';
+    const skidLevel = slide > 0.05 ? MIX.skid * slide * Math.min(1, spd / 8) : 0;
+    for (const [k, v] of Object.entries(S.skids) as Array<[SkidKey, LoopVoice]>) {
+      v.gain.gain.setTargetAtTime(k === fam ? skidLevel : 0, now, 0.04);
+      v.src.playbackRate.setTargetAtTime(0.85 + 0.35 * normSpd, now, 0.08);
+    }
+
+    // Wind in the ears: opens up with speed
+    if (S.wind) {
+      S.wind.gain.gain.setTargetAtTime(alive ? d.windVol * (MIX.wind / 0.3) : 0, now, 0.08);
+      S.wind.src.playbackRate.setTargetAtTime(0.85 + 0.3 * normSpd, now, 0.1);
+      S.windLp.frequency.setTargetAtTime(500 + 4500 * normSpd, now, 0.1);
+    } else {
+      this.windFilter?.frequency.setTargetAtTime(300 + normSpd * 900, now, 0.08);
+      this.windGain?.gain.setTargetAtTime(alive ? d.windVol : 0, now, 0.08);
+    }
+
+    // Rocky ground shakes the chain against the stays now and then.
+    if (rolling && spd > 3 && s === 'rock' && now - this.lastRattle > 0.18 && Math.random() < dt * (0.3 + spd * 0.09)) {
+      this.lastRattle = now;
+      this.playSeg(S.sprite, 'chain_slap', MIX.slap * (0.25 + Math.random() * 0.35) * Math.min(1, spd / 10), 0.9 + Math.random() * 0.25);
+    }
+  }
+
+  /** The synthesized riding sounds (until the bike set has decoded, or if it cannot). */
+  private updateSynthLayers(state: BikePhysicsState, now: number, d: RideDrive): void {
+    const { spd, normSpd, rolling, slide, alive } = d;
+    const prof = SURFACES[state.surface] ?? SURFACES.dirt;
     // Tyre roll: band, grit and rumble levels plus an amplitude texture per surface
     if (state.surface !== this.lastSurface) {
       this.lastSurface = state.surface;
@@ -997,13 +1380,11 @@ export class SoundEngine {
     }
 
     // Wind rush: grows faster than linearly with speed, louder in the air
-    const airFactor = state.grounded ? 1 : 1.45;
-    const windVol = Math.pow(Math.max(0, normSpd - 0.08), 1.5) * 0.3 * airFactor;
     this.windFilter?.frequency.setTargetAtTime(300 + normSpd * 900, now, 0.08);
-    this.windGain?.gain.setTargetAtTime(alive ? windVol : 0, now, 0.08);
+    this.windGain?.gain.setTargetAtTime(alive ? d.windVol : 0, now, 0.08);
 
     // Freehub clicks when coasting: about 36 engagements per wheel turn (2.2 m)
-    if (!pedaling && spd > 1.4 && alive) {
+    if (d.coasting) {
       this.hubOsc?.frequency.setTargetAtTime(Math.max(10, Math.min(400, spd * 16.4)), now, 0.04);
       this.hubGain?.gain.setTargetAtTime(0.05 * Math.min(1, 0.35 + spd / 14), now, 0.05);
     } else {
@@ -1011,35 +1392,17 @@ export class SoundEngine {
     }
 
     // Chain whirr and pedal-stroke pulse
-    if (pedaling && alive) {
-      const cad = clamp01(state.pedalCadence);
-      this.chainOsc?.frequency.setTargetAtTime(22 + cad * 30, now, 0.08);
-      this.chainLfo?.frequency.setTargetAtTime(1.8 + cad * 1.6, now, 0.1);
-      this.chainGain?.gain.setTargetAtTime(0.022 * (0.5 + 0.5 * cad), now, 0.06);
+    if (d.pedaling && alive) {
+      this.chainOsc?.frequency.setTargetAtTime(22 + d.cad * 30, now, 0.08);
+      this.chainLfo?.frequency.setTargetAtTime(1.8 + d.cad * 1.6, now, 0.1);
+      this.chainGain?.gain.setTargetAtTime(0.022 * (0.5 + 0.5 * d.cad), now, 0.06);
     } else {
       this.chainGain?.gain.setTargetAtTime(0, now, 0.05);
     }
 
     // Skid / drift, and brake pads when slowing without a skid
     this.skidGain?.gain.setTargetAtTime(slide > 0.05 ? 0.15 * slide * Math.min(1, spd / 8) : 0, now, 0.04);
-    const brake = clamp01(state.brakeInput);
-    const brakeVol = rolling && brake > 0.05 && spd > 1 ? 0.07 * brake * Math.min(1, spd / 9) * (1 - 0.6 * slide) : 0;
-    this.brakeGain?.gain.setTargetAtTime(brakeVol, now, 0.05);
-
-    // Wet tyres: a spray hiss on wet ground, rising in pitch and level with speed; silent in the air
-    if (this.wetHissGain && this.wetHissBp) {
-      const hiss = rolling && this.wetGround > 0 ? 0.1 * this.wetGround * Math.pow(normSpd, 0.8) : 0;
-      this.wetHissBp.frequency.setTargetAtTime(1800 + 2600 * normSpd, now, 0.08);
-      this.wetHissGain.gain.setTargetAtTime(hiss, now, 0.06);
-    }
-
-    // Take-off whoosh once per flight, after the wheels have clearly left the ground
-    if (state.grounded || !alive) {
-      this.airWhooshed = false;
-    } else if (!this.airWhooshed && (state.airTime ?? 0) > 0.1) {
-      this.airWhooshed = true;
-      if (spd > 3.5 && now - this.lastWhoosh > 0.5) this.playTakeoff(0.35 + normSpd * 0.65);
-    }
+    this.brakeGain?.gain.setTargetAtTime(0.07 * d.braking, now, 0.05);
   }
 
   // ======================================================================
@@ -1048,6 +1411,32 @@ export class SoundEngine {
 
   private ready(): boolean {
     return this.initialized && !!this.ctx && !!this.fxBus && this.voices < MAX_EVENT_VOICES;
+  }
+
+  /**
+   * Play one variation of a recorded one-shot (never the same one twice running). False when the
+   * segment is not available, so the caller can fall back to the synth.
+   */
+  private playSeg(spr: SfxSprite | null | undefined, name: string, gain: number, rate = 1, delay = 0, dest?: AudioNode | null): boolean {
+    const ctx = this.ctx;
+    const vars = spr?.segs[name];
+    if (!ctx || !spr || !vars || vars.length === 0) return false;
+    const out = dest ?? this.fxBus;
+    if (!out || this.voices >= MAX_EVENT_VOICES || !(gain > 0)) return true;
+    let i = Math.floor(Math.random() * vars.length);
+    if (vars.length > 1 && i === this.lastVariation[name]) i = (i + 1 + Math.floor(Math.random() * (vars.length - 1))) % vars.length;
+    this.lastVariation[name] = i;
+    const seg = vars[i];
+    const src = ctx.createBufferSource();
+    src.buffer = spr.buf;
+    src.playbackRate.value = rate;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(g);
+    g.connect(out);
+    this.track(src);
+    src.start(ctx.currentTime + delay, segStart(seg), segDur(seg));
+    return true;
   }
 
   private track(node: AudioScheduledSourceNode): void {
@@ -1128,6 +1517,11 @@ export class SoundEngine {
 
   public playHop(): void {
     if (!this.ready() || !this.ctx) return;
+    // Recorded: the tyres unloading (a soft rush) and the chain lifting off the stays.
+    if (this.smp && this.playSeg(this.smp.sprite, 'takeoff', MIX.takeoff * 0.35, 1.15 + Math.random() * 0.1)) {
+      this.playSeg(this.smp.sprite, 'chain_slap', MIX.slap * 0.35, 1.05 + Math.random() * 0.1, 0.02);
+      return;
+    }
     const t = this.ctx.currentTime;
     this.tone({ t, dur: 0.13, f: 110, f2: 260, glide: 0.11, peak: 0.16, type: 'triangle' });
     this.noise({ t, dur: 0.09, peak: 0.06, f: 500, f2: 1400, q: 1 }); // tyres unloading
@@ -1140,6 +1534,7 @@ export class SoundEngine {
     if (c <= 0) return;
     const t = this.ctx.currentTime;
     this.lastWhoosh = t;
+    if (this.smp && this.playSeg(this.smp.sprite, 'takeoff', MIX.takeoff * c, 0.92 + 0.1 * c + Math.random() * 0.08)) return;
     this.noise({ t, dur: 0.42, peak: 0.34 * c, attack: 0.14, f: 380, f2: 1500 + 700 * c, q: 1.1, pink: true });
   }
 
@@ -1149,6 +1544,7 @@ export class SoundEngine {
     const c = Math.max(0.15, clamp01(intensity));
     const prof = SURFACES[surface] ?? SURFACES.dirt;
     if (c > 0.5) this.duck(0.25 * c, 0.15);
+    if (this.smp && this.landingSample(c, surface)) return;
 
     // Suspension / tyre thump: deeper and longer the harder the hit
     this.tone({ t, dur: 0.15 + 0.09 * c, f: prof.thump, f2: 36, glide: 0.15, peak: 0.27 * c });
@@ -1197,6 +1593,28 @@ export class SoundEngine {
 
     // Fork damper hiss on the bigger hits
     if (c > 0.45) this.noise({ t: t + 0.02, dur: 0.16, peak: 0.05 * c, f: 1900, f2: 900, q: 1.2, attack: 0.02 });
+  }
+
+  /**
+   * A recorded landing: the take by surface (dirt and grass by how hard), a small random pitch and
+   * level so no two sound alike, plus chain slap and the fork bottoming out on the big ones.
+   */
+  private landingSample(c: number, surface: SurfaceType): boolean {
+    const spr = this.smp?.sprite;
+    if (!spr) return false;
+    const soft = surface === 'dirt' || surface === 'grass';
+    let name: string;
+    if (this.snowy && soft) name = 'land_snow';
+    else if (surface === 'mud') name = 'land_mud';
+    else if (surface === 'wood') name = 'land_wood';
+    else if (surface === 'rock' || surface === 'metal' || surface === 'concrete') name = c > 0.75 && Math.random() < 0.5 ? 'land_hard' : 'land_rock';
+    else name = c + (Math.random() - 0.5) * 0.2 > 0.5 ? 'land_hard' : 'land_soft';
+    const level = MIX.land * (0.3 + 0.7 * c) * (0.88 + Math.random() * 0.24) * (surface === 'grass' ? 0.8 : 1);
+    const rate = (0.94 + Math.random() * 0.12) * (1.05 - 0.1 * c);
+    if (!this.playSeg(spr, name, level, rate)) return false;
+    if (c > 0.55) this.playSeg(spr, 'chain_slap', MIX.slap * (c - 0.3), 0.95 + Math.random() * 0.1, 0.02 + Math.random() * 0.02);
+    if (c > 0.82) this.playSeg(spr, 'susp_clunk', MIX.clunk * c, 0.95 + Math.random() * 0.1, 0.01);
+    return true;
   }
 
   public playPumpBoost(): void {
@@ -1393,6 +1811,7 @@ export class SoundEngine {
     if (!this.ready() || !this.ctx) return;
     const t = this.ctx.currentTime;
     this.duck(0.45, 0.6);
+    if (this.smp && this.playSeg(this.smp.sprite, 'crash', MIX.crash * (0.9 + Math.random() * 0.2), 0.95 + Math.random() * 0.1)) return;
     // Body hitting the ground
     this.tone({ t, dur: 0.34, f: 125, f2: 32, peak: 0.3 });
     this.noise({ t, dur: 0.3, peak: 0.24, filter: 'lowpass', f: 650, q: 0.5 });

@@ -209,9 +209,10 @@ try {
     const key = (await caches.keys()).find((k) => k.startsWith('loamline-shell-'));
     const c = await caches.open(key);
     const urls = (await c.keys()).map((r) => new URL(r.url).pathname);
-    return { key, count: urls.length, chunks: urls.filter((u) => /\/assets\/.*\.js$/.test(u)).map((u) => u.split('/').pop().replace(/-[\w-]{8}\.js$/, '')), music: urls.filter((u) => u.includes('/music/')).length, index: urls.some((u) => u.endsWith('/index.html')) };
+    return { key, count: urls.length, chunks: urls.filter((u) => /\/assets\/.*\.js$/.test(u)).map((u) => u.split('/').pop().replace(/-[\w-]{8}\.js$/, '')), music: urls.filter((u) => u.includes('/music/')).length, index: urls.some((u) => u.endsWith('/index.html')), sfx: urls.filter((u) => u.includes('/sfx/')).map((u) => u.split('/').pop().split('.')[0]).sort() };
   });
   check('precache: index + every lazy chunk, no music', pre.index && ['p2p', 'relay', 'local', 'PhotoMode', 'ClipExport', 'TrailBuilderUI', 'MusicEngine'].every((n) => pre.chunks.includes(n)) && pre.music === 0, pre);
+  check('precache: the bike and weather sounds, no theme ambience (cached on first use)', pre.sfx.join(',') === 'bike,weather', pre.sfx);
 
   // Install entry: the browser's prompt is kept for the menu (simulated: headless never offers one).
   await page.evaluate(() => {
@@ -287,6 +288,7 @@ try {
   check('offline: main menu drawn', await page.evaluate(() => !!document.querySelector('.menu-shell .nav-btn')));
   const r1 = await rideToFinish(page, 'honey_run');
   check('offline: full ride on Honey Run', r1.finished, r1);
+  check('offline: the recorded bike sounds played (from the precache)', await page.evaluate(() => window.loamline.sound.soundscapeState.bike === true));
   check('offline: finish card shown', await page.evaluate(() => !!document.querySelector('.fin-time')));
   const daily = await page.evaluate(() => {
     const d = new Date();

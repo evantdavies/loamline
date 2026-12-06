@@ -1,8 +1,8 @@
 # Loamline
 
 A first-person, physics-driven mountain bike game for the browser. Nine trails, five bikes, low-poly
-flat-shaded worlds. TypeScript + Vite + Three.js, no assets — every mesh, sound and trail is generated
-in code.
+flat-shaded worlds. TypeScript + Vite + Three.js — every mesh and trail is generated in code; the
+sound effects are a small set of generated recordings (see [Sound](#sound)).
 
 Speed comes from the hill, as on a real bike: the trails are steep, and every jump, berm and set of
 rollers is built for the speed a rider carries into it off the brakes. See [Speed and the hill](#speed-and-the-hill).
@@ -226,13 +226,43 @@ pad and keys ride the bike; the press that resumes from pause never also hops. I
 sticks stay on the camera and the d-pad moves through the panel. Code: `src/ui/FocusNav.ts`; test:
 `npm run test:nav` against a served build (`URL=http://127.0.0.1:<port>/`).
 
+## Sound
+
+The bike, the weather and each theme's soundscape are recorded sounds: tyres on every surface (snow on the winter trails), a freehub that clicks at the wheel's real
+rate, chain, brakes, skids, landings by surface and how hard, take-off, crash, wind, rain and tyre
+spray. Each theme has a bed and its own creatures at random times and places: cows and cowbells on
+the meadow, a marmot above the tree line, a woodpecker and creaking trees in the forest, crows in
+autumn, a hawk and cicadas on the mesa, machinery and trickling gravel in the quarry, surf and gulls
+on the coast, crickets, an owl and a fox at night, ravens in the snow. The synthesized versions play
+until the files have loaded, or if they cannot. The musical cues and the bike bell stay synthesized,
+in the music's key.
+
+- **Regenerate:** every sound's prompt and settings are in `tools/sfx/sounds.json`.
+  `node tools/sfx/generate.mjs --out <folder outside the repo>` makes the raw takes with the
+  ElevenLabs sound-effects API (needs `ELEVENLABS_API_KEY` in the environment or `.env`; the game
+  itself never calls it; takes already on disk are skipped; the credits
+  each one cost go to `<folder>/credits.jsonl`). Choose takes with `pick` (and, for a loop, `region`:
+  the steady stretch it is cut from), then `node tools/sfx/build.mjs --raw <folder>` (ffmpeg with
+  libmp3lame; `FFMPEG=<path>` if it is not on the PATH) writes one MP3 sprite per set to `public/sfx/`
+  and the offset table `src/audio/sfxSprites.ts`.
+- **Loops** are crossfaded seamless in the build, then padded in the sprite with their own wrap, so an
+  MP3 decoder's start-up delay never reaches the loop region; offsets are whole samples at both 44.1
+  and 48 kHz. The freehub is single clicks cut from a take and re-laid as trains at fixed rates, which
+  the engine crossfades to follow the wheel.
+- **Loading:** the bike set (about 0.8 MB) at the first sound, the weather set with wet conditions, a
+  theme's soundscape (about 0.25 MB) with its trail. Nothing waits for them.
+- `node tests/audio/run.mjs` decodes every bundle, checks every loop seam as Chrome loops it, and
+  renders the engine offline with the recordings and with the synth;
+  `URL=<served build> node tests/audio/ride.mjs` rides three trails in the real game.
+
 ## Install and offline
 
 Loamline can be installed (Chrome / Edge / Android: **Install** in the main menu; iPhone / iPad:
 Safari's Share → Add to Home Screen) and plays solo with no connection after one visit: the menu,
 every built-in and generated trail, the garage, settings, replays, photo mode and the builder.
 Multiplayer needs a connection and says so. Recorded music is kept after it is first played (up to
-48 MB); without it the generated score plays, as before. The LAN host serves over plain http, where
+48 MB); without it the generated score plays, as before. The bike and weather sounds are precached; a
+trail's soundscape is kept once it has been heard (until then, offline, the synthesized one plays). The LAN host serves over plain http, where
 no service worker registers.
 
 - **Pieces:** `public/manifest.webmanifest`, icons in `public/icons/` (source
@@ -434,7 +464,8 @@ the trail, rides the run again and times it itself.
   travel; the rider is an IK puppet. Both come in two detail levels: hero for your own bike,
   standard for other riders and ghosts.
 - **`src/world/Zones.ts`**, **`src/world/trails/`** — the trail scripts. **`src/world/Themes.ts`** — palettes, light, scenery.
-- **`src/audio/`** — all sound is synthesised. `SoundEngine.ts` plays the effects; `Music.ts` drives a
+- **`src/audio/`** — `SoundEngine.ts` plays the effects: the recorded sets (`SfxBank.ts`, soundscapes in
+  `Ambience.ts`, see [Sound](#sound)) with a synthesized fallback for each. `Music.ts` drives a
   generated soundtrack (one style per trail theme, seeded by the trail id) that builds with speed,
   opens up in the air, stumbles on a crash and resolves at the finish. Music Volume in Settings;
   0 turns it off entirely. `node tests/music/render.mjs` renders and measures it offline.

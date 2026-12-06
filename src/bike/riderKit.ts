@@ -16,6 +16,10 @@ export interface RiderKit {
   /** Jersey side panels, yoke and the under-sleeve. */
   panel: THREE.Color;
   accent: THREE.Color;
+  /** 'racing' kit: the colour the top of the jersey and the sleeves are dipped in, lettering on it, and the keyline under it. */
+  top: THREE.Color;
+  onTop: THREE.Color;
+  keyline: THREE.Color;
   /** Marks that sit on the jersey colour (always readable on it). */
   mark: THREE.Color;
   /** Marks that sit on the panel / trouser colour. */
@@ -131,6 +135,11 @@ export function buildRiderKit(livery: LiveryConfig | string | undefined): RiderK
   // An accent that is itself near-black or near-white still has to show on the dark kit parts.
   if (contrast(accent, panel) < 0.12 && contrast(accent, jersey) < 0.12) accent = pick(jersey, accent);
 
+  // The dip colour is the accent whenever it stands off the jersey; otherwise the dark panel tone.
+  const top = contrast(jersey, accent) >= 0.2 ? accent.clone() : panel.clone();
+  const onTop = contrast(top, jersey) >= 0.3 ? jersey.clone() : luma(top) > 0.5 ? ink.clone() : white.clone();
+  const keyline = contrast(white, top) >= 0.25 && contrast(white, jersey) >= 0.25 ? white.clone() : contrast(ink, top) >= 0.25 && contrast(ink, jersey) >= 0.25 ? ink.clone() : onTop.clone();
+
   const helmet = fabric(primaryRaw, 0.1, 0.9, 1);
   const hl = luma(helmet);
   const helmetSecond = hl > 0.42 ? hsl(P.h, tintS, 0.23) : new THREE.Color('#e9e6de');
@@ -146,6 +155,9 @@ export function buildRiderKit(livery: LiveryConfig | string | undefined): RiderK
     jerseyShade,
     panel,
     accent,
+    top,
+    onTop,
+    keyline,
     mark,
     markOnDark,
     collar: dark ? hsl(P.h, tintS, 0.5) : ink.clone(),

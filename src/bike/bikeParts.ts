@@ -4,6 +4,8 @@ import { designFor } from './bikeDesign';
 import { BikeMaterials, PartSet, createBikeMaterials, finish, makeCtx } from './bikeKit';
 import { computeGeom, swingAngleFor } from './bikeGeom';
 import { Paint } from './bikePaint';
+import { LiverySheet } from './liverySheet';
+import { buildRiderKit } from './riderKit';
 import { buildFrontTriangle, buildLinkage, buildRearEnd, buildSaddle, buildShock } from './bikeFrame';
 import { GRIP_LEN, GRIP_RADIUS, buildSteering } from './bikeFork';
 import { CHAIN_PITCH, CRANK_LEN, PEDAL_HALF_X, PEDAL_HALF_Z, PEDAL_TOP_Y, PEDAL_X, buildDrivetrain } from './bikeDrive';
@@ -23,6 +25,8 @@ export { PartSet, createBikeMaterials };
 
 /** Everything BikeModel needs to animate the bike. All points are chassis-local at rest. */
 export interface BikeRig {
+  /** The printed livery (frame paint and rider kit) for this bike; the owner disposes it. */
+  sheet: LiverySheet;
   chassis: THREE.Group;
   swingarm: THREE.Group;
   rearWheel: THREE.Group;
@@ -128,8 +132,8 @@ export function buildBike(spec: BikeSpec, upgrades: BikeUpgrades, livery: Livery
   const d = designFor(spec);
   const ctx = makeCtx(spec, d, upgrades, livery, mats, detail);
   const g = computeGeom(ctx);
-  const paint = new Paint(livery, ctx.hero);
-  paint.setFrame(g.bb, g.headTop);
+  const paint = new Paint(livery);
+  paint.setFrame(g, d);
 
   const chassis = new THREE.Group();
   const frame = new PartSet();
@@ -179,6 +183,7 @@ export function buildBike(spec: BikeSpec, upgrades: BikeUpgrades, livery: Livery
 
   const rig: BikeRig = {
     chassis,
+    sheet: new LiverySheet(paint, livery.pattern, buildRiderKit(livery), paint.frame, ctx.hero),
     swingarm,
     rearWheel,
     frontWheel,

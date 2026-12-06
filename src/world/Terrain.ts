@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SurfaceType } from '../types';
 import { clamp, fbm, hash2, lerp, ridged, smoothstep, valueNoise } from './noise';
+import { groundLook, soften } from './Look';
 import { ZoneTheme } from './Themes';
 import { brakeBump, Trail, TrailFeature, TrailLocation } from './Trail';
 
@@ -724,8 +725,10 @@ export function buildTerrain(trail: Trail, theme: ZoneTheme, seed: number, hill:
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.computeVertexNormals();
-  const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0, flatShading: true });
+  // Rolling ground is smooth-shaded with soft colour; the shader keeps steep rock faceted.
+  soften(geo, 0.8);
+  const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
+  groundLook(terrainMat, { rock: theme.look?.rock });
   const mesh = new THREE.Mesh(geo, terrainMat);
   mesh.receiveShadow = true;
   mesh.matrixAutoUpdate = false;
@@ -1077,6 +1080,8 @@ function buildRibbon(
   const quads = (nRows - 1) * (cols - 1);
   let pos = new Float32Array(quads * 18);
   let col = new Float32Array(quads * 18);
+  // Per corner: metres from the centre line and distance along the trail (tyre lines in the shader).
+  const tuv = new Float32Array(quads * 12);
   const fc = new THREE.Color();
   let o = 0;
   const face = (a: number, b: number, c: number, r: number, zone: number): void => {
@@ -1097,6 +1102,8 @@ function buildRibbon(
       col[o] = fc.r;
       col[o + 1] = fc.g;
       col[o + 2] = fc.b;
+      tuv[(o / 3) * 2] = R.surface === 'wood' ? 99 : plat[v];
+      tuv[(o / 3) * 2 + 1] = rows[Math.floor(v / cols)];
       o += 3;
     }
   };
@@ -1135,16 +1142,20 @@ function buildRibbon(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.computeVertexNormals();
+  // Split lanes (appended after the main tread) carry no tyre lines: 99 is outside any tread.
+  const trailUv = new Float32Array((pos.length / 3) * 2).fill(99);
+  trailUv.set(tuv.subarray(0, (o / 3) * 2));
+  geo.setAttribute('trailUv', new THREE.BufferAttribute(trailUv, 2));
+  soften(geo, 0.6);
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.94,
     metalness: 0,
-    flatShading: true,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -6,
   });
+  groundLook(mat, { tracks: true, facet: [0.3, 1], rock: (theme.look?.rock ?? 0.5) * 0.6 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.matrixAutoUpdate = false;
@@ -1395,11 +1406,10 @@ function buildFarTerrain(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true })
-  );
+  soften(geo, 0.5);
+  const farMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
+  groundLook(farMat, { far: true, facet: [0.55, 1], bump: 0, rock: theme.look?.rock });
+  const mesh = new THREE.Mesh(geo, farMat);
   mesh.matrixAutoUpdate = false;
   return mesh;
 }

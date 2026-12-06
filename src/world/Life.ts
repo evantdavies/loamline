@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { withAtmo } from './Look';
 import { hash1, hash2, makeRng } from './noise';
 import { CORRIDOR_TAPE, merge, part, windUniforms } from './Scenery';
 import { corridorWeights } from './Terrain';
@@ -72,6 +73,7 @@ export function buildSpectators(
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true });
     // Everyone bounces on the spot, out of step with their neighbours.
     m.onBeforeCompile = (shader) => {
+      withAtmo(shader);
       shader.uniforms.uTime = windUniforms.uTime;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nuniform float uTime;')

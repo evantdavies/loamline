@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CargoTagDef, CheckpointDef, GroundInfo, HopLogDef, ZoneId } from '../types';
 import { Birds, buildCourseTape, buildLanterns, buildSpectators, buildTrailDressing, Motes } from './Life';
 import { buildLandmarks } from './Landmarks';
+import { SHORE_DEPTH, waterLook } from './Look';
 import { hash2 } from './noise';
 import { buildScenery, KeepOut, merge, part, windUniforms } from './Scenery';
 import { buildSplitDressing } from './SplitDressing';
@@ -357,10 +358,20 @@ export function buildWorld(zoneId: ZoneId): WorldData {
     let minY = Infinity;
     for (const p of trail.pts) if (p.y < minY) minY = p.y;
     waterY = minY + theme.water.level;
-    water = new THREE.Mesh(
-      new THREE.PlaneGeometry(6000, 6000, 1, 1).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: theme.water.color, roughness: 0.16, metalness: 0.25, flatShading: true })
-    );
+    const waterMat = new THREE.MeshStandardMaterial({ color: theme.water.color, roughness: 0.16, metalness: 0.25 });
+    // How deep the water stands over the ground, on a coarse grid: shallows and the foam line (rendering only).
+    const tb = terrain.bounds;
+    const SHORE = 192;
+    const shore = new Uint8Array(SHORE * SHORE);
+    for (let iz = 0; iz < SHORE; iz++) {
+      for (let ix = 0; ix < SHORE; ix++) {
+        const gx = tb.minX + ((ix + 0.5) / SHORE) * (tb.maxX - tb.minX);
+        const gz = tb.minZ + ((iz + 0.5) / SHORE) * (tb.maxZ - tb.minZ);
+        shore[iz * SHORE + ix] = Math.round(255 * Math.min(1, Math.max(0, (waterY - terrain.naturalHeight(gx, gz)) / SHORE_DEPTH)));
+      }
+    }
+    waterLook(waterMat, windUniforms.uTime, { data: shore, size: SHORE, minX: tb.minX, minZ: tb.minZ, spanX: tb.maxX - tb.minX, spanZ: tb.maxZ - tb.minZ }, theme.look?.waves ?? 1);
+    water = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000, 1, 1).rotateX(-Math.PI / 2), waterMat);
     water.position.set(0, waterY, 0);
     water.receiveShadow = true;
     group.add(water);

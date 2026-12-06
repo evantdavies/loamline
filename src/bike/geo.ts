@@ -92,9 +92,40 @@ export function v3(x = 0, y = 0, z = 0): THREE.Vector3 {
   return new THREE.Vector3(x, y, z);
 }
 
+/**
+ * Texture coordinates for one triangle: fills `out` with (u, v) for a, b and c. It sees the whole
+ * triangle so a wrap-round mapping can keep a face that straddles its seam in one piece.
+ */
+export type UvFn = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, out: number[]) => void;
+
+/**
+ * Where unprinted triangles point in a livery sheet: a block of plain white, so their vertex
+ * colour shows unchanged. It is also what a mesh with no texture coordinates at all samples.
+ */
+export const BLANK_U = 0.012;
+export const BLANK_V = 0.012;
+
+/** Texture coordinates for a mesh built by hand that has no print: every corner on the blank block. */
+export function blankUvs(vertices: number): THREE.BufferAttribute {
+  const uv = new Float32Array(vertices * 2);
+  for (let i = 0; i < vertices; i++) {
+    uv[i * 2] = BLANK_U;
+    uv[i * 2 + 1] = BLANK_V;
+  }
+  return new THREE.BufferAttribute(uv, 2);
+}
+
+const _uv = [0, 0, 0, 0, 0, 0];
+
 export class GeoBuilder {
   private pos: number[] = [];
   private col: number[] = [];
+  private uvs: number[] = [];
+  /**
+   * While set, triangles are printed: their texture coordinates come from this mapping (taken
+   * before any later `applyMatrix`), and callers give them a white vertex colour.
+   */
+  public uv: UvFn | null = null;
 
   public get triangles(): number {
     return this.pos.length / 9;
@@ -126,6 +157,19 @@ export class GeoBuilder {
     }
     this.pos.push(a.x, a.y, a.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
     this.col.push(col.r, col.g, col.b, col.r, col.g, col.b, col.r, col.g, col.b);
+    if (this.uv) {
+      this.uv(a, p1, p2, _uv);
+      this.uvs.push(_uv[0], _uv[1], _uv[2], _uv[3], _uv[4], _uv[5]);
+    } else this.uvs.push(BLANK_U, BLANK_V, BLANK_U, BLANK_V, BLANK_U, BLANK_V);
+  }
+
+  /** Run `fn` with a texture mapping in force. */
+  public printed(uv: UvFn, fn: () => void): this {
+    const prev = this.uv;
+    this.uv = uv;
+    fn();
+    this.uv = prev;
+    return this;
   }
 
   /** One triangle. When `ref` is given the winding is fixed so the face points away from it. */
@@ -565,15 +609,106 @@ export class GeoBuilder {
     return this;
   }
 
-  public build(): THREE.BufferGeometry {
+  /**
+   * `smooth` is a crease angle in degrees: faces that meet at less than it are shaded as one
+   * curved surface, sharper edges stay crisp. 0 (the default) keeps every facet flat.
+   */
+  public build(smooth = 0): THREE.BufferGeometry {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
-    geo.computeVertexNormals();
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(this.uvs, 2));
+    if (smooth > 0) geo.setAttribute('normal', new THREE.Float32BufferAttribute(smoothNormals(this.pos, smooth), 3));
+    else geo.computeVertexNormals();
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
     return geo;
   }
+}
+
+/**
+ * Vertex normals for a triangle soup: each corner takes the angle-weighted average of the faces
+ * that share its position and lie within `creaseDeg` of its own face.
+ */
+function smoothNormals(pos: number[], creaseDeg: number): Float32Array {
+  const tris = pos.length / 9;
+  const fn = new Float32Array(tris * 3);
+  const weight = new Float32Array(tris * 3);
+  const byPos = new Map<string, number[]>();
+  const key = (i: number): string => `${Math.round(pos[i] * 5000)},${Math.round(pos[i + 1] * 5000)},${Math.round(pos[i + 2] * 5000)}`;
+  for (let t = 0; t < tris; t++) {
+    const o = t * 9;
+    const ux = pos[o + 3] - pos[o];
+    const uy = pos[o + 4] - pos[o + 1];
+    const uz = pos[o + 5] - pos[o + 2];
+    const vx = pos[o + 6] - pos[o];
+    const vy = pos[o + 7] - pos[o + 1];
+    const vz = pos[o + 8] - pos[o + 2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    fn[t * 3] = nx;
+    fn[t * 3 + 1] = ny;
+    fn[t * 3 + 2] = nz;
+    for (let c = 0; c < 3; c++) {
+      // Corner angle: a long thin triangle should not out-vote its neighbours.
+      const i0 = o + c * 3;
+      const i1 = o + ((c + 1) % 3) * 3;
+      const i2 = o + ((c + 2) % 3) * 3;
+      const ax = pos[i1] - pos[i0];
+      const ay = pos[i1 + 1] - pos[i0 + 1];
+      const az = pos[i1 + 2] - pos[i0 + 2];
+      const bx = pos[i2] - pos[i0];
+      const by = pos[i2 + 1] - pos[i0 + 1];
+      const bz = pos[i2 + 2] - pos[i0 + 2];
+      const d = (ax * bx + ay * by + az * bz) / (Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz) || 1);
+      weight[t * 3 + c] = len < 1e-12 ? 0 : Math.acos(d < -1 ? -1 : d > 1 ? 1 : d);
+      const k = key(i0);
+      const list = byPos.get(k);
+      if (list) list.push(t * 3 + c);
+      else byPos.set(k, [t * 3 + c]);
+    }
+  }
+  const out = new Float32Array(tris * 9);
+  const cosCrease = Math.cos((creaseDeg * Math.PI) / 180);
+  for (const list of byPos.values()) {
+    for (const corner of list) {
+      const t = Math.floor(corner / 3);
+      const nx = fn[t * 3];
+      const ny = fn[t * 3 + 1];
+      const nz = fn[t * 3 + 2];
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const other of list) {
+        const g = Math.floor(other / 3);
+        const gx = fn[g * 3];
+        const gy = fn[g * 3 + 1];
+        const gz = fn[g * 3 + 2];
+        if (g !== t && nx * gx + ny * gy + nz * gz < cosCrease) continue;
+        const w = weight[other];
+        sx += gx * w;
+        sy += gy * w;
+        sz += gz * w;
+      }
+      const len = Math.hypot(sx, sy, sz);
+      const o = corner * 3;
+      if (len < 1e-9) {
+        out[o] = nx;
+        out[o + 1] = ny;
+        out[o + 2] = nz;
+      } else {
+        out[o] = sx / len;
+        out[o + 1] = sy / len;
+        out[o + 2] = sz / len;
+      }
+    }
+  }
+  return out;
 }
 
 const _pd0 = new THREE.Vector3();

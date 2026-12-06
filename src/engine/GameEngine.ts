@@ -37,6 +37,7 @@ import {
   ZoneMeta,
 } from '../types';
 import { buildWorld } from '../world/WorldBuilder';
+import { setLookLow, snapShadowFocus, updateAtmosphere } from '../world/Look';
 import { WorldData } from '../world/ZoneStructures';
 import { EngineEvents } from './EngineEvents';
 import { LineTracker } from '../world/LineTracker';
@@ -52,7 +53,7 @@ import { Weather } from '../effects/Weather';
 import { StuckWatch } from './StuckWatch';
 import { Autopilot } from './Autopilot';
 import type { BikeSpec } from '../types';
-import { STANDARD_CODE } from '../world/Conditions';
+import { STANDARD_CODE, themeIdOf } from '../world/Conditions';
 import { fitCondition, isHome, recordConditionFinish, rideCondition } from '../ui/conditionsStore';
 import { trailSignature } from '../share/trailSig';
 import {
@@ -161,6 +162,7 @@ export class GameEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private sunLight: THREE.DirectionalLight;
+  private shadowFocus = new THREE.Vector3();
   private hemi: THREE.HemisphereLight;
   /**
    * Showroom fill for the garage: a soft spot from over the camera's shoulder that reaches the bike
@@ -953,9 +955,10 @@ export class GameEngine {
     this.hemi.groundColor.setHex(th.hemiGround);
     this.hemi.intensity = th.hemiIntensity;
     this.renderer.toneMappingExposure = th.exposure;
+    this.post.setLook(th.look);
     this.headLamp.visible = !!th.night;
     if (th.night) this.headLamp.color.setHex(th.night.lamp);
-    this.sound.setAmbience(th.ambience.wind, th.ambience.tone, th.ambience.birdsong, !!th.night);
+    this.sound.setAmbience(th.ambience.wind, th.ambience.tone, th.ambience.birdsong, !!th.night, themeIdOf(th));
   }
 
   private positionBikeAtSpawn(): void {
@@ -1410,9 +1413,18 @@ export class GameEngine {
     const bp = this.bikeModel.root.position;
     if (this.world) this.world.updateVisuals(this.worldTime, rawDt, bp);
     this.sky.update(this.camera.position, this.worldTime);
-    this.sunLight.position.copy(bp).addScaledVector(this.sunDir, 220);
-    this.sunLight.target.position.copy(bp);
+    // The shadow map follows the action in whole texels, so shadow edges do not crawl.
+    const sc = this.sunLight.shadow.camera;
+    snapShadowFocus(bp, this.sunDir, (sc.right - sc.left) / this.sunLight.shadow.mapSize.x, this.shadowFocus);
+    this.sunLight.position.copy(this.shadowFocus).addScaledVector(this.sunDir, 220);
+    this.sunLight.target.position.copy(this.shadowFocus);
     this.sunLight.target.updateMatrixWorld();
+    updateAtmosphere(this.sunDir, this.sunLight, this.hemi, this.scene.fog as THREE.Fog | null, this.camera.position.y, this.world?.theme.look?.haze);
+    // Light shafts when the sun is in or near the frame.
+    const sp = this.shadowFocus.copy(this.camera.position).addScaledVector(this.sunDir, 1000).project(this.camera);
+    const off = Math.max(Math.abs(sp.x), Math.abs(sp.y));
+    const shafts = sp.z < 1 && off < 1.5 ? (this.world?.theme.look?.rays ?? 0.5) * Math.min(1, this.sunLight.intensity / 2.4) * Math.min(1, (1.5 - off) * 2.5) : 0;
+    this.post.setSun(sp.x * 0.5 + 0.5, sp.y * 0.5 + 0.5, shafts);
     if (this.headLamp.visible) {
       const yaw = this.bikeModel.root.rotation.y;
       const fx = Math.sin(yaw);
@@ -1502,6 +1514,8 @@ export class GameEngine {
       this.sunLight.shadow.map = null;
     }
     this.post.enabled = this.profile.settings.postFx && q < 5;
+    // The cheap look for machines that are struggling: plain fog and plain ground.
+    setLookLow(q >= 4);
     if (q >= 6) {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;

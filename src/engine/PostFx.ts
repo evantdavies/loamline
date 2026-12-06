@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import type { ThemeLook } from '../world/Themes';
 
 const GradeShader = {
   uniforms: {
@@ -16,6 +17,13 @@ const GradeShader = {
     uFlash: { value: 0 },
     uTint: { value: new THREE.Vector3(1, 1, 1) },
     uLift: { value: 0 },
+    // The theme's own grade (photo mode's settings above stack on top of it).
+    uShadowTint: { value: new THREE.Vector3(1, 1, 1) },
+    uHighTint: { value: new THREE.Vector3(1, 1, 1) },
+    uLook: { value: new THREE.Vector2(1, 1) },
+    // Sun position on screen (uv) and the strength of its light shafts.
+    uSun: { value: new THREE.Vector3(0.5, 0.5, 0) },
+    uAspect: { value: 1 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -33,6 +41,11 @@ const GradeShader = {
     uniform float uFlash;
     uniform vec3 uTint;
     uniform float uLift;
+    uniform vec3 uShadowTint;
+    uniform vec3 uHighTint;
+    uniform vec2 uLook;
+    uniform vec3 uSun;
+    uniform float uAspect;
     varying vec2 vUv;
     void main() {
       vec2 c = vUv - 0.5;
@@ -47,9 +60,27 @@ const GradeShader = {
         }
         col = acc / 6.0;
       }
+      if (uSun.z > 0.002) {
+        // Light shafts: smear the brightest sky toward the viewer, away from the sun. Whatever
+        // stands in front of it (trunks, crowns, a ridge) cuts the shafts.
+        vec2 toSun = uSun.xy - vUv;
+        vec2 stepUv = toSun / 12.0 * 0.8;
+        vec2 p = vUv;
+        float decay = 1.0;
+        vec3 shaft = vec3(0.0);
+        for (int i = 0; i < 12; i++) {
+          p += stepUv;
+          vec3 sc = texture2D(tDiffuse, p).rgb;
+          shaft += sc * smoothstep(1.5, 3.2, dot(sc, vec3(0.2126, 0.7152, 0.0722))) * decay;
+          decay *= 0.9;
+        }
+        float reach = 1.0 - smoothstep(0.0, 0.85, length(toSun * vec2(uAspect, 1.0)));
+        col += shaft * (uSun.z * reach * reach / 12.0);
+      }
       float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(l), col, uSaturation);
-      col = (col - 0.18) * uContrast + 0.18;
+      col *= mix(uShadowTint, uHighTint, smoothstep(0.02, 0.55, l));
+      col = mix(vec3(l), col, uSaturation * uLook.x);
+      col = (col - 0.18) * (uContrast * uLook.y) + 0.18;
       col *= uTint;
       col = col * (1.0 - uLift) + uLift * 0.22;
       col *= 1.0 - uVignette * smoothstep(0.1, 0.62, r2);
@@ -103,6 +134,7 @@ export class PostFx {
     this.size = { w, h, pixelRatio };
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(w, h);
+    this.grade.uniforms.uAspect.value = w / Math.max(1, h);
   }
 
   private size = { w: 1, h: 1, pixelRatio: 1 };
@@ -161,6 +193,7 @@ export class PostFx {
       // sRGB encode, so it would not match the screen. Photo mode keeps the pass enabled.
       this.composer.setPixelRatio(1);
       this.composer.setSize(w, h);
+      this.grade.uniforms.uAspect.value = w / Math.max(1, h);
       this.composer.renderToScreen = false;
       this.composer.render();
       // The last pass (OutputPass) swapped, so the graded, tone-mapped frame is in readBuffer.
@@ -196,6 +229,19 @@ export class PostFx {
       this.copy = { quad: new FullScreenQuad(material), material };
     }
     return this.copy;
+  }
+
+  /** The theme's colour grade (see `ThemeLook`); anything missing is neutral. */
+  public setLook(look: ThemeLook | undefined): void {
+    const u = this.grade.uniforms;
+    (u.uShadowTint.value as THREE.Vector3).set(...(look?.shadowTint ?? [1, 1, 1]));
+    (u.uHighTint.value as THREE.Vector3).set(...(look?.highTint ?? [1, 1, 1]));
+    (u.uLook.value as THREE.Vector2).set(look?.saturation ?? 1, look?.contrast ?? 1);
+  }
+
+  /** Where the sun is on screen (uv) and how strong its shafts are this frame (0 = none). */
+  public setSun(x: number, y: number, strength: number): void {
+    (this.grade.uniforms.uSun.value as THREE.Vector3).set(x, y, strength);
   }
 
   public setBloom(on: boolean): void {

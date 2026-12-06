@@ -7,10 +7,16 @@ const { chromium } = require('playwright-core');
 export const CHROME = process.env.CHROME ||
   `${HOME}/.cache/ms-playwright/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell`;
 
+// Software GL by default. LOAMLINE_GL=gpu renders on the machine's GPU through Vulkan instead (run
+// under `sg render -c "sg video -c '...'"` on the RX 480 box), for when software GL is too slow under load.
+const GL = process.env.LOAMLINE_GL === 'gpu'
+  ? ['--use-gl=angle', '--use-angle=vulkan', '--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE', '--enable-gpu']
+  : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+
 export async function launch(opts = {}) {
   return chromium.launch({
     executablePath: CHROME,
-    args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', ...(opts.args ?? [])],
+    args: [...GL, '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', ...(opts.args ?? [])],
   });
 }
 

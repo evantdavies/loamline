@@ -4,7 +4,8 @@
  * After the bundle is written it emits `sw.js` next to index.html: the hand-written worker in
  * src/pwa/service-worker.js with the precache list and a version hash prepended. The list is every
  * file of this build (index.html, the hashed JS / CSS including lazy chunks) plus the public files,
- * except the recorded soundtrack under music/ (cached on first play instead).
+ * except the recorded soundtrack under music/ and the theme ambience under sfx/amb_* (both cached
+ * on first play instead).
  *
  * Kill switch: LOAMLINE_SW=off builds a worker that deletes Loamline's caches and unregisters itself
  * (and the page unregisters too: see src/pwa/pwa.ts). Ship that once to get every player off a
@@ -51,7 +52,8 @@ export function serviceWorker(): Plugin {
         fs.writeFileSync(path.join(outDir, 'sw.js'), KILL_SWITCH);
         return;
       }
-      const skip = (f: string): boolean => f.startsWith('music/') || f === 'sw.js' || f.endsWith('.map') || f.startsWith('.');
+      // Theme ambience (sfx/amb_*) is cached on first use, like the music; the bike and weather sounds are precached.
+      const skip = (f: string): boolean => f.startsWith('music/') || f.startsWith('sfx/amb_') || f === 'sw.js' || f.endsWith('.map') || f.startsWith('.');
       const built = Object.keys(bundle).filter((f) => !skip(f));
       const pub = config.publicDir ? listFiles(config.publicDir).filter((f) => !skip(f)) : [];
       const files = Array.from(new Set([...built, ...pub])).sort();

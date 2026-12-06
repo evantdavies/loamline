@@ -156,6 +156,7 @@ export class BikeModel {
     if (this.rig) {
       this.bikeBody.remove(this.rig.chassis);
       for (const g of this.rig.geos) g.dispose();
+      this.rig.sheet.dispose();
     }
     if (this.rider) {
       this.root.remove(this.rider.group);
@@ -163,6 +164,11 @@ export class BikeModel {
     }
 
     this.rig = buildBike(spec, upgrades, livery, this.mats, this.detail);
+    // One sheet per bike carries the frame's paint and the rider's kit.
+    this.mats.paint.map = this.rig.sheet.texture;
+    this.mats.kit.map = this.rig.sheet.texture;
+    this.mats.paint.needsUpdate = true;
+    this.mats.kit.needsUpdate = true;
     this.bikeBody.add(this.rig.chassis);
     this.rider = new Rider(this.mats, livery, this.detail);
     this.root.add(this.rider.group);
@@ -185,6 +191,8 @@ export class BikeModel {
   public dispose(): void {
     for (const g of this.rig.geos) g.dispose();
     this.rider.dispose();
+    this.rig.sheet.dispose();
+    this.mats.kit.dispose();
     this.mats.paint.dispose();
     this.mats.metal.dispose();
     this.mats.matte.dispose();

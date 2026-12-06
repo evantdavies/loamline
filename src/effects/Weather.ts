@@ -18,6 +18,7 @@ import type { SoundEngine } from '../audio/SoundEngine';
 import type { ParticleSystem } from './ParticleSystem';
 import type { WorldData } from '../world/ZoneStructures';
 import { applyConditionPhysics, cleanConditionCode, conditionOf, conditionTheme, STANDARD_CODE, themeIdOf, type Condition } from '../world/Conditions';
+import { atmo } from '../world/Look';
 import type { ZoneTheme } from '../world/Themes';
 
 /** Engine internals the weather needs (passed once by GameEngine). */
@@ -182,6 +183,7 @@ export class Weather {
       this.world = world;
       this.litCode = STANDARD_CODE;
       this.groundMats = [];
+      atmo.uWet.value = 0;
       this.clearSocks();
       this.snowy = themeIdOf(world.theme) === 'winter';
     }
@@ -282,6 +284,7 @@ export class Weather {
       }
     }
     const k = wet === 2 ? 1 : wet === 1 ? 0.5 : 0;
+    atmo.uWet.value = this.snowy ? 0 : k;
     for (const g of this.groundMats) {
       g.mat.color.copy(g.color).multiplyScalar(1 - 0.38 * k);
       g.mat.color.r *= 1 - 0.04 * k;

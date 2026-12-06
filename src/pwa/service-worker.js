@@ -9,6 +9,8 @@
  *   built assets (hashed names)                          cache first, then network (and keep it)
  *   music/*.mp3                                          cache on first play, bounded (MUSIC_LIMIT)
  *   music/manifest.json                                  network first, then cache
+ *   sfx/* (sound bundles, content-hashed names)          cache first; bike and weather are precached,
+ *                                                        a theme's ambience is kept once heard
  *   Google Fonts                                         cache first, refreshed in the background
  *   everything else (multiplayer, other sites)           not touched
  *
@@ -23,6 +25,7 @@
 const SHELL = `loamline-shell-${LL_VERSION}`;
 const MUSIC = 'loamline-music-v1';
 const FONTS = 'loamline-fonts-v1';
+const SFX = 'loamline-sfx-v1';
 const META = 'loamline-meta';
 const MUSIC_LIMIT = 48 * 1024 * 1024;
 const NET_TIMEOUT = 3500;
@@ -178,6 +181,26 @@ async function trimMusic(cache, url, size) {
   await meta.put('music', new Response(JSON.stringify(list), { headers: { 'content-type': 'application/json' } }));
 }
 
+/**
+ * Sound bundles. The name carries a content hash, so a cached copy is never stale. The precached
+ * ones (bike, weather) are found in the shell cache; a theme's ambience is kept in its own cache on
+ * first use, and older versions of the same set are dropped then.
+ */
+async function sfx(request, path) {
+  const hit = await caches.match(request);
+  if (hit) return hit;
+  const res = await fetch(request);
+  if (res.ok && res.type === 'basic' && res.status === 200) {
+    const cache = await caches.open(SFX);
+    const set = path.slice('sfx/'.length).split('.')[0];
+    for (const req of await cache.keys()) {
+      if (req.url !== request.url && rel(new URL(req.url)).startsWith(`sfx/${set}.`)) await cache.delete(req);
+    }
+    await cache.put(request, res.clone());
+  }
+  return res;
+}
+
 async function fonts(request) {
   const cache = await caches.open(FONTS);
   const hit = await cache.match(request);
@@ -218,6 +241,10 @@ self.addEventListener('fetch', (event) => {
     if (path === 'music/manifest.json') event.respondWith(networkFirst(req, MUSIC, null));
     else if (req.headers.has('range')) return;
     else event.respondWith(music(req));
+    return;
+  }
+  if (path.startsWith('sfx/')) {
+    if (!req.headers.has('range')) event.respondWith(sfx(req, path));
     return;
   }
   if (path.startsWith('assets/') || path.startsWith('icons/')) {

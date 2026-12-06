@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { hash1, hash2, ridged } from '../world/noise';
+import { detailTexture } from '../world/Look';
 import { ZoneTheme } from '../world/Themes';
 
 /** Shared by the dome and the clouds so both agree on what colour the sky is in any direction. */
@@ -47,6 +48,10 @@ export class Sky {
     night: { value: 0 },
     time: { value: 0 },
     discEdge: { value: 0.99965 },
+    // High cloud: thin streaks painted on the dome above the cumulus.
+    uDetail: { value: detailTexture() },
+    cirrus: { value: 0 },
+    cirrusLit: { value: new THREE.Color() },
   };
   private cloudUniforms = {
     lit: { value: new THREE.Color() },
@@ -76,6 +81,9 @@ export class Sky {
         uniform float night;
         uniform float time;
         uniform float discEdge;
+        uniform sampler2D uDetail;
+        uniform float cirrus;
+        uniform vec3 cirrusLit;
         varying vec3 vDir;
         float hash3(vec3 p) {
           return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -101,6 +109,16 @@ export class Sky {
           // Warm bloom around the sun bleeding into the horizon haze, plus a tight halo for the bloom pass.
           float glow = pow(sd, 6.0) * 0.16 + pow(sd, 48.0) * 0.4 + pow(sd, 700.0) * 0.7;
           col += sunColor * glow * mix(1.0, 0.45, night);
+          if (cirrus > 0.0 && h > 0.01) {
+            // A flat layer far overhead, seen in perspective: long wisps combed along the wind.
+            vec2 cu = d.xz / (h + 0.14);
+            float c1 = texture2D(uDetail, cu * vec2(0.045, 0.1) + time * vec2(0.0007, 0.0002)).g;
+            float c2 = texture2D(uDetail, cu * vec2(0.16, 0.42) + time * vec2(0.0012, 0.0)).r;
+            float c3 = texture2D(uDetail, cu * vec2(0.012, 0.02) + 0.3).g;
+            float wisp = smoothstep(0.5, 0.82, c1 + (c2 - 0.5) * 0.26 + (c3 - 0.5) * 0.5) * smoothstep(0.01, 0.16, h) * (1.0 - 0.5 * smoothstep(0.35, 0.8, h)) * cirrus;
+            vec3 cc = mix(cirrusLit + sunColor * pow(sd, 5.0) * 0.5, col * 1.25 + vec3(0.03, 0.04, 0.07), night);
+            col = mix(col, cc, wisp * 0.52);
+          }
           if (stars > 0.0) {
             float above = smoothstep(0.015, 0.2, h) * (1.0 - smoothstep(0.985, 0.9985, sd));
             // A soft band of denser stars tilted across the sky.
@@ -154,6 +172,8 @@ export class Sky {
     u.sunDir.value.set(...theme.sunDir).normalize();
     u.sunColor.value.setHex(theme.sunDisc);
     u.stars.value = theme.night ? theme.night.stars : 0;
+    u.cirrus.value = THREE.MathUtils.clamp(theme.cloudCount / 14, 0.35, 1);
+    u.cirrusLit.value.setHex(theme.cloudColor).lerp(new THREE.Color(theme.sunColor), 0.25);
     u.night.value = theme.night ? 1 : 0;
     // The moon is drawn about twice the size of the sun.
     u.discEdge.value = theme.night ? 0.9989 : 0.99965;

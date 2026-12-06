@@ -11,17 +11,25 @@ export interface BikeMaterials {
   metal: THREE.MeshStandardMaterial;
   /** Rubber and fabric. */
   matte: THREE.MeshStandardMaterial;
+  /** The rider's printed kit: fabric shaded as a soft surface, not as facets. */
+  kit: THREE.MeshStandardMaterial;
   shadowOnly: THREE.MeshBasicMaterial;
 }
 
 export function createBikeMaterials(): BikeMaterials {
   return {
-    paint: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.4, metalness: 0.08 }),
+    // Paint and kit take their shading from the geometry (flat facets or smoothed, per part) and
+    // their print from the bike's livery sheet (BikeModel sets `map`).
+    paint: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.08 }),
     metal: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.36, metalness: 0.3 }),
     matte: new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.88, metalness: 0 }),
+    kit: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0 }),
     shadowOnly: new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }),
   };
 }
+
+/** Crease angle (degrees) below which painted surfaces are shaded smooth. */
+const PAINT_SOFT = 40;
 
 /** One rigid part = up to three merged meshes (paint / metal / matte). */
 export class PartSet {
@@ -38,7 +46,8 @@ export class PartSet {
     ];
     for (const [builder, mat] of pairs) {
       if (builder.empty) continue;
-      const geo = builder.build();
+      // Painted tubes are shaded round; anything with a real edge (an octagonal tube, a plate) keeps it.
+      const geo = builder.build(builder === this.paint ? PAINT_SOFT : 0);
       geos.push(geo);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;

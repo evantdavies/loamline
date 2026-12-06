@@ -430,7 +430,7 @@ class RemoteRider {
       if (mat.colorWrite === false) return;
       let g = mesh.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, mesh.matrixWorld));
       if (g.index) g = g.toNonIndexed();
-      for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'color') g.deleteAttribute(name);
+      for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'color' && name !== 'uv') g.deleteAttribute(name);
       const list = byMat.get(mat) ?? [];
       list.push(g);
       byMat.set(mat, list);

@@ -71,8 +71,7 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
     hero
       ? [N(hu(0), headR0 + 0.0012, headR0 + 0.0012), N(hu(0.16), headR0, headR0), N(hu(0.55), headR1 + 0.0006, headR1 + 0.0006), N(hu(0.86), headR1, headR1), N(hu(1), headR1 + 0.0012, headR1 + 0.0012)]
       : [N(hu(0), headR0, headR0), N(hu(1), headR1, headR1)],
-    secHead,
-    false
+    secHead
   );
   frame.metal.pipe([N(g.crown.clone().addScaledVector(g.u, 0.002), 0.0335, 0.0335), N(g.headBot.clone().addScaledVector(g.u, 0.002), 0.0335, 0.0335)], secHead, DARK);
   // Head badge: a diamond on the front flat.
@@ -102,7 +101,7 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
         dtSegs
       )
     : [N(dtA, dtW, dtH0), N(dtB, dtW, dtH1)];
-  paint.pipe(frame.paint, dtNodes, secDT, true);
+  paint.pipe(frame.paint, dtNodes, secDT);
 
   // ---- Top tube: drops away from the head tube and flattens into the seat tube -------------------
   const ttA = g.ttSeat;
@@ -120,7 +119,7 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
         ttSegs
       )
     : [N(ttA, ttW * 1.1, ttH0 * 0.92), N(ttB, ttW * 1.1, ttH1 * 0.92)];
-  paint.pipe(frame.paint, ttNodes, secTT, true);
+  paint.pipe(frame.paint, ttNodes, secTT);
 
   // ---- Seat tube ---------------------------------------------------------------------------------
   const stR = hydro ? 0.019 : 0.0175;
@@ -131,11 +130,10 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
     paint.pipe(
       frame.paint,
       [N(g.bb.clone().add(v3(0, 0.012, 0.006)), 0.026, 0.03), N(kink.clone().lerp(g.bb, 0.45).add(v3(0, 0, 0.004)), 0.024, 0.026), N(kink, 0.021, 0.0225), N(g.seatTop, stR, stR)],
-      secOct(0.6),
-      false
+      secOct(0.6)
     );
   } else {
-    paint.pipe(frame.paint, [N(g.seatBase.clone().addScaledVector(g.seatDir, -0.004), stR + 0.002, stR + 0.002), N(g.seatBase.clone().addScaledVector(g.seatDir, d.seatLen * 0.45), stR, stR), N(g.seatTop, stR, stR)], secST, false);
+    paint.pipe(frame.paint, [N(g.seatBase.clone().addScaledVector(g.seatDir, -0.004), stR + 0.002, stR + 0.002), N(g.seatBase.clone().addScaledVector(g.seatDir, d.seatLen * 0.45), stR, stR), N(g.seatTop, stR, stR)], secST);
   }
 
   // ---- Bottom bracket shell + junction -----------------------------------------------------------
@@ -168,7 +166,7 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
   );
   if (g.fs && g.layout !== 'highpivot') {
     // A forged yoke ties the shell to the main pivot.
-    paint.pipe(frame.paint, [N(g.bb.clone().add(v3(0, 0.004, -0.006)), 0.03, 0.02), N(g.pivot, 0.03, 0.019)], secOct(0.55), false);
+    paint.pipe(frame.paint, [N(g.bb.clone().add(v3(0, 0.004, -0.006)), 0.03, 0.02), N(g.pivot, 0.03, 0.019)], secOct(0.55));
   }
 
   // ---- Head gusset: the web that joins the two main tubes behind the head tube -------------------
@@ -194,7 +192,7 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
       [b.z, b.y],
       [m.z, m.y],
     ];
-    sidePlate(frame.paint, pts, v3(), -web, web, paint.at(a), { walls: true });
+    paint.print(frame.paint, (white) => sidePlate(frame.paint, pts, v3(), -web, web, white, { walls: true }));
   }
 
   // ---- Seat tube brace (low standover) ------------------------------------------------------------
@@ -203,7 +201,7 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
     const on = ttNodes[k];
     const onTT = on.p.clone().add(v3(0, on.h * 0.3, 0));
     const onST = g.ttSeat.clone().addScaledVector(g.seatDir, d.seatLen * (1 - d.ttJoin) * 0.8);
-    paint.pipe(frame.paint, [N(onTT, 0.0125, 0.0135), N(onST, 0.0105, 0.0105)], secOct(0.5), false);
+    paint.pipe(frame.paint, [N(onTT, 0.0125, 0.0135), N(onST, 0.0105, 0.0105)], secOct(0.5));
   } else {
     // Steel frames get a small plate gusset under the down tube instead.
     const dn = v3(0, -dtDirH.z, dtDirH.y);
@@ -213,19 +211,8 @@ export function buildFrontTriangle(ctx: BuildCtx, g: Geom, paint: Paint, frame: 
     sidePlate(frame.paint, [[p0.z, p0.y], [p2.z, p2.y], [p1.z, p1.y]], v3(), -0.003, 0.003, paint.decal);
   }
 
-  // ---- Marks and guards on the down tube -----------------------------------------------------------
+  // ---- Guard under the down tube (its lettering is printed) -----------------------------------------------------------
   {
-    const i0 = hydro ? Math.round(dtSegs * 0.43) : 0;
-    const m0 = dtNodes[i0];
-    const m1 = dtNodes[i0 + 1];
-    const dtDir = m1.p.clone().sub(m0.p).normalize();
-    const up = v3(0, dtDir.z, -dtDir.y);
-    const size = (hydro ? dtH0 * 0.5 : dtH0 * 0.62) * 1.5;
-    const at = hydro ? 0.25 : 0.42;
-    for (const s of [1, -1]) {
-      const o = m0.p.clone().lerp(m1.p, at).addScaledVector(up, -size / 2).add(v3(s * (Math.max(m0.w, m1.w) + 0.0003), 0, 0));
-      paint.mark(frame.paint, o, dtDir, up, v3(s, 0, 0), size);
-    }
     if (hydro) {
       // Rubber belly guard under the swell ahead of the bottom bracket.
       const count = d.kind === 'trail_ht' ? 2 : 3;
@@ -391,6 +378,8 @@ export function buildRearEnd(ctx: BuildCtx, g: Geom, paint: Paint, arm: PartSet)
   const dropX = g.hubHalfR + 0.0015;
   const outX = dropX + 0.008;
   const horiz = d.kind === 'dj';
+  // Everything here is modelled about the swingarm pivot.
+  paint.rear = true;
 
   if (!g.fs) {
     const bbL = L(g.bb);
@@ -402,7 +391,7 @@ export function buildRearEnd(ctx: BuildCtx, g: Geom, paint: Paint, arm: PartSet)
       const h0 = round ? 0.011 : 0.015;
       const h1 = round ? 0.009 : 0.011;
       const w = round ? 0.0095 : 0.0085;
-      paint.pipe(arm.paint, [N(c0, w, h0), N(c1, w, h0), N(c2, w, (h0 + h1) / 2), N(c3, round ? h1 : w * 0.9, h1)], secCS, false, {
+      paint.pipe(arm.paint, [N(c0, w, h0), N(c1, w, h0), N(c2, w, (h0 + h1) / 2), N(c3, round ? h1 : w * 0.9, h1)], secCS, {
         // Drive-side stay wears a slap guard on top.
         facetColor: s < 0 && !round ? (seg, facet) => (seg >= 1 && facet >= 1 && facet <= 3 ? DARKER : null) : undefined,
       });
@@ -414,7 +403,7 @@ export function buildRearEnd(ctx: BuildCtx, g: Geom, paint: Paint, arm: PartSet)
       const s1 = s0.clone().lerp(s2, 0.58).setX(s * 0.052).add(v3(0, round ? 0 : 0.012, round ? 0 : -0.006));
       const ws = round ? 0.008 : 0.0072;
       const ssCtrl = [N(s0, ws, round ? ws : 0.0098), N(s1, ws, round ? ws : 0.0098), N(s2, ws, round ? ws : 0.0088)];
-      paint.pipe(arm.paint, hero && !round ? sweep(ssCtrl, 4) : ssCtrl, secSS, false);
+      paint.pipe(arm.paint, hero && !round ? sweep(ssCtrl, 4) : ssCtrl, secSS);
     }
     // Chainstay yoke behind the shell, seatstay bridge under the seat tube junction.
     const yz = bbL.clone().add(v3(0, 0.006, -0.046));
@@ -431,7 +420,7 @@ export function buildRearEnd(ctx: BuildCtx, g: Geom, paint: Paint, arm: PartSet)
       const c1 = v3(s * 0.066, axle.y * 0.45 + (hp ? 0.02 : 0.006), axle.z * 0.45);
       const c2 = axle.clone().add(v3(s * (dropX + 0.002), 0.004, 0.016));
       const csCtrl = [N(c0, 0.0095, hp ? 0.027 : 0.022), N(c1, 0.009, hp ? 0.021 : 0.017), N(c2, 0.008, hp ? 0.014 : 0.012)];
-      paint.pipe(arm.paint, hero ? sweep(csCtrl, 4) : csCtrl, secCS, false, {
+      paint.pipe(arm.paint, hero ? sweep(csCtrl, 4) : csCtrl, secCS, {
         facetColor: s < 0 ? (_seg, facet) => (facet >= 1 && facet <= 3 ? DARKER : null) : undefined,
       });
     }
@@ -458,7 +447,7 @@ export function buildRearEnd(ctx: BuildCtx, g: Geom, paint: Paint, arm: PartSet)
     if (stay) circles.push([stay.z - axle.z, stay.y - axle.y, 0.014]);
     else if (!horiz) circles.push([0.012, 0.022, 0.012]);
     const outline = hullOutline(circles, hero ? 6 : 4);
-    sidePlate(arm.paint, outline, axle, s * dropX, s * outX, paint.at(g.rearAxle));
+    paint.print(arm.paint, (white) => sidePlate(arm.paint, outline, axle, s * dropX, s * outX, white));
     if (horiz) {
       // Track-end slot.
       const sl: Array<[number, number]> = [
@@ -491,6 +480,7 @@ export function buildRearEnd(ctx: BuildCtx, g: Geom, paint: Paint, arm: PartSet)
   // Through-axle: flush on the disc side, lever stub on the drive side.
   arm.metal.rod(v3(-(outX + 0.004), axle.y, axle.z), v3(outX + 0.002, axle.y, axle.z), 0.0075, hero ? 8 : 5, DARK);
   if (hero) capX(arm.metal, axle, outX + 0.002, outX + 0.007, 0.011, 6, STEEL);
+  paint.rear = false;
 }
 
 // =====================================================================================
@@ -523,7 +513,7 @@ export function buildLinkage(ctx: BuildCtx, g: Geom, paint: Paint, frame: PartSe
     const m = S.clone().lerp(R, 0.52).setX(s * (rockX1 + 0.019)).add(up.y < 0 ? up.multiplyScalar(-1) : up);
     const b = R.clone().setX(s * (rockX1 + 0.009));
     const stCtrl = [N(a, 0.0078, 0.013), N(m, 0.0078, 0.0115), N(b, 0.0078, 0.01)];
-    paint.pipe(st.paint, hero ? sweep(stCtrl, 4) : stCtrl, secOct(0.5), false);
+    paint.pipe(st.paint, hero ? sweep(stCtrl, 4) : stCtrl, secOct(0.5));
   }
   // Bridge over the tyre... the stays are braced where they clear it, just behind the rocker.
   {
