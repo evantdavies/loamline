@@ -364,6 +364,7 @@ export class BikePhysics {
   private spinHold = 0;
   private spinNeedRelease = false;
   private spinKeysTime = 0;
+  private whipKeyWas = false; // lean (not a spin) was held on the last step: a new press kicks the whip
   private spinsThisAir = 0;
   private noHandTime = 0;
   private noHandAwarded = false;
@@ -610,9 +611,13 @@ export class BikePhysics {
 
     // Rider body targets shared by ground and air.
     s.leanAngle += (input.lean - s.leanAngle) * Math.min(1, dt * 8.5);
-    // How long the spin combination (steer + lean the same way) has been held, on the ground too.
-    const comboHeld = Math.abs(input.steer) > 0.45 && Math.abs(input.lean) > 0.5 && input.steer * input.lean > 0;
+    // How long the spin combination (pump + lean) has been held, on the ground too.
+    const comboHeld = input.pumpHeld && Math.abs(input.lean) > 0.5;
     this.spinKeysTime = comboHeld ? this.spinKeysTime + dt : 0;
+    // Lean pressed this step (not held from before, and not part of a spin): in the air it kicks a whip.
+    const whipKey = !input.pumpHeld && Math.abs(input.lean) > 0.1;
+    const whipPressed = whipKey && !this.whipKeyWas;
+    this.whipKeyWas = whipKey;
     // Braking, a rider moves their hips back without being told to; how far on a steep face depends on the rider level.
     const steep = Math.max(0, -Math.tan(s.groundPitch));
     const autoBack = s.grounded && input.pitch === 0 ? -Math.min(1, 0.35 + this.tune.steepBack * steep) * input.brake * smooth(1.2, 4, s.speed) : 0;
@@ -621,7 +626,7 @@ export class BikePhysics {
     s.hopCharge = input.hopCharge;
 
     if (s.grounded) this.stepGround(dt, input, world);
-    else this.stepAir(dt, input, world);
+    else this.stepAir(dt, input, world, whipPressed);
     if (s.crashed) return;
 
     // Barspin runs to completion once thrown.
@@ -1554,7 +1559,7 @@ export class BikePhysics {
     s.rough = 0;
   }
 
-  private stepAir(dt: number, input: InputState, world: WorldData): void {
+  private stepAir(dt: number, input: InputState, world: WorldData, whipPressed: boolean): void {
     const s = this.state;
     const spec = this.spec;
     const halfWB = spec.wheelbase * 0.5;
@@ -1626,7 +1631,8 @@ export class BikePhysics {
     const spinning = this.spinDir !== 0 || this.spinHold > 0;
     this.yawRate += ((spinning ? 0 : input.steer * 0.15) - this.yawRate) * Math.min(1, dt * 6);
     s.yaw += this.yawRate * dt;
-    s.steerAngle += (input.steer * 0.4 - s.steerAngle) * Math.min(1, dt * 10);
+    // The bars are light in the air: steering turns them well round (they swing a whip, below).
+    s.steerAngle += (Style.barTurn(input.steer) * Style.AIR_BAR_LOCK - s.steerAngle) * Math.min(1, dt * 14);
 
     const fx = Math.sin(s.yaw);
     const fz = Math.cos(s.yaw);
@@ -1656,9 +1662,9 @@ export class BikePhysics {
     const styleT = s.airTime + this.styleCarry;
     const totalFlight = Math.max(this.flightEnd, s.airTime) + this.styleCarry;
 
-    // Spins: deliberate full steer + full lean held the same way when there is plenty of air.
-    // Crucially, `wantSpin` NEVER cancels a whip when `spinDir === 0`!
-    const spinKeys = Math.abs(input.steer) > 0.68 && Math.abs(input.lean) > 0.68 && input.steer * input.lean > 0;
+    // Spins: pump (Shift, LB: it does nothing else in the air) with a full lean, held, when there is
+    // plenty of air. Steering and leaning the same way is a whip with the bars, never a spin.
+    const spinKeys = input.pumpHeld && Math.abs(input.lean) > 0.68;
     const wantSpin = spinKeys && s.airTime > 0.04;
     this.spinHold = wantSpin ? this.spinHold + dt : 0;
     if (!spinKeys) this.spinNeedRelease = false;
@@ -1684,17 +1690,26 @@ export class BikePhysics {
         s.spinAngle += this.spinDir * stepAngle;
       }
     }
-    // Whip (src/bike/whipStyle.ts): the bike's sideways swing has inertia. It is set up on the lip,
-    // built by the rider's legs through the first half of the flight, as far as this flight leaves
-    // time to bring back, and it comes back at the rate legs can pull it: holding the lean holds the
-    // bike out (and lands it sideways), letting go by the top of the arc brings it straight in time.
+    // Whip (src/bike/whipStyle.ts): the bike's sideways swing has inertia. Lean throws it (a fresh
+    // press kicks at once), the bars turned the same way swing it further and quicker, turned against
+    // it they straighten it. A set-up on the lip makes it bigger. It builds through the first half of
+    // the flight, as far as this flight leaves time to bring back, and it comes back at the rate legs
+    // can pull it: holding the lean holds the bike out (and lands it sideways), letting go by the top
+    // of the arc brings it straight in time. Holding pump turns the lean into a spin instead.
     // The Easy rider starts pulling a held whip back by reflex just before touchdown; nobody else does.
     const styleReflex = this.level === 'easy' ? 1 : 0;
-    const whipLean = this.spinDir !== 0 ? 0 : clamp(input.lean, -1, 1);
+    const whipLean = this.spinDir !== 0 || input.pumpHeld ? 0 : clamp(input.lean, -1, 1);
     this.whipSetup = Style.whipSetupInAir(this.whipSetup, whipLean, styleT, dt);
     {
-      const goal = Style.whipGoal(whipLean, this.whipSetup, totalFlight, styleT, airLeft, styleReflex);
-      const w = Style.stepWhip(s.whipAngle, this.whipVel, dt, goal, styleT, totalFlight, spec.agility);
+      // The bars count for the side being leaned to, or once let go, the side the bike is out to.
+      const whipDir = Math.abs(whipLean) > 0.1 ? Math.sign(whipLean) : Math.abs(s.whipAngle) > 0.15 ? Math.sign(s.whipAngle) : 0;
+      const bars = Style.barsWith(input.steer, whipDir);
+      // (Not mid-spin, and not to snap one back: pressing the other way is the legs' pull, in stepWhip.)
+      if (whipPressed && whipDir === Math.sign(whipLean) && whipDir !== 0 && (whipLean * s.whipAngle >= 0 || Math.abs(s.whipAngle) < 0.15)) {
+        this.whipVel = Style.whipPress(this.whipVel, whipLean, styleT, bars, spec.agility);
+      }
+      const goal = Style.whipGoal(whipLean, this.whipSetup, totalFlight, styleT, airLeft, styleReflex, bars);
+      const w = Style.stepWhip(s.whipAngle, this.whipVel, dt, goal, styleT, totalFlight, spec.agility, bars);
       s.whipAngle = w.value;
       this.whipVel = w.vel;
       if (Math.abs(s.whipAngle) > Math.abs(this.whipPeak)) this.whipPeak = s.whipAngle;

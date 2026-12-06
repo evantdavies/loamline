@@ -21,6 +21,7 @@ import { dailyZoneId, randomZoneId } from '../world/TrailGen';
 import { lobbyConditionHtml, roomConditionForZone } from './ConditionsUI';
 import { lobbyLevelHtml } from './LevelsUI';
 import { selectedLevel } from './levelsStore';
+import { kbd } from '../input/bindings';
 import './mp-modes.css';
 import { OFFLINE_ROOM_MESSAGE, roomNeedsNetwork } from '../pwa/offline';
 
@@ -1228,7 +1229,7 @@ export class MultiplayerUI {
     } else if (inRoom && lined && !paused && Number.isFinite(clock) && (st.phase === 'countdown' || st.phase === 'racing') && clock < 0.9) {
       if (clock < -3) {
         const names = racers.map((p) => `<span${p.self ? ' class="me"' : ''}>${esc(p.identity.name)}${this.emoteChip(p.id)}</span>`).join('');
-        cd = `<div class="mp-cd ready">${modeLine}<div class="mp-cd-lbl">Get ready</div><div class="mp-cd-sub">Starting in ${Math.ceil(-clock)}s · hold your brakes · <kbd>B</kbd> bell</div><div class="mp-cd-riders">${names}</div></div>`;
+        cd = `<div class="mp-cd ready">${modeLine}<div class="mp-cd-lbl">Get ready</div><div class="mp-cd-sub">Starting in ${Math.ceil(-clock)}s · hold your brakes · ${kbd('bell')} bell</div><div class="mp-cd-riders">${names}</div></div>`;
       } else if (clock < 0) {
         const n = Math.ceil(-clock);
         cd = `<div class="mp-cd num n${n}" data-n="${n}">${n}</div>`;
@@ -1272,7 +1273,7 @@ export class MultiplayerUI {
     this.put(
       'bell',
       r.bell,
-      canRing ? `<button class="mp-bell${flash ? ' rung' : ''}" data-mp="bell" aria-label="Ring your bell">${BELL_SVG}${this.host.touchActive() ? '' : '<kbd>B</kbd>'}</button>` : '',
+      canRing ? `<button class="mp-bell${flash ? ' rung' : ''}" data-mp="bell" aria-label="Ring your bell">${BELL_SVG}${this.host.touchActive() ? '' : kbd('bell')}</button>` : '',
     );
 
 

@@ -294,8 +294,9 @@ export class Tutorial {
     if (id === 'whip') {
       return Math.abs(s.whipAngle ?? 0) > 0.2
         ? 'Still sideways at the landing: let go at the top so it has time to come back'
-        : 'Lean as you leave the lip: the bike needs the first half of the air to swing out';
+        : 'Lean, and turn the bars the same way, as you leave the lip: the bike needs the first half of the air to swing out';
     }
+    if (id === 'spin') return 'Hold pump and lean together, straight after the lip: a 360 needs the whole jump';
     if (id === 'tabletop') {
       return (s.tabletopAmount ?? 0) > 0.35
         ? 'Still laid over at the landing: let go at the top so it stands back up'

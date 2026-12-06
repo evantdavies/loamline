@@ -96,6 +96,8 @@ export interface GameSettings {
   difficulty?: import('./physics/Difficulty').Difficulty;
   /** Post finished solo runs to the world boards (src/ui/WorldBoardUI.ts); absent = on. */
   worldPost?: boolean;
+  /** Keyboard bindings (src/input/bindings.ts); absent = the defaults. Read it through `cleanBindings`. */
+  keyBindings?: Partial<Record<import('./input/bindings').BindAction, string[]>>;
 }
 
 export interface ChallengeDef {
@@ -201,11 +203,11 @@ export interface InputState {
   brake: number;         // S (0..1)
   steer: number;         // A (+1 left) / D (-1 right)
   pitch: number;         // ArrowDown (+1 lean back: Manual / Backflip) / ArrowUp (-1 lean forward: Stoppie / Frontflip)
-  lean: number;          // ArrowLeft (+1 lean left) / ArrowRight (-1 lean right)
+  lean: number;          // ArrowLeft (+1 lean left) / ArrowRight (-1 lean right); in the air, the whip
   hopHeld: boolean;      // Space
   hopJustReleased: boolean;
   hopCharge: number;     // 0..1
-  pumpHeld: boolean;     // Shift
+  pumpHeld: boolean;     // Shift (in the air with lean: a 360)
   barspinPressed: boolean; // F
   tabletopHeld: boolean;   // G
   noHandHeld: boolean;     // H

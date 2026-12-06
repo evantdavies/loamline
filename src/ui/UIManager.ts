@@ -17,6 +17,8 @@ import { bestAt, medalTimesAt, selectedLevel } from './levelsStore';
 import { bindMusicSetting, musicSettingRowHtml } from '../audio/MusicSettings';
 import { bindInstall, installNavHtml } from '../pwa/pwa';
 import { bindRebuildNotice, rebuildNoticeHtml } from './RebuildNotice';
+import { ControlsUI } from './ControlsUI';
+import { keyHint, keyLabel, keyText } from '../input/bindings';
 import { LiveryPattern, RunStats, SavedReplay, ZoneId, ZoneMeta } from '../types';
 
 type MenuSubView = 'home' | 'zones' | 'replays' | 'controls' | 'settings' | 'intro';
@@ -65,6 +67,8 @@ export class UIManager {
   /** Rider levels: trail-select picker, settings row, tags, results nudge (see LevelsUI). */
   private levels: LevelsUI;
   private miniMap = new MiniMap();
+  /** Settings → Controls: key bindings (its own layer; see ControlsUI). */
+  private controlsUi: ControlsUI;
   /** Last known distance down the trail, for the map while the rider is off it. */
   private mapLastS = 0;
   /** A trail is building behind the loading card: nothing may redraw over it. */
@@ -82,6 +86,10 @@ export class UIManager {
   constructor(root: HTMLElement, engine: GameEngine) {
     this.root = root;
     this.engine = engine;
+    this.controlsUi = new ControlsUI(engine, () => {
+      // The screen under the page names keys (the settings card, the briefing, the menu strip).
+      if (this.engine.mode === 'menu' || (this.engine.mode === 'riding' && this.engine.paused)) this.render();
+    });
     this.mp = new MultiplayerUI(engine, {
       render: () => this.render(),
       touchActive: () => this.touchActive(),
@@ -117,9 +125,9 @@ export class UIManager {
       if (this.engine.mode === 'menu') this.render();
     });
     this.levels = new LevelsUI(engine, () => this.render());
-    // M shows or hides the course map while riding.
+    // The map key (M unless rebound) shows or hides the course map while riding.
     window.addEventListener('keydown', (ev) => {
-      if (ev.code !== 'KeyM' || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (!this.controlsUi.bindings().map.includes(ev.code) || ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       if (this.engine.mode !== 'riding' || this.engine.paused || this.finishModalData || this.loading) return;
       const t = ev.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
@@ -139,6 +147,7 @@ export class UIManager {
     this.loading = false;
     this.finishModalData = null;
     this.showPauseSettings = false;
+    this.controlsUi.close();
     // Only a pending multiplayer create/join keeps the briefing open across a mode change; a solo
     // run's briefing is done once the ride starts (as before multiplayer).
     if (mode === 'menu' && !(this.menuSub === 'intro' && this.mp.introPending())) {
@@ -163,6 +172,7 @@ export class UIManager {
 
   public onPauseChange(paused: boolean): void {
     this.showPauseSettings = false;
+    if (!paused) this.controlsUi.close();
     this.mp.onPauseChange(paused);
     if (this.loading) return;
     this.render();
@@ -249,7 +259,6 @@ export class UIManager {
     let subModalHtml = '';
     if (this.menuSub === 'zones') subModalHtml = this.buildZonesModalHtml();
     if (this.menuSub === 'replays') subModalHtml = this.buildReplaysModalHtml();
-    if (this.menuSub === 'controls') subModalHtml = this.buildControlsModalHtml();
     if (this.menuSub === 'settings') subModalHtml = this.buildSettingsModalHtml(false);
     if (this.menuSub === 'intro') subModalHtml = this.buildIntroModalHtml();
 
@@ -322,7 +331,7 @@ export class UIManager {
             ${
               this.touchActive()
                 ? '<span><b>Left stick</b> Steer, Manual &amp; Whip</span><span class="m-dot">·</span><span><b>Right pad</b> Pedal, Brake, Hop &amp; Pump</span>'
-                : '<span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Ride &amp; Steer</span><span class="m-dot">·</span><span><kbd>←</kbd><kbd>→</kbd> Lean &amp; Whip</span><span class="m-dot">·</span><span><kbd>↓</kbd><kbd>↑</kbd> Manual / Flip</span><span class="m-dot">·</span><span><kbd>Space</kbd> Hop</span><span class="m-dot">·</span><span><kbd>Shift</kbd> Pump</span>'
+                : keyHint('<span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Ride &amp; Steer</span><span class="m-dot">·</span><span><kbd>←</kbd><kbd>→</kbd> Lean &amp; Whip</span><span class="m-dot">·</span><span><kbd>↓</kbd><kbd>↑</kbd> Manual / Flip</span><span class="m-dot">·</span><span><kbd>Space</kbd> Hop</span><span class="m-dot">·</span><span><kbd>Shift</kbd> Pump</span>')
             }
           </div>
         </footer>
@@ -461,14 +470,9 @@ export class UIManager {
                   row('<kbd>PEDAL</kbd><kbd>BRAKE</kbd>', 'Right thumb rides', 'Rest your thumb on PEDAL. Slide between buttons without lifting.') +
                   row('<kbd>HOP</kbd>', 'Hop', 'Hold to crouch, release to pop — over logs, or off a lip for extra height.') +
                   row('<kbd>PUMP</kbd>', 'Pump', 'Hold down the back of rollers and landings for free speed.') +
-                  row('<kbd>SPIN</kbd><kbd>TABLE</kbd><kbd>HANDS</kbd>', 'Mid-air tricks', 'Tap SPIN for a barspin, hold TABLE or HANDS for a tabletop or no-hander. Push the stick hard left or right to spin a 360.') +
+                  row('<kbd>SPIN</kbd><kbd>TABLE</kbd><kbd>HANDS</kbd>', 'Mid-air tricks', 'Tap SPIN for a barspin, hold TABLE or HANDS for a tabletop or no-hander. Hold PUMP and push the stick left or right to spin a 360.') +
                   row('<kbd>↺</kbd>', 'Rewind', 'Crashed, or want another hit at that jump? Rewind puts you back up the trail, rolling.')
-                : row('<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', 'Left hand rides the bike', 'Pedal, brake, and smoothly carve the bars.') +
-                  row('<kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd>', 'Right hand moves your body', 'Lean into berms with ← →. Hold ↓ to manual, ↑ + S to stoppie. For a whip, lean ← or → as you leave a lip and let go at the top: the bike swings out and comes back before you land.') +
-                  row('<kbd>Space</kbd>', 'Hop', 'Hold to crouch, release to pop — over logs, or off a lip for extra height.') +
-                  row('<kbd>Shift</kbd>', 'Pump', 'Hold down the back of rollers and landings for free speed.') +
-                  row('<kbd>F</kbd><kbd>G</kbd><kbd>H</kbd>', 'Mid-air tricks', 'F barspin, hold G tabletop, hold H no-hander. Steer + lean the same way (A + ← or D + →) to spin a 360.') +
-                  row('<kbd>R</kbd>', 'Rewind', 'Crashed, or want that jump again? R puts you back up the trail, rolling.')
+                : this.controlsUi.briefingRowsHtml(row)
             }
             <div class="intro-foot${this.mp.introPending() ? ' mp-intro-foot' : ''}">
               ${
@@ -531,99 +535,6 @@ export class UIManager {
     `;
   }
 
-  private buildControlsModalHtml(): string {
-    return `
-      <div class="panel-backdrop pointer-auto">
-        <div class="panel-window">
-          <div class="panel-header">
-            <div>
-              <div class="panel-eyebrow">INPUT &amp; TECHNIQUE</div>
-              <h2>Controls</h2>
-            </div>
-            <button class="btn ghost-close" data-action="close-sub">← Back</button>
-          </div>
-          <div class="panel-body">
-            <div class="controls-grid">
-              <div class="control-card">
-                <h3>Keyboard</h3>
-                <div class="bind-row"><span>Pedal / Accelerate</span><span class="bind-key">W</span></div>
-                <div class="bind-row"><span>Brake (with ↑: stoppie)</span><span class="bind-key">S</span></div>
-                <div class="bind-row"><span>Steer Left / Right</span><span class="bind-key">A / D</span></div>
-                <div class="bind-row"><span>Manual (Ground) · Backflip (Air)</span><span class="bind-key">↓ / K</span></div>
-                <div class="bind-row"><span>Stoppie (Ground) · Frontflip (Air)</span><span class="bind-key">↑ / I</span></div>
-                <div class="bind-row"><span>Carve Lean · Whip (Off the Lip)</span><span class="bind-key">← → / J L</span></div>
-                <div class="bind-row"><span>Bunny Hop (Hold &amp; Release)</span><span class="bind-key">Space</span></div>
-                <div class="bind-row"><span>Pump Rollers / Crouch</span><span class="bind-key">Shift</span></div>
-                <div class="bind-row"><span>Barspin (Mid-Air)</span><span class="bind-key">F</span></div>
-                <div class="bind-row"><span>Tabletop (Hold Mid-Air)</span><span class="bind-key">G</span></div>
-                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">H</span></div>
-                <div class="bind-row"><span>360 Spin (Hold Both, Mid-Air)</span><span class="bind-key">A + ← / D + →</span></div>
-                <div class="bind-row"><span>Cycle Camera</span><span class="bind-key">C</span></div>
-                <div class="bind-row"><span>Course Map On / Off</span><span class="bind-key">M</span></div>
-                <div class="bind-row"><span>Rewind · Restart Run</span><span class="bind-key">R / Backspace</span></div>
-                <div class="bind-row"><span>Session Marker Set / Warp</span><span class="bind-key">T / Y</span></div>
-              </div>
-
-              <div class="control-card">
-                <h3>Gamepad</h3>
-                <div class="bind-row"><span>Steer Handlebars</span><span class="bind-key">Left Stick</span></div>
-                <div class="bind-row"><span>Pedal / Accelerate</span><span class="bind-key">RT / R2</span></div>
-                <div class="bind-row"><span>Brake / Skid</span><span class="bind-key">LT / L2</span></div>
-                <div class="bind-row"><span>Manual · Backflip</span><span class="bind-key">Right Stick ↓</span></div>
-                <div class="bind-row"><span>Stoppie · Frontflip</span><span class="bind-key">Right Stick ↑</span></div>
-                <div class="bind-row"><span>Carve · Whip</span><span class="bind-key">Right Stick ← →</span></div>
-                <div class="bind-row"><span>Bunny Hop</span><span class="bind-key">A / Cross</span></div>
-                <div class="bind-row"><span>Pump / Crouch</span><span class="bind-key">LB / L1</span></div>
-                <div class="bind-row"><span>Barspin · Tabletop</span><span class="bind-key">X / B</span></div>
-                <div class="bind-row"><span>No-Hander (Hold Mid-Air)</span><span class="bind-key">L3 / R3</span></div>
-                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Both Sticks</span></div>
-                <div class="bind-row"><span>Camera · Rewind</span><span class="bind-key">Y / RB</span></div>
-              </div>
-
-              <div class="control-card">
-                <h3>Touch &amp; Riding Guide</h3>
-                <div class="bind-row"><span>Steer &amp; Whip</span><span class="bind-key">Left stick ◄ ►</span></div>
-                <div class="bind-row"><span>Manual · Stoppie · Flips</span><span class="bind-key">Left stick ▼ ▲</span></div>
-                <div class="bind-row"><span>Pedal, Brake, Hop, Pump</span><span class="bind-key">Right pad</span></div>
-                <div class="bind-row"><span>Barspin · Tabletop · Hands</span><span class="bind-key">SPIN / TABLE / HANDS</span></div>
-                <div class="bind-row"><span>360 Spin (Mid-Air)</span><span class="bind-key">Stick rim ◄ ►</span></div>
-                <div class="bind-row"><span>Tilt Steering</span><span class="bind-key">Settings toggle</span></div>
-                <div class="riding-guide-notes">
-                  ${
-                    this.touchActive()
-                      ? `
-                  <p><strong>Whips:</strong> Slide the stick sideways as you leave the lip. The bike swings out through the first half of the air; let go at the top and it comes back straight before you land. More air, bigger whip.</p>
-                  <p><strong>Manual &amp; Stoppie:</strong> Pull <kbd>▼</kbd> to manual and feather the green zone; push <kbd>▲</kbd> + <kbd>BRAKE</kbd> for a rolling stoppie.</p>
-                  <p><strong>Flow:</strong> Ease into berms, hold <kbd>PUMP</kbd> down backsides, and <kbd>HOP</kbd> off lips for extra air.</p>
-                  `
-                      : `
-                  <p><strong>Whips:</strong> Lean <kbd>←</kbd> or <kbd>→</kbd> as you leave the lip. The bike swings out through the first half of the air; let go at the top and it comes back straight before you land. More air, bigger whip.</p>
-                  <p><strong>Manual &amp; Stoppie:</strong> Hold <kbd>↓</kbd> and feather the balance zone; hold <kbd>↑</kbd> + <kbd>S</kbd> for rolling stoppies.</p>
-                  <p><strong>Flow:</strong> Smoothly carve berms with <kbd>A</kbd>/<kbd>D</kbd> + <kbd>←</kbd>/<kbd>→</kbd>, hold <kbd>Shift</kbd> down backsides, and pop <kbd>Space</kbd> off lips.</p>
-                  `
-                  }
-                </div>
-              </div>
-
-              <div class="control-card">
-                <h3>Multiplayer</h3>
-                <div class="bind-row"><span>Host a race</span><span class="bind-key">Multiplayer → Create room</span></div>
-                <div class="bind-row"><span>Join a friend</span><span class="bind-key">5-letter code or link</span></div>
-                <div class="bind-row"><span>Riders per room</span><span class="bind-key">Up to 8</span></div>
-                <div class="bind-row"><span>Pause in a race</span><span class="bind-key">Clock keeps running</span></div>
-                <div class="riding-guide-notes">
-                  <p><strong>How it works:</strong> the host picks the trail and starts; everyone lines up, counts down together and races to the bottom. Riders pass straight through each other.</p>
-                  <p><strong>Live standings</strong> sit top-left while you ride. Once someone finishes, the race closes after a short countdown and the results table shows times, gaps and scores.</p>
-                  <p><strong>Pause</strong> to retire to the lobby or leave the room. Joined mid-race? You watch the standings and ride the next one.</p>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
   private buildSettingsModalHtml(fromPause: boolean): string {
     const s = this.engine.profile.settings;
     return `
@@ -640,8 +551,16 @@ export class UIManager {
 ${levelSettingRowHtml(s)}
             <div class="setting-row">
               <div>
+                <div class="setting-label">Controls</div>
+                <div class="setting-sub">Change the riding keys (up to two each); pad and touch layouts</div>
+              </div>
+              <button type="button" class="btn" data-ctl-open>Keys…</button>
+            </div>
+
+            <div class="setting-row">
+              <div>
                 <div class="setting-label">Camera Perspective</div>
-                <div class="setting-sub">Helmet POV is default; press C anytime while riding</div>
+                <div class="setting-sub">Helmet POV is default; press ${keyLabel('camera')} anytime while riding</div>
               </div>
               <select id="set-camera" class="ui-select">
                 <option value="first_person" ${s.cameraMode === 'first_person' ? 'selected' : ''}>Helmet POV (1st Person)</option>
@@ -734,7 +653,7 @@ ${this.boards.settingsRowHtml()}
             <label class="setting-row clickable">
               <div>
                 <div class="setting-label">Course Map</div>
-                <div class="setting-sub">Small map of the trail in the corner while riding (M)</div>
+                <div class="setting-sub">Small map of the trail in the corner while riding (${keyLabel('map')})</div>
               </div>
               <span class="ui-switch"><input id="set-map" type="checkbox" ${s.miniMap !== false ? 'checked' : ''} /><i></i></span>
             </label>
@@ -765,8 +684,7 @@ ${this.boards.settingsRowHtml()}
           this.menuSub = 'replays';
           this.render();
         } else if (act === 'open-controls') {
-          this.menuSub = 'controls';
-          this.render();
+          this.controlsUi.open(el as HTMLElement);
         } else if (act === 'open-settings') {
           this.menuSub = 'settings';
           this.render();
@@ -1439,7 +1357,7 @@ ${this.boards.settingsRowHtml()}
         'tasks',
         r.tasks,
         open.length
-          ? open.map((c) => `<div class="h2-task"><b>${c.title}</b><span>${this.touchHud ? this.touchTask(c.description) : c.description}</span></div>`).join('')
+          ? open.map((c) => `<div class="h2-task"><b>${c.title}</b><span>${this.touchHud ? this.touchTask(c.description) : keyText(c.description)}</span></div>`).join('')
           : `<div class="h2-task done"><b>All tasks complete</b><span>Chase the gold medal time.</span></div>`
       );
     }
@@ -1496,7 +1414,7 @@ ${this.boards.settingsRowHtml()}
     let banner = '';
     let bannerCls = '';
     if (s.crashed) {
-      banner = `${s.crashReason}<small>${this.touchHud ? 'Tap ↺ to rewind' : 'R to rewind'}</small>`;
+      banner = `${s.crashReason}<small>${this.touchHud ? 'Tap ↺ to rewind' : `${keyLabel('rewind')} to rewind`}</small>`;
       bannerCls = 'crash';
     } else if (e.wrongWay) {
       banner = 'WRONG WAY';
@@ -1504,7 +1422,7 @@ ${this.boards.settingsRowHtml()}
     } else if (e.stuck.hint) {
       // Stuck rule (src/engine/StuckWatch.ts): the rewind key, then the automatic rewind countdown.
       const auto = e.stuck.rewindIn !== null ? ` · back up the trail in ${Math.ceil(e.stuck.rewindIn)}` : '';
-      banner = `STUCK?<small>${this.touchHud ? 'Tap ↺ to rewind' : 'R to rewind'}${auto}</small>`;
+      banner = `STUCK?<small>${this.touchHud ? 'Tap ↺ to rewind' : `${keyLabel('rewind')} to rewind`}${auto}</small>`;
     }
     this.setHtml('banner', r.banner, banner);
     if (r.banner && this.hudCache.bannerCls !== bannerCls) {
@@ -1514,7 +1432,7 @@ ${this.boards.settingsRowHtml()}
       r.banner.classList.toggle('on', Boolean(banner));
     }
 
-    this.setHtml('hint', r.hint, settings.showKeyHints ? (this.touchHud ? this.touchHint(e.hint) : e.hint) : '');
+    this.setHtml('hint', r.hint, settings.showKeyHints ? (this.touchHud ? this.touchHint(e.hint) : keyHint(e.hint)) : '');
   }
 
   private buildPauseModalHtml(): string {
@@ -1550,16 +1468,17 @@ ${this.boards.settingsRowHtml()}
   /** Compact trick reference for the pause menu, worded for whatever the player is holding. */
   private buildTrickListHtml(): string {
     const touch = this.touchActive();
+    const k = keyLabel;
     const tricks: [string, string, string][] = [
-      ['Whip', 'Lean ← or → off the lip, let go at the top', 'Stick ◄ ► off the lip, let go at the top'],
-      ['Manual', '↓ on the ground, feather balance', 'Stick ▼ on the ground'],
-      ['Stoppie', '↑ + S on the ground', 'Stick ▲ + BRAKE'],
-      ['Barspin', 'F in the air', 'Tap SPIN in the air'],
-      ['Tabletop', 'Hold G in the air', 'Hold TABLE in the air'],
-      ['No-Hander', 'Hold H in the air', 'Hold HANDS in the air'],
-      ['360 Spin', 'A + ← or D + → in the air', 'Stick hard ◄ or ► in the air'],
-      ['Backflip', 'Hold ↓ off a big jump', 'Stick ▼ off a big jump'],
-      ['Frontflip', 'Hold ↑ off a big jump', 'Stick ▲ off a big jump'],
+      ['Whip', `Lean ${k('leanLeft')} or ${k('leanRight')} off the lip, bars (${k('steerLeft')} ${k('steerRight')}) into it, let go at the top`, 'Stick ◄ ► off the lip, let go at the top'],
+      ['Manual', `${k('manual')} on the ground, feather balance`, 'Stick ▼ on the ground'],
+      ['Stoppie', `${k('stoppie')} + ${k('brake')} on the ground`, 'Stick ▲ + BRAKE'],
+      ['Barspin', `${k('barspin')} in the air`, 'Tap SPIN in the air'],
+      ['Tabletop', `Hold ${k('tabletop')} in the air`, 'Hold TABLE in the air'],
+      ['No-Hander', `Hold ${k('noHander')} in the air`, 'Hold HANDS in the air'],
+      ['360 Spin', `${k('pump')} + ${k('leanLeft')} or ${k('leanRight')} in the air`, 'PUMP + stick ◄ or ► in the air'],
+      ['Backflip', `Hold ${k('manual')} off a big jump`, 'Stick ▼ off a big jump'],
+      ['Frontflip', `Hold ${k('stoppie')} off a big jump`, 'Stick ▲ off a big jump'],
     ];
     return `
       <div class="trick-list">
@@ -1719,7 +1638,9 @@ ${this.boards.settingsRowHtml()}
     const k = (label: string): string => `<kbd>${label}</kbd>`;
     return html
       .replace('steer with <kbd>A</kbd><kbd>D</kbd> and lean <kbd>←</kbd><kbd>→</kbd> into it for more grip', 'steer into it early and let the bank hold you')
-      .replace(/<kbd>[AD]<\/kbd>\s*\+\s*<kbd>[←→]<\/kbd>\s*360/g, `${k('STICK')} hard over = 360`)
+      // (The stick is the bars and the hips at once.)
+      .replace(', <kbd>A</kbd><kbd>D</kbd> bars into it,', ',')
+      .replace(/<kbd>SHIFT<\/kbd>\s*\+\s*<kbd>[←→]<\/kbd>\s*360/g, `${k('PUMP')}+${k('STICK ◄ ►')} 360`)
       .replace(/<kbd>H<\/kbd>/g, k('HANDS'))
       .replace(/<kbd>←<\/kbd><kbd>→<\/kbd>/g, k('STICK ◄ ►'))
       .replace(/<kbd>↓<\/kbd><kbd>↑<\/kbd>/g, k('STICK ▲ ▼'))
@@ -1745,8 +1666,7 @@ ${this.boards.settingsRowHtml()}
       .replace('hold Shift', 'hold PUMP')
       .replace('hold G', 'hold TABLE')
       .replace('hold H in the air', 'hold HANDS in the air')
-      .replace('steer and lean the same way in the air: A + ← or D + →', 'push the stick hard left or right in the air')
-      .replace('A + ← or D + →', 'stick hard left or right')
+      .replace('hold Shift and lean ← or → in the air', 'hold PUMP and push the stick left or right in the air')
       .replace('hold ↓ in the air', 'stick down in the air')
       .replace('hold ↑ in the air', 'stick up in the air');
   }
@@ -1757,8 +1677,8 @@ ${this.boards.settingsRowHtml()}
         <div class="touch-joystick-zone" id="touch-joy">
           <span class="touch-joy-lbl up">STOPPIE</span>
           <span class="touch-joy-lbl down">MANUAL</span>
-          <span class="touch-joy-lbl side left">360</span>
-          <span class="touch-joy-lbl side right">360</span>
+          <span class="touch-joy-lbl side left">WHIP</span>
+          <span class="touch-joy-lbl side right">WHIP</span>
           <div class="touch-joystick-knob" id="touch-joy-knob"></div>
         </div>
         <div class="touch-actions-pad" id="touch-pad">
@@ -1805,14 +1725,15 @@ ${this.boards.settingsRowHtml()}
         knob.style.transform = `translate(${dx}px, ${dy}px)`;
         const nx = dx / maxR;
         const ny = dy / maxR;
-        // Sideways steers on the ground (and sets up a whip on a lip); in the air it swings the whip out.
-        // Holding right against the outer rim starts a 360 spin when there is big air.
+        // Sideways steers on the ground (and sets up a whip on a lip). In the air it is a whip with the
+        // bars: the hips and the bars together, full at the rim. With PUMP held it spins a 360 instead.
         const hardOver = Math.abs(nx) > SPIN_RIM;
         const airborne = !this.engine.physics.state.grounded;
         touch.steer = -nx;
         touch.lean = hardOver ? -Math.sign(nx) : airborne ? -nx : -nx * 0.45;
-        joy.classList.toggle('spin-left', hardOver && nx < 0);
-        joy.classList.toggle('spin-right', hardOver && nx > 0);
+        const whipping = airborne && Math.abs(nx) > 0.68;
+        joy.classList.toggle('spin-left', whipping && nx < 0);
+        joy.classList.toggle('spin-right', whipping && nx > 0);
         // Up and down only count past a wide dead zone, so steering never lifts a wheel by accident.
         const a = Math.abs(ny);
         touch.pitch = a > PITCH_DEAD ? Math.sign(ny) * Math.min(1, (a - PITCH_DEAD) / (0.9 - PITCH_DEAD)) : 0;

@@ -9,6 +9,7 @@ import { saveProfile } from '../data/storage';
 import type { GameEngine } from '../engine/GameEngine';
 import { SKILL_STATIONS, SkillStation, StationControls } from '../tutorial/SkillsPark';
 import { MISSES_FOR_SKIP, readSkills, SKILLS_PARK_ID, skillsCount } from '../tutorial/Tutorial';
+import { keyHint } from '../input/bindings';
 import './tutorial.css';
 
 type Device = keyof StationControls;
@@ -212,6 +213,11 @@ export class TutorialUI {
     this.bindCard();
   }
 
+  /** A station's controls for this device; keyboard lines name the rider's own keys. */
+  private keysOf(c: StationControls): string {
+    return this.device === 'keyboard' ? keyHint(c.keyboard) : c[this.device];
+  }
+
   private head(): string {
     const { learned, total } = skillsCount(this.engine.profile);
     return `
@@ -246,12 +252,12 @@ export class TutorialUI {
           <h3>${esc(st.name)}</h3>${tags}
         </div>
         <p class="tut-purpose">${esc(st.purpose)}</p>
-        <div class="tut-keys">${st.controls[this.device]}</div>
+        <div class="tut-keys">${this.keysOf(st.controls)}</div>
         <div class="tut-live"></div>
         ${fresh ? this.flashHtml() : ''}
         ${
           showTip
-            ? `<div class="tut-tip"><b>Slower:</b> ${st.tip[this.device]}</div>
+            ? `<div class="tut-tip"><b>Slower:</b> ${this.keysOf(st.tip)}</div>
                <div class="tut-skiprow"><span>${misses} tries</span><button class="btn btn-sm" data-tut="skip">Skip ${this.device === 'keyboard' ? '<kbd>Enter</kbd>' : this.device === 'gamepad' ? '<kbd>View</kbd>' : ''}</button></div>`
             : misses > 0 && !t.pass.done
               ? `<div class="tut-tries">Try ${misses + 1}</div>`

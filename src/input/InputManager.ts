@@ -1,4 +1,5 @@
 import { GameSettings, InputState } from '../types';
+import { BIND_ACTIONS, cleanBindings, setActiveBindings, type BindAction, type KeyBindings } from './bindings';
 
 export interface TouchInputState {
   steer: number;
@@ -13,8 +14,10 @@ export interface TouchInputState {
   noHandHeld: boolean;
 }
 
-/** Held riding keys that stay live when a menu hands input back to the ride. */
-const CARRY_OVER_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
+/** Held riding actions whose keys stay live when a menu hands input back to the ride. */
+const CARRY_OVER: readonly BindAction[] = ['pedal', 'brake', 'steerLeft', 'steerRight', 'pump'];
+/** Keys whose browser default (scrolling the page) is never wanted, in the menus or on the bike. */
+const ALWAYS_PREVENT = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
 export class InputManager {
   private keys = new Set<string>();
@@ -26,6 +29,11 @@ export class InputManager {
   private rightStickDownCharge = 0;
   private keySteer = 0;
   private keyLean = 0;
+  // Keyboard bindings (src/input/bindings.ts), cleaned from the settings whenever they change.
+  private bindSrc: unknown = null;
+  private binds: KeyBindings = cleanBindings(null);
+  private boundCodes = new Set<string>(BIND_ACTIONS.flatMap((a) => this.binds[a.id]));
+  private carryCodes = new Set<string>(CARRY_OVER.flatMap((a) => this.binds[a]));
 
   // Tilt steering
   private tiltEnabled = false;
@@ -96,13 +104,9 @@ export class InputManager {
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
       return;
     }
-    if (
-      code === 'Space' ||
-      code === 'ArrowUp' ||
-      code === 'ArrowDown' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight'
-    ) {
+    // (A key bound to riding, say '/' or an apostrophe, must not also open the browser's quick find.)
+    const riding = !this.uiOwner?.();
+    if (ALWAYS_PREVENT.has(code) || (riding && this.boundCodes.has(code) && !e.ctrlKey && !e.metaKey && !e.altKey)) {
       if (document.activeElement?.tagName !== 'INPUT') {
         e.preventDefault();
       }
@@ -167,7 +171,35 @@ export class InputManager {
     return this.lastState;
   }
 
+  /** The keyboard bindings in use (cleaned from `settings.keyBindings`). */
+  public get bindings(): KeyBindings {
+    return this.binds;
+  }
+
+  /** Read the bindings again if the settings hold a different table. */
+  public syncBindings(settings: GameSettings): void {
+    if (settings.keyBindings === this.bindSrc && this.boundCodes.size) return;
+    this.bindSrc = settings.keyBindings;
+    this.binds = cleanBindings(settings.keyBindings);
+    this.boundCodes = new Set(BIND_ACTIONS.flatMap((a) => this.binds[a.id]));
+    this.carryCodes = new Set(CARRY_OVER.flatMap((a) => this.binds[a]));
+    setActiveBindings(this.binds);
+  }
+
+  /** Is any key of `action` held? */
+  private held(action: BindAction): boolean {
+    for (const k of this.binds[action]) if (this.keys.has(k)) return true;
+    return false;
+  }
+
+  /** Was a key of `action` pressed since the last poll? */
+  private pressed(action: BindAction): boolean {
+    for (const k of this.binds[action]) if (this.justPressed.has(k)) return true;
+    return false;
+  }
+
   public poll(dt: number, settings: GameSettings): InputState {
+    this.syncBindings(settings);
     const s = this.createEmptyState();
     if (this.uiOwner?.()) {
       this.uiHadInput = true;
@@ -178,30 +210,24 @@ export class InputManager {
     if (this.uiHadInput) this.takeBackFromUi();
     const sens = settings.steeringSensitivity;
 
-    // =========================================================================
-    // EXACT REQUESTED CONTROLS:
-    //   WASD       -> W = Pedal, S = Brake, A / D = Steer Left / Right
-    //   Arrow Keys -> Down = Lean Back (Manual on ground / Backflip in air)
-    //                 Up   = Lean Forward (Stoppie on ground / Frontflip in air)
-    //                 Left / Right = Sideways Body Lean (Carve on ground / Whip & Roll in air)
-    //   (I/J/K/L also mirrored as optional alternative to Arrow Keys!)
-    //   Space      -> Bunny Hop (Hold preload, Release pop)
-    //   Shift      -> Pump / Attack Crouch
-    //   F          -> Barspin (in air)
-    //   G          -> Tabletop (in air)
-    // =========================================================================
-    const keyThrottle = this.keys.has('KeyW') ? 1 : 0;
-    const keyBrake = this.keys.has('KeyS') ? 1 : 0;
-    const keySteerLeft = this.keys.has('KeyA') ? 1 : 0;
-    const keySteerRight = this.keys.has('KeyD') ? 1 : 0;
+    // Keyboard, through the rider's bindings (src/input/bindings.ts; defaults in brackets):
+    //   pedal / brake [W / S], steer [A / D]: the bars (carving on the ground, the whip's bars in the air)
+    //   lean left / right [← → or J L]: the body (carving on the ground, the whip itself in the air)
+    //   manual / stoppie [↓ ↑ or K I]: lean back / forward (backflip / frontflip in the air)
+    //   hop [Space] (hold to preload, release to pop), pump [Shift] (with lean in the air: a 360),
+    //   barspin [F], tabletop [G], no-hander [H]
+    const keyThrottle = this.held('pedal') ? 1 : 0;
+    const keyBrake = this.held('brake') ? 1 : 0;
+    const keySteerLeft = this.held('steerLeft') ? 1 : 0;
+    const keySteerRight = this.held('steerRight') ? 1 : 0;
 
     // Back / Forward = Manual & Stoppie on ground, Backflip & Frontflip in air
-    const keyLeanBack = this.keys.has('ArrowDown') || this.keys.has('KeyK') ? 1 : 0;
-    const keyLeanFwd = this.keys.has('ArrowUp') || this.keys.has('KeyI') ? 1 : 0;
+    const keyLeanBack = this.held('manual') ? 1 : 0;
+    const keyLeanFwd = this.held('stoppie') ? 1 : 0;
 
-    // Sideways = Body Lean Left / Right (carving on ground, 90° whip in air)
-    const keyLeanLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyJ') || this.keys.has('KeyQ') ? 1 : 0;
-    const keyLeanRight = this.keys.has('ArrowRight') || this.keys.has('KeyL') || this.keys.has('KeyE') ? 1 : 0;
+    // Sideways = Body Lean Left / Right (carving on ground, the whip in the air)
+    const keyLeanLeft = this.held('leanLeft') ? 1 : 0;
+    const keyLeanRight = this.held('leanRight') ? 1 : 0;
 
     let throttle = Math.max(keyThrottle, this.touch.throttle);
     let brake = Math.max(keyBrake, this.touch.brake);
@@ -233,34 +259,35 @@ export class InputManager {
     }
 
     const leanKeyTarget = keyLeanLeft - keyLeanRight; // +1 = Lean Left, -1 = Lean Right
-    const lRate = leanKeyTarget === 0 ? 8.5 : 7.0;
+    // Leaning in is quick (a whip has to answer the key within a frame or two); the body still
+    // eases across rather than snapping.
+    const lRate = leanKeyTarget === 0 ? 8.5 : 20.0;
     this.keyLean += Math.max(-lRate * dt, Math.min(lRate * dt, leanKeyTarget - this.keyLean));
     let lean = this.keyLean;
     if (Math.abs(this.touch.lean) > Math.abs(lean)) {
       lean = this.touch.lean;
     }
 
-    let hopHeld = this.keys.has('Space') || this.touch.hopHeld;
-    let pumpHeld =
-      this.keys.has('ShiftLeft') ||
-      this.keys.has('ShiftRight') ||
-      this.touch.pumpHeld;
+    let hopHeld = this.held('hop') || this.touch.hopHeld;
+    let pumpHeld = this.held('pump') || this.touch.pumpHeld;
 
-    let barspinPressed = this.justPressed.has('KeyF') || this.touch.barspinQueued;
+    let barspinPressed = this.pressed('barspin') || this.touch.barspinQueued;
     this.touch.barspinQueued = false;
 
-    let tabletopHeld = this.keys.has('KeyG') || this.touch.tabletopHeld;
-    let noHandHeld = this.keys.has('KeyH') || this.touch.noHandHeld;
+    let tabletopHeld = this.held('tabletop') || this.touch.tabletopHeld;
+    let noHandHeld = this.held('noHander') || this.touch.noHandHeld;
 
-    s.cameraTogglePressed = this.justPressed.has('KeyC');
-    s.checkpointPressed = this.justPressed.has('KeyR');
-    s.restartPressed = this.justPressed.has('Backspace');
-    s.setMarkerPressed = this.justPressed.has('KeyT');
-    s.gotoMarkerPressed = this.justPressed.has('KeyY');
+    s.cameraTogglePressed = this.pressed('camera');
+    s.checkpointPressed = this.pressed('rewind');
+    s.restartPressed = this.pressed('restart');
+    s.setMarkerPressed = this.pressed('setMarker');
+    s.gotoMarkerPressed = this.pressed('gotoMarker');
+    // (Esc and P are the menu keys: they cannot be bound, so they always pause.)
     s.pausePressed = this.justPressed.has('Escape') || this.justPressed.has('KeyP');
-    s.bellPressed = this.justPressed.has('KeyB');
+    s.bellPressed = this.pressed('bell');
 
-    // Gamepad API (Left Stick = Steer, RT/LT = Pedal/Brake, Right Stick = Pitch & Sideways Lean)
+    // Gamepad API (Left Stick = Steer / the bars, RT/LT = Pedal/Brake, Right Stick = Pitch & Sideways
+    // Lean / the whip, LB = Pump, and LB + right stick sideways in the air = 360)
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     // Only standard-mapped pads: on anything else the axes can be triggers resting at -1.
     const pad = pads.find((p) => p && p.connected && p.mapping === 'standard');
@@ -366,7 +393,7 @@ export class InputManager {
     // holding W through the loading screen or a pause should not have to let go and press again.
     const carry = new Set<string>();
     for (const k of this.keys) {
-      if (CARRY_OVER_KEYS.has(k)) carry.add(k);
+      if (this.carryCodes.has(k)) carry.add(k);
       else this.keysHeldOver.add(k);
     }
     this.keys.clear();

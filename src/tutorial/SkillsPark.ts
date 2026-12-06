@@ -25,7 +25,10 @@ export type StationGoal =
   | { kind: 'trick'; names: string[] }
   | { kind: 'rewind' };
 
-/** What to press, per device. Short HTML with <kbd> chips. */
+/**
+ * What to press, per device. Short HTML with <kbd> chips. Keyboard lines are written with the
+ * default keys; the card shows the rider's own (src/input/bindings.ts `keyHint`).
+ */
 export interface StationControls {
   keyboard: string;
   gamepad: string;
@@ -182,15 +185,15 @@ const TEXT: StationText[] = [
   {
     id: 'whip',
     name: 'Whip',
-    purpose: 'Swing the back of the bike out in the air, then bring it back straight for the landing.',
+    purpose: 'Kick the back of the bike out in the air with the bars turned in, then bring it back straight for the landing.',
     controls: {
-      keyboard: `Lean ${k('←')} or ${k('→')} as you leave the lip, let go at the top of the jump`,
-      gamepad: `Push ${k('R-stick ◄')} or ${k('►')} as you leave the lip, let go at the top`,
+      keyboard: `Lean ${k('←')} or ${k('→')} off the lip, bars the same way with ${k('A')} or ${k('D')}, let go at the top`,
+      gamepad: `Push ${k('R-stick ◄')} or ${k('►')} off the lip, ${k('L-stick')} the same way for the bars, let go at the top`,
       touch: `Push the ${k('STICK')} left or right as you leave the lip, let go at the top`,
     },
     tip: {
-      keyboard: `Start leaning with ${k('→')} on the last of the lip. The bike swings out through the first half of the air; let go at the top and it comes back straight before you land. WHIP shows once you land.`,
-      gamepad: `Push the right stick sideways on the last of the lip. The bike swings out through the first half of the air; let go at the top and it comes back before you land. WHIP shows once you land.`,
+      keyboard: `Hold ${k('→')} and ${k('D')} from the last of the lip: the bike kicks out and swings through the first half of the air. Let go of both at the top and it comes back straight before you land. WHIP shows once you land.`,
+      gamepad: `Push both sticks right on the last of the lip: the bike kicks out and swings through the first half of the air. Let go at the top and it comes back before you land. WHIP shows once you land.`,
       touch: `Push the stick sideways on the last of the lip. The bike swings out through the first half of the air; let go at the top and it comes back before you land. WHIP shows once you land.`,
     },
     goal: { kind: 'trick', names: ['WHIP', '90° WHIP'] },
@@ -252,14 +255,14 @@ const TEXT: StationText[] = [
     name: '360',
     purpose: 'Spin the whole bike a full turn in the air. It needs a big jump.',
     controls: {
-      keyboard: `In the air hold ${k('A')}+${k('←')} (or ${k('D')}+${k('→')}) together`,
-      gamepad: `In the air push both sticks the same way, hard`,
-      touch: `In the air push the ${k('STICK')} hard to the rim, left or right`,
+      keyboard: `In the air hold ${k('Shift')} and lean ${k('←')} (or ${k('→')})`,
+      gamepad: `In the air hold ${k('LB')} and push ${k('R-stick ◄')} or ${k('►')}, hard`,
+      touch: `In the air hold ${k('PUMP')} and push the ${k('STICK')} left or right`,
     },
     tip: {
-      keyboard: `${AIR_TIP_PAD} press ${k('A')} and ${k('←')} together right away. Let go once the spin starts.`,
-      gamepad: `${AIR_TIP_PAD} push both sticks fully left right away. Let go once the spin starts.`,
-      touch: `${AIR_TIP_PAD} push it all the way to the left rim right away. Let go once the spin starts.`,
+      keyboard: `Leave the lip with nothing pressed, then press ${k('Shift')} and ${k('←')} together right away. Let go once the spin starts.`,
+      gamepad: `${AIR_TIP_PAD} hold ${k('LB')} and push the right stick fully left right away. Let go once the spin starts.`,
+      touch: `${AIR_TIP_PAD} hold ${k('PUMP')} and push it all the way left right away. Let go once the spin starts.`,
     },
     goal: { kind: 'trick', names: ['360', '720', '1080'] },
     reward: 60,

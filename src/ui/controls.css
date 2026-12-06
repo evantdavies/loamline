@@ -1,0 +1,265 @@
+/* Settings → Controls: the key bindings page (src/ui/ControlsUI.ts). Mounted outside the UI root. */
+
+.ctl-host {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.ctl-window {
+  width: min(1060px, 96vw);
+  max-height: 92vh;
+}
+
+.ctl-head-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ctl-note {
+  flex: none;
+  padding: 9px 24px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--m-sans);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.015);
+  min-height: 2.6em;
+}
+
+.ctl-note.warn {
+  color: #fcd34d;
+  background: rgba(230, 185, 76, 0.08);
+}
+
+.ctl-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.ctl-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ctl-keys-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ctl-keys-head h3,
+.ctl-group h3 {
+  font-family: var(--m-display);
+  font-weight: 600;
+  color: #fff;
+}
+
+.ctl-keys-head h3 {
+  font-size: 0.98rem;
+}
+
+.ctl-keys-head span {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.ctl-group {
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 10px 14px 6px;
+}
+
+.ctl-group h3 {
+  font-size: 0.7rem;
+  font-family: var(--m-sans);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-bottom: 4px;
+}
+
+.ctl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.ctl-row:last-child {
+  border-bottom: none;
+}
+
+.ctl-act {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ctl-act b {
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: #fff;
+}
+
+.ctl-act span {
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctl-row.unbound .ctl-act b::after {
+  content: ' · no key';
+  color: #fcd34d;
+  font-weight: 500;
+}
+
+.ctl-slots {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+/* A keycap. */
+.ctl-slot {
+  width: 92px;
+  min-height: 34px;
+  padding: 4px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom-width: 3px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  font-family: var(--m-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.ctl-slot:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.ctl-slot.empty {
+  border-style: dashed;
+  border-bottom-width: 1px;
+  background: transparent;
+  color: var(--text-dim);
+  font-weight: 400;
+}
+
+.ctl-slot:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.ctl-slot.listening {
+  border-color: var(--accent);
+  background: rgba(229, 91, 52, 0.18);
+  animation: ctl-pulse 1s ease-in-out infinite;
+}
+
+@keyframes ctl-pulse {
+  50% {
+    background: rgba(229, 91, 52, 0.32);
+  }
+}
+
+.ctl-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ctl-guide {
+  margin-top: 0;
+}
+
+/* The "press a key" prompt. */
+.ctl-listen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(8, 9, 12, 0.45);
+}
+
+.ctl-listen-card {
+  width: min(400px, 92vw);
+  padding: 22px 24px;
+  border-radius: 16px;
+  border: 1px solid rgba(229, 91, 52, 0.45);
+  background: rgba(17, 18, 22, 0.97);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  text-align: center;
+}
+
+.ctl-listen-big {
+  margin: 6px 0 8px;
+  font-family: var(--m-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.ctl-listen-card p {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.ctl-listen-acts {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* A key with nothing bound, in hints and the briefing. */
+kbd.kbd-unbound {
+  opacity: 0.6;
+}
+
+@media (max-width: 760px) {
+  .ctl-body {
+    grid-template-columns: 1fr;
+  }
+  .ctl-slot {
+    width: 74px;
+  }
+  .ctl-note,
+  .ctl-window .panel-header {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+@media (max-width: 420px) {
+  .ctl-act span {
+    display: none;
+  }
+  .ctl-head-acts .btn {
+    padding: 6px 10px;
+    font-size: 0.76rem;
+  }
+}

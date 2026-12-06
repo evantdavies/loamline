@@ -295,12 +295,13 @@ test('physics: every station can be passed with scripted input (starter bike)', 
     manual: (s, st) => (s.trailS < st.zoneStart ? {} : { pitch: s.pivotMode !== 'rear' || s.balance < 0.8 ? 1 : 0 }),
     stoppie: (s, st) => (s.trailS < st.zoneStart ? { throttle: s.speed < 7 ? 1 : 0 } : { pitch: -1, brake: 1 }),
     jump: () => ({}),
-    // As the card teaches it: lean on the last of the lip, let go at about the top of the jump. (The
-    // whip builds through the first half of the air and comes back through the second; it is only
-    // banked once landed straight.)
+    // As the card teaches it: lean on the last of the lip, the bars the same way once in the air, let
+    // go of both at about the top of the jump. (The whip builds through the first half of the air and
+    // comes back through the second; it is only banked once landed straight.)
     whip: (s, st) => {
       const toLip = (lipOf(st) - s.trailS) / Math.max(1, s.speed);
-      return (s.grounded && toLip > 0 && toLip < 0.25) || (!s.grounded && s.airTime < 0.45) ? { lean: -1 } : {};
+      if (s.grounded) return toLip > 0 && toLip < 0.25 ? { lean: -1 } : {};
+      return s.airTime < 0.45 ? { lean: -1, steer: -1 } : {};
     },
     tabletop: (s) => (!s.grounded && s.airTime > 0.05 && s.airTime < 0.45 ? { tabletopHeld: true } : {}),
     barspin: (s, _st, m) => {
@@ -311,7 +312,8 @@ test('physics: every station can be passed with scripted input (starter bike)', 
       return {};
     },
     nohander: (s) => (!s.grounded && s.airTime > 0.15 && s.airTime < 0.55 ? { noHandHeld: true } : {}),
-    spin: (s) => (!s.grounded && s.airTime > 0.02 && s.airTime < 0.3 ? { steer: 1, lean: 1 } : {}),
+    // Pump and lean together in the air (steering and leaning the same way is a whip, not a spin).
+    spin: (s) => (!s.grounded && s.airTime > 0.02 && s.airTime < 0.3 ? { pumpHeld: true, lean: 1 } : {}),
     // Hold back in the air until BACKFLIP fires, then let go so the bike levels out.
     backflip: (s) => (!s.grounded && !tut.pass.trickPending && !tut.pass.done ? { pitch: 1 } : {}),
   };

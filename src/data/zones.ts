@@ -145,7 +145,7 @@ const BASE_ZONES: ZoneMeta[] = [
     challenges: [
       { id: 'ns_bells', title: 'Night bells', description: 'Ring all 5 cowbells on this trail', reward: 220, type: 'cargo_tags', target: 5 },
       { id: 'ns_1', title: 'Night flight', description: 'Get 2.5 m of air (the Dark Side will do it)', reward: 110, type: 'air_height', target: 2.5 },
-      { id: 'ns_2', title: 'Full rotation', description: 'Spin a 360 (steer and lean the same way in the air: A + ← or D + →)', reward: 200, type: 'spin', target: 1 },
+      { id: 'ns_2', title: 'Full rotation', description: 'Spin a 360 (hold Shift and lean ← or → in the air)', reward: 200, type: 'spin', target: 1 },
       { id: 'ns_3', title: 'Look, no hands', description: 'Throw 2 no-handers in one run (hold H in the air)', reward: 150, type: 'nohander', target: 2 },
       { id: 'ns_4', title: 'Bar work', description: 'Land 3 barspins in one run', reward: 150, type: 'barspin', target: 3 },
       { id: 'ns_5', title: 'Moonsault', description: 'Land a backflip', reward: 220, type: 'backflip', target: 1 },

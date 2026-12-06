@@ -5,8 +5,13 @@
  * bike / rider model (which poses it, for the local rider and for riders rebuilt from packed state).
  *
  * The move, as riders describe it:
- *   - It is set up on the lip: a lean / carve across the take-off. Thrown only in the air, with
- *     nothing set up, the bike mostly stays in line.
+ *   - The hips throw it: lean (the arrow keys, the right stick) kicks the bike sideways under the
+ *     body, and the bike answers at once.
+ *   - The bars steer it: turned the same way (A / D, the left stick) they swing the front round
+ *     with the hips, so the whip goes further and builds quicker; turned against it they bring the
+ *     bike back toward straight.
+ *   - It is set up on the lip: a lean / carve across the take-off gives a bigger one. A whip
+ *     started in the air is still a whip, only a smaller one.
  *   - In the air the rider turns the light bike against the heavy body with hips and legs. That is
  *     muscle moving a mass, so it has a rate: the angle builds through the first half of the
  *     flight, peaks near the top, and has to be brought back through the second half.
@@ -14,14 +19,16 @@
  *   - The bike lays over as it swings (yaw and roll together), the lean leading a little.
  *
  * Signs follow the physics state: `whipAngle` > 0 turns the bike's nose to the rider's left (the
- * rear wheel swings out to the right) and goes with lean input > 0 (lean left); the roll that goes
- * with it is negative (the bike lays over to its left).
+ * rear wheel swings out to the right) and goes with lean input > 0 (lean left) and steer > 0 (bars
+ * to the left); the roll that goes with it is negative (the bike lays over to its left).
  */
 
 /** Fully sideways (rad): a touch past ninety degrees. */
 export const WHIP_MAX = 1.6;
 /** How far the bike is laid over at a full whip (rad). */
 export const WHIP_ROLL_MAX = 1.15;
+/** How far the bars turn in the air at full lock (rad): the front wheel visibly swung round. */
+export const AIR_BAR_LOCK = 0.62;
 /** Peak angles (rad) that score, judged when the bike is brought back and landed clean. */
 export const WHIP_SCORE_MIN = 0.38;
 export const WHIP_SCORE_BIG = 1.4;
@@ -37,7 +44,18 @@ const OFF_LIP_TO = 0.10;
 const OUT_SHARE = 0.48;
 const OUT_LAG = 0.06;
 /** A whip thrown in the air with nothing set up on the lip reaches this share of what the flight allows. */
-const NO_SETUP = 0.45;
+const NO_SETUP = 0.66;
+/** Bars turned with the whip: it goes up to this much further (share of the goal)... */
+const BAR_FURTHER = 0.28;
+/** ...and the swing out is up to this much quicker (acceleration, and stiffness at half that). */
+const BAR_QUICK = 0.5;
+/** Bars turned against the whip: the goal shrinks by up to this share, and the return is quicker. */
+const BAR_AGAINST = 0.8;
+const BAR_BACK = 0.5;
+/** Bars in the air are light: this much steer input is full lock for the whip. */
+const BAR_FULL = 0.6;
+/** The hips' first kick when lean is pressed in the air (rad/s): the bike answers the key at once. */
+const KICK = 3.0;
 /** Seconds of air in which lean still counts as setting the whip up. */
 const SETUP_AIR = 0.18;
 /** Lean of the bike under the rider that leads the yaw (rad at full input). */
@@ -83,19 +101,38 @@ export function whipSetupInAir(setup: number, lean: number, airTime: number, dt:
 }
 
 /**
- * Where the rider is trying to put the bike (rad). Lean held: out as far as this flight and this
- * setup allow. Released: straight.
+ * How far the bars are turned in the air, -1..1 of full lock (+ = to the left, as steer). They are
+ * light with the wheels off the ground, so a little steer turns them a long way.
+ */
+export function barTurn(steer: number): number {
+  return clamp(steer / BAR_FULL, -1, 1);
+}
+
+/**
+ * The bars measured against a whip going `dir` (the lean's side while it is held, else the side the
+ * bike is out to): +1 turned fully with it, -1 fully against it, 0 straight or no whip.
+ */
+export function barsWith(steer: number, dir: number): number {
+  return dir === 0 ? 0 : barTurn(steer) * Math.sign(dir);
+}
+
+/**
+ * Where the rider is trying to put the bike (rad). Lean held: out as far as this flight, this setup
+ * and the bars allow. Released: straight. `bars` is `barsWith` for this whip.
  *
  * `instinct` (0..1) is the Easy rider's reflex: in the last moments before touchdown the bike is
  * pulled back toward straight even with the input still held. It only has the time that is left,
  * so a big whip held to the ground still lands sideways.
  */
-export function whipGoal(lean: number, setup: number, flight: number, airTime: number, airLeft: number, instinct: number): number {
+export function whipGoal(lean: number, setup: number, flight: number, airTime: number, airLeft: number, instinct: number, bars = 0): number {
   const a = Math.abs(lean);
   if (a <= 0.1) return 0;
   const want = Math.sign(lean) * ((a - 0.1) / 0.9);
   const set = setup * lean > 0 ? Math.min(1, Math.abs(setup)) : 0;
-  let goal = want * whipReach(flight) * (NO_SETUP + (1 - NO_SETUP) * set);
+  let share = NO_SETUP + (1 - NO_SETUP) * set;
+  if (bars > 0) share *= 1 + BAR_FURTHER * Math.min(1, bars);
+  else if (bars < 0) share *= 1 - BAR_AGAINST * Math.min(1, -bars);
+  let goal = clamp(want * whipReach(flight) * share, -WHIP_MAX, WHIP_MAX);
   if (instinct > 0 && airTime > 0.25) goal *= 1 - instinct * (1 - smooth(0.05, 0.24, airLeft));
   return goal;
 }
@@ -103,14 +140,17 @@ export function whipGoal(lean: number, setup: number, flight: number, airTime: n
 /**
  * One step of the bike's sideways swing: a damped pull toward `goal`, limited by what the rider's
  * legs can do. `flight` paces the swing out (a rider times the move to the jump); the return is
- * as quick as the legs allow, which is not instant. Returns the new angle and angular velocity.
+ * as quick as the legs allow, which is not instant. Bars turned with the whip (`bars` > 0) make the
+ * swing out quicker; turned against it they make the return quicker. Returns the new angle and
+ * angular velocity.
  */
-export function stepWhip(angle: number, vel: number, dt: number, goal: number, airTime: number, flight: number, agility: number): StyleStep {
+export function stepWhip(angle: number, vel: number, dt: number, goal: number, airTime: number, flight: number, agility: number, bars = 0): StyleStep {
   const out = Math.abs(goal) > Math.abs(angle) && goal * angle >= 0;
   const quick = 0.82 + 0.18 * clamp(agility, 0.6, 1.6);
   const say = smooth(OFF_LIP_FROM, OFF_LIP_TO, airTime);
-  const wn = out ? clamp(9.5 / Math.max(0.3, flight), 4.6, 13) : 9;
-  const aMax = (out ? ACC_OUT : ACC_BACK) * quick * say;
+  const help = out ? BAR_QUICK * clamp(bars, 0, 1) : BAR_BACK * clamp(-bars, 0, 1);
+  const wn = (out ? clamp(9.5 / Math.max(0.3, flight), 4.6, 13) : 9) * (1 + 0.5 * help);
+  const aMax = (out ? ACC_OUT : ACC_BACK) * quick * say * (1 + help);
   const acc = clamp(wn * wn * (goal - angle) - 2 * wn * vel, -aMax, aMax);
   let v = clamp(vel + acc * dt, -VEL_MAX, VEL_MAX);
   let a = angle + v * dt;
@@ -129,6 +169,17 @@ export function stepWhip(angle: number, vel: number, dt: number, goal: number, a
 /** Take-off: the carve leaves the bike already turning a little (rad/s). */
 export function whipKick(setup: number): number {
   return clamp(setup, -1, 1) * 0.8;
+}
+
+/**
+ * Lean pressed in the air, toward `dir`: the hips' first kick, so the bike answers the key within a
+ * frame or two. Returns the new angular velocity (rad/s): at least the kick that way, never added
+ * on top of a swing already going that way faster. (Only to throw a whip: pressing the other way
+ * to bring one back is the legs' pull, in `stepWhip`.)
+ */
+export function whipPress(vel: number, dir: number, airTime: number, bars: number, agility: number): number {
+  const kick = KICK * (0.82 + 0.18 * clamp(agility, 0.6, 1.6)) * smooth(OFF_LIP_FROM, OFF_LIP_TO, airTime) * (1 + 0.3 * clamp(bars, 0, 1));
+  return dir > 0 ? Math.max(vel, kick) : Math.min(vel, -kick);
 }
 
 /** How far the bike is laid over (rad, >= 0) at a whip of `angle`: it leads the yaw. */

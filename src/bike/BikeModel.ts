@@ -3,7 +3,7 @@ import { BikePhysicsState, BikeSpec, BikeUpgrades, LiveryConfig } from '../types
 import { BikeMaterials, BikeRig, buildBike, createBikeMaterials, poseRear, poseSteer } from './bikeParts';
 import { J, Rider, RiderPose, RideInput, createRideInput, fillHandContacts } from './Rider';
 import { ModelDetail, clamp, lerp, num, smoothstep } from './geo';
-import { WHIP_MAX, tabletopSide } from './whipStyle';
+import { AIR_BAR_LOCK, WHIP_MAX, tabletopSide } from './whipStyle';
 
 /**
  * Loamline bike + rider.
@@ -394,11 +394,15 @@ export class BikeModel {
     const yawOffX = -yawFwd * Math.sin(whip);
     const yawOffZ = yawFwd * (1 - Math.cos(whip));
     let lift = 0;
-    // Style: the bars are turned into a tabletop (front wheel laid flat), and turned back against a
-    // whip, toward the direction of travel, so the front wheel keeps pointing at the landing.
-    // (A little less in helmet view, so the bars are seen to swing out under the rider.)
+    // Style: the bars are turned into a tabletop (front wheel laid flat). In a whip thrown with the
+    // hips alone the hands turn them back against it, toward the direction of travel, so the front
+    // wheel keeps pointing at the landing; the rider steering into the whip (`steerIn`, the bars the
+    // physics turned) keeps them turned in instead. (A little less in helmet view, so the bars are
+    // seen to swing out under the rider.)
     const whipBarK = this.firstPerson ? 0.45 : 0.62;
-    const styleSteer = crashed || !!s.grounded ? 0 : clamp(-ttSide * tabletop * 0.42 - whip * whipBarK, -1.08, 1.08) * this.air;
+    const barsIn = Math.abs(whip) > 1e-3 ? clamp((steerIn * Math.sign(whip)) / AIR_BAR_LOCK, 0, 1) : 0;
+    // (Bars and style together stop short of the fork hitting the frame.)
+    const styleSteer = crashed || !!s.grounded ? 0 : (clamp(steerIn + clamp(-ttSide * tabletop * 0.42 - whip * whipBarK * (1 - barsIn), -1.08, 1.08), -1.15, 1.15) - steerIn) * this.air;
     let steer = steerIn + barspin + styleSteer;
     if (crashed) {
       // The bike lets go of whatever attitude it had and topples onto its side.

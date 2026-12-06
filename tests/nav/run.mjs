@@ -438,6 +438,36 @@ async function walkScreens(browser) {
       await waitFrames(page, 2, 150);
     }
   }
+  // Settings -> Controls: pick a key slot with the pad, B cancels the prompt, a key binds it, Reset, back.
+  if (await press(page, drv, '[data-action="open-settings"]', 'Settings (menu)')) {
+    if (await press(page, drv, '[data-ctl-open]', 'Controls (from Settings)')) {
+      await waitFor(page, () => !!document.querySelector('.ctl-veil'), null, 20000).catch(() => {});
+      await audit(page, 'controls (keys)');
+      if (await press(page, drv, '[data-ctl-slot="brake:1"]', 'brake, second key')) {
+        check('controls: the slot waits for a key', await page.evaluate(() => !!document.querySelector('.ctl-listen')));
+        await audit(page, 'controls key prompt');
+        await drv.back();
+        await waitFrames(page, 3, 200);
+        check('controls: B cancels the prompt, the page stays', await page.evaluate(() => !document.querySelector('.ctl-listen') && !!document.querySelector('.ctl-veil')));
+        if (await press(page, drv, '[data-ctl-slot="brake:1"]', 'brake, second key (again)')) {
+          await page.keyboard.press('KeyX');
+          await waitFrames(page, 3, 200);
+          const b = await page.evaluate(() => window.loamline.profile.settings.keyBindings?.brake ?? null);
+          check('controls: a key press binds it', JSON.stringify(b) === '["KeyS","KeyX"]', b);
+          const st = await navState(page);
+          check('controls: focus back on the slot', /ctl-slot-brake-1/.test(st.currentKey), st.current);
+        }
+      }
+      if (await press(page, drv, '[data-ctl="reset"]', 'Reset to defaults')) {
+        check('controls: reset clears the saved keys', await page.evaluate(() => window.loamline.profile.settings.keyBindings === undefined));
+      }
+      await drv.back();
+      await waitFrames(page, 3, 200);
+      check('controls: B closes the page', await page.evaluate(() => !document.querySelector('.ctl-veil')));
+    }
+    await drv.back();
+    await waitFrames(page, 2, 150);
+  }
   // A ride with a replay, then the replay viewer, photo mode and the clip exporter.
   await page.evaluate(() => {
     window.loamline.profile.seenIntro = true;

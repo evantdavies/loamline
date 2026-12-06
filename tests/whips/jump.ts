@@ -105,6 +105,9 @@ export interface Sample {
   whip: number;
   roll: number;
   tabletop: number;
+  /** 360 spin angle (rad) and the bars' turn (rad). */
+  spin: number;
+  steer: number;
   z: number;
   y: number;
 }
@@ -136,8 +139,12 @@ export interface Jump {
   airTime: number;
 }
 
-/** Lean (and tabletop) as a function of time since take-off (negative = still on the run-in). */
-export type Control = (t: number, airTime: number) => { lean?: number; tabletop?: boolean };
+/**
+ * The rider's hands as a function of time since take-off (negative = still on the run-in): lean
+ * (the whip: arrow keys, right stick), steer (the bars: A / D, left stick), pump (Shift, LB) and
+ * tabletop.
+ */
+export type Control = (t: number, airTime: number) => { lean?: number; steer?: number; pump?: boolean; tabletop?: boolean };
 
 function run(world: WorldData, speed: number, lipEnd: number, level: Difficulty, control: Control, expectAir: number, preLean: number, maxAir: number): Flight {
   const spec = getEffectiveBikeSpec(BIKES[0], { fork: 1, shock: 1, tires: 1, brakes: 1 });
@@ -169,7 +176,7 @@ function run(world: WorldData, speed: number, lipEnd: number, level: Difficulty,
     // Seconds until the top of the lip, for a lean pressed just before take-off.
     const toLip = (lipEnd - s.z) / Math.max(1, s.speed);
     const c = airborne ? control(t, expectAir) : toLip < preLean ? control(-toLip, expectAir) : {};
-    p.step(dt, { ...BLANK, lean: c.lean ?? 0, tabletopHeld: !!c.tabletop }, world);
+    p.step(dt, { ...BLANK, lean: c.lean ?? 0, steer: c.steer ?? 0, pumpHeld: !!c.pump, tabletopHeld: !!c.tabletop }, world);
     const now = p.state;
     if (!now.grounded && !now.crashed) {
       airborne = true;
@@ -185,7 +192,7 @@ function run(world: WorldData, speed: number, lipEnd: number, level: Difficulty,
     }
     if (!airborne) continue;
     t += dt;
-    out.samples.push({ t, airTime: now.airTime, whip: now.whipAngle, roll: now.roll, tabletop: now.tabletopAmount, z: now.z, y: now.y });
+    out.samples.push({ t, airTime: now.airTime, whip: now.whipAngle, roll: now.roll, tabletop: now.tabletopAmount, spin: now.spinAngle, steer: now.steerAngle, z: now.z, y: now.y });
     all.push({ ...now });
     if (Math.abs(now.whipAngle) > Math.abs(out.peak)) {
       out.peak = now.whipAngle;

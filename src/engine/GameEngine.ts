@@ -1826,7 +1826,7 @@ export class GameEngine {
     if (!this.runStarted) return '<kbd>W</kbd> pedal &nbsp; <kbd>A</kbd><kbd>D</kbd> steer &nbsp; <kbd>S</kbd> brake — the clock starts at the gate';
     if (!s.grounded) {
       return s.airTime > 0.35 && s.airPeakHeight > 1.2
-        ? '<kbd>←</kbd><kbd>→</kbd> whip, let go at the top &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>H</kbd> no-hander &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip &nbsp; <kbd>A</kbd>+<kbd>←</kbd> 360'
+        ? '<kbd>←</kbd><kbd>→</kbd> whip, <kbd>A</kbd><kbd>D</kbd> bars into it, let go at the top &nbsp; <kbd>F</kbd> barspin &nbsp; <kbd>G</kbd> tabletop &nbsp; <kbd>H</kbd> no-hander &nbsp; <kbd>↓</kbd><kbd>↑</kbd> flip &nbsp; <kbd>SHIFT</kbd>+<kbd>←</kbd> 360'
         : '';
     }
     if (s.pivotMode === 'rear' && s.balance > 0.15) return 'Feather <kbd>↓</kbd> to hold the green zone · <kbd>S</kbd> drops the front wheel';

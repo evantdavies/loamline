@@ -83,8 +83,9 @@ progress bar stand in. Code: `src/ui/MiniMap.ts`; tests: `npm run test:map`.
   knuckle: the sweet spot. Drag the brakes and you come up short onto the deck (a gap's floor, if it
   is a gap); pedal in, or ride a faster bike, and you overshoot onto the flat. The sweet spot is a few
   m/s wide: 3-4 on green jumps, narrower on black ones.
-- **Whips** build from the lip and come back before you land; how far the bike gets sideways depends
-  on how long you are in the air and how you set it up.
+- **Whips** are thrown with lean and the bars in the air, build through the first half of the flight
+  and come back before you land; how far the bike gets sideways depends on how long you are in the
+  air, the bars, and how you set it up on the lip. See [Controls](#controls).
 - **Stuck?** Stop in a gap's floor or a hole and stop making progress, and after a few seconds the
   banner says how to rewind (**R**, pad **RB**, the ↺ button on touch). In a solo run you are put back
   up the trail automatically a few seconds later, sooner on Easy. In multiplayer only the hint shows.
@@ -176,20 +177,43 @@ is the default everywhere.
 
 ## Controls
 
-| | Keyboard | Gamepad |
+| | Keyboard (default keys) | Gamepad |
 | --- | --- | --- |
 | Pedal / brake | `W` / `S` | RT / LT |
-| Steer | `A` `D` | Left stick |
-| Lean (carve, whip) | `←` `→` | Right stick ←→ |
-| Manual · backflip | `↓` | Right stick ↓ |
-| Stoppie (with brake) · frontflip | `↑` | Right stick ↑ |
+| Steer (in the air: the bars) | `A` `D` | Left stick |
+| Lean (carve; in the air: whip) | `←` `→` (or `J` `L`) | Right stick ←→ |
+| Manual · backflip | `↓` (or `K`) | Right stick ↓ |
+| Stoppie (with brake) · frontflip | `↑` (or `I`) | Right stick ↑ |
 | Bunny hop (hold, release) | `Space` | A |
 | Pump | `Shift` | LB |
+| 360 spin (in the air) | `Shift` + `←` or `→` | LB + right stick ←→ |
 | Barspin · tabletop | `F` · `G` | X · B |
 | No-hander | `H` | Click a stick |
-| 360 spin | `A` + `←` or `D` + `→` in the air | Both sticks the same way |
-| Camera | `C` | Y |
+| Camera · course map | `C` · `M` | Y |
 | Rewind · restart | `R` · `Backspace` | RB |
+| Set marker · back to marker | `T` · `Y` | |
+| Bell (multiplayer) | `B` | D-pad ↑ |
+| Pause | `Esc` or `P` | Start |
+
+**Whips, as a rider does them.** In the air, lean (`←` `→`, right stick) kicks the bike sideways: it
+answers within a frame and builds through the first half of the flight. The bars (`A` `D`, left
+stick) turned the same way swing it further and quicker; turned against it they bring it back
+straighter. Leaning or carving across the lip sets up a bigger one, but a whip thrown in the air is
+still a whip. Let go by the top of the jump and the legs bring it back straight for the landing;
+hold it too long and you land sideways. Pump plus lean in the air (`Shift` + `←`, LB + right stick)
+is a 360; steering and leaning the same way never spins. On touch, the stick sideways in the air is
+the whip (bars and hips together); hold PUMP with it for a 360. Code: `src/bike/whipStyle.ts` and the
+air-style section of `src/physics/BikePhysics.ts`; tests: `node tests/whips/run.mjs`.
+
+**Your own keys.** Settings → Controls (also **Controls** in the main menu) lists every riding
+action with up to two keys each. Pick a slot (click, Enter, pad A or tap), then press a key; Esc
+cancels, and the prompt can clear the slot. A key already in use moves to the new action; if that
+leaves the other action with no key it takes the old one instead (a swap), and the page says what
+happened. Menu keys (Esc, P, Enter, Tab), Ctrl / Alt / ⌘, function keys and other browser keys
+cannot be bound. **Reset to defaults** puts the table back. The keys live in the profile
+(`settings.keyBindings`, absent for the defaults) and every hint, task line, skills-park card and
+the briefing names your keys. The default table is one constant, `DEFAULT_BINDINGS` in
+`src/input/bindings.ts`. The pad and touch layouts are fixed.
 
 Touch controls and tilt steering are available on phones.
 
