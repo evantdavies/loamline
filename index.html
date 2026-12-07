@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="origin">
+<meta name="robots" content="noindex">
+<title>Loamline has moved to loamline.bike</title>
+<link rel="canonical" href="https://loamline.bike/">
+<link rel="manifest" href="/loamline/manifest.webmanifest">
+<link rel="icon" href="/loamline/icons/icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0d0e11">
+<style>
+html,body{height:100%;margin:0;background:#0d0e11;color:#eef0f3;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px 16px;box-sizing:border-box;text-align:center}
+h1{margin:0;font-size:22px}
+p{margin:0;color:#c5cad3}
+a{color:#c8f05a}
+</style>
+</head>
+<body>
+<main>
+<h1>Loamline has moved to <a href="https://loamline.bike/">loamline.bike</a></h1>
+<p>Taking you there with your saved progress&hellip;</p>
+<noscript><p>Turn on JavaScript to bring your saves along, or <a href="https://loamline.bike/">go to loamline.bike</a> and start fresh.</p></noscript>
+</main>
+<script>"use strict";(()=>{var d="https://loamline.bike",u="loamline.moved",b=["loamline_profile_v3","loamline_profile_v2","loamline_replays_v2","loamline_ghosts_v1","loamline_rivals_v1","loamline_trail_drafts_v1","loamline_lb_pending_v1","loamline_lb_player","loamline_lb_named","loamline.device","loamline.stats","loamline.stats.local"],f=["loamline_replays_v2","loamline_ghosts_v1","loamline_rivals_v1","loamline_trail_drafts_v1"];var h="#move=";function y(n){let t={};for(let o of b){let e=null;try{e=n.getItem(o)}catch{e=null}typeof e=="string"&&e.length<=6e6&&(t[o]=e)}return t}function g(n){let t="";for(let e=0;e<n.length;e+=32768)t+=String.fromCharCode(...n.subarray(e,e+32768));return btoa(t).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}async function k(n,t){let o=new Response(new Blob([n]).stream().pipeThrough(t));return new Uint8Array(await o.arrayBuffer())}var S=()=>typeof CompressionStream=="function"&&typeof DecompressionStream=="function";async function x(n){let t=new TextEncoder().encode(JSON.stringify({v:1,at:n.at,data:n.data,dropped:n.dropped}));return S()?"1z"+g(await k(t,new CompressionStream("gzip"))):"1j"+g(t)}async function w(n,t,o,e,r=9e5){let i=d+"/"+(t&&t!=="?"?t:""),s=o.startsWith("#")?o.slice(1):o;if(Object.keys(n).length===0)return{url:i+(s?"#"+s:""),dropped:[]};let a={...n},l=[];for(let m=0;;m++){let _=await x({at:e,data:a,dropped:l}),p=i+h+_+"~"+s;if(p.length<=r)return{url:p,dropped:l};let c=f.find(v=>v in a);if(!c||m>f.length)return{url:i+(s?"#"+s:""),dropped:Object.keys(n)};delete a[c],l.push(c)}}async function O(){let n=(async()=>{var t,o;try{let e=(o=await((t=navigator.serviceWorker)==null?void 0:t.getRegistrations()))!=null?o:[];await Promise.all(e.map(r=>r.unregister()))}catch{}try{let e=await caches.keys();await Promise.all(e.filter(r=>r.startsWith("loamline-")).map(r=>caches.delete(r)))}catch{}})();await Promise.race([n,new Promise(t=>setTimeout(t,1500))])}async function P(){let n=new URLSearchParams(window.location.search),t=n.has("resend");n.delete("resend");let o=n.toString(),e=null;try{e=window.localStorage}catch{e=null}let r=!1;try{r=!!(e!=null&&e.getItem(u))}catch{r=!1}let i=e&&(!r||t)?y(e):{},{url:s}=await w(i,o?"?"+o:"",window.location.hash,Date.now());if(Object.keys(i).length>0)try{e==null||e.setItem(u,new Date().toISOString())}catch{}await O(),window.location.replace(s)}P().catch(()=>window.location.replace(d+"/"));})();</script>
+</body>
+</html>
